@@ -354,6 +354,26 @@ export const authApi = {
     const { data } = await api.get<User[]>('/api/auth/users')
     return data
   },
+  getPublicUsers: async () => {
+    const { data } = await api.get<User[]>('/api/auth/public-users')
+    return data
+  },
+  createUser: async (payload: { username: string; password: string; full_name: string; role: string; phone?: string; email?: string }) => {
+    const { data } = await api.post('/api/auth/users', payload)
+    return data
+  },
+  changePassword: async (userId: number, newPassword: string) => {
+    const { data } = await api.post(`/api/auth/users/${userId}/password`, { new_password: newPassword })
+    return data
+  },
+  deleteUser: async (userId: number) => {
+    const { data } = await api.delete(`/api/auth/users/${userId}`)
+    return data
+  },
+  impersonateUser: async (userId: number) => {
+    const { data } = await api.post<{ access_token: string; token_type: string; user: User }>(`/api/auth/impersonate/${userId}`)
+    return data
+  },
   updateUserRole: async (userId: number, role: string) => {
     const { data } = await api.post(`/api/auth/users/${userId}/role`, { role })
     return data

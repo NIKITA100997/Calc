@@ -72,6 +72,19 @@ class UpdateRoleIn(BaseModel):
     role: str
 
 
+class CreateUserIn(BaseModel):
+    username: str
+    password: str
+    full_name: str
+    role: str = "manager"
+    phone: Optional[str] = ""
+    email: Optional[str] = ""
+
+
+class ChangePasswordIn(BaseModel):
+    new_password: str
+
+
 class SavePermissionsIn(BaseModel):
     permissions: dict
 
@@ -102,10 +115,30 @@ def me(user: dict = Depends(get_current_user)):
     return user
 
 
+@app.get("/api/auth/public-users")
+def get_public_users():
+    """Публичный список пользователей для быстрого входа/выбора."""
+    users = db.get_all_users()
+    return [{"id": u["id"], "username": u["username"], "full_name": u["full_name"], "role": u["role"]} for u in users]
+
+
 @app.get("/api/auth/users")
 def list_users(current_user: dict = Depends(require_admin)):
     """Список пользователей системы с ролями (только для администраторов)."""
     return db.get_all_users()
+
+
+@app.post("/api/auth/users")
+def create_new_user(data: CreateUserIn, current_user: dict = Depends(require_admin)):
+    """Создание нового пользователя системы."""
+    if not data.username or not data.password or not data.full_name:
+        raise HTTPException(status_code=400, detail="Заполните обязательные поля: логин, пароль, ФИО")
+    if data.role not in ("admin", "manager", "production", "director"):
+        raise HTTPException(status_code=400, detail="Недопустимая роль")
+    ok = db.create_user(data.username.strip(), data.password, data.full_name.strip(), data.role, data.phone or "", data.email or "")
+    if not ok:
+        raise HTTPException(status_code=400, detail="Пользователь с таким логином уже существует")
+    return {"ok": True, "username": data.username}
 
 
 @app.post("/api/auth/users/{user_id}/role")
@@ -115,6 +148,50 @@ def change_user_role(user_id: int, data: UpdateRoleIn, current_user: dict = Depe
         raise HTTPException(status_code=400, detail="Недопустимая роль")
     db.update_user_role(user_id, data.role)
     return {"ok": True, "user_id": user_id, "role": data.role}
+
+
+@app.post("/api/auth/users/{user_id}/password")
+def change_password(user_id: int, data: ChangePasswordIn, current_user: dict = Depends(require_admin)):
+    """Смена пароля пользователя администратором."""
+    if not data.new_password or len(data.new_password) < 3:
+        raise HTTPException(status_code=400, detail="Пароль должен содержать не менее 3 символов")
+    ok = db.update_user_password(user_id, data.new_password)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    return {"ok": True, "user_id": user_id}
+
+
+@app.delete("/api/auth/users/{user_id}")
+def remove_user(user_id: int, current_user: dict = Depends(require_admin)):
+    """Удаление пользователя."""
+    if user_id == 1:
+        raise HTTPException(status_code=400, detail="Нельзя удалить главного администратора")
+    ok = db.delete_user(user_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    return {"ok": True, "user_id": user_id}
+
+
+@app.post("/api/auth/impersonate/{user_id}")
+def impersonate_user(user_id: int, current_user: dict = Depends(require_admin)):
+    """Переключение под другого пользователя для тестирования ролевого интерфейса."""
+    target_user = db.get_user_by_id(user_id)
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    token = create_access_token(target_user)
+    from backend.auth import get_user_permissions
+    role = target_user["role"]
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": target_user["id"],
+            "username": target_user["username"],
+            "full_name": target_user["full_name"],
+            "role": role,
+            "permissions": get_user_permissions(role),
+        },
+    }
 
 
 @app.get("/api/auth/permissions")

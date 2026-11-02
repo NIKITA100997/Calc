@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { Navigate, Route, Routes, Link, useLocation } from 'react-router-dom'
-import { Space, Typography, Tag } from 'antd'
+import { Space, Typography, Tag, Select, message } from 'antd'
 import {
   FireOutlined,
   FileExcelOutlined,
@@ -8,7 +8,7 @@ import {
   LogoutOutlined,
   ShoppingOutlined,
   AppstoreOutlined,
-  DollarOutlined,
+  SettingOutlined,
 } from '@ant-design/icons'
 import DoorSchemeEditorPage from './pages/DoorSchemeEditorPage'
 import LoginPage from './pages/LoginPage'
@@ -16,7 +16,7 @@ import NaryadEditorPage from './pages/NaryadEditorPage'
 import PPCalculatorPage from './pages/PPCalculatorPage'
 import OrdersPage from './pages/OrdersPage'
 import StekloPage from './pages/StekloPage'
-import DoorPricesPage from './pages/DoorPricesPage'
+import AdminPage from './pages/AdminPage'
 import { authApi, type User } from './api'
 
 function isAuthed() {
@@ -36,6 +36,7 @@ export function getCurrentUser(): User | null {
 function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const [currentUser, setCurrentUser] = useState<User | null>(getCurrentUser())
+  const [publicUsers, setPublicUsers] = useState<User[]>([])
 
   useEffect(() => {
     if (!isAuthed()) return
@@ -46,33 +47,67 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
         localStorage.setItem('calc_dev_user', JSON.stringify(u))
       })
       .catch((e) => console.error(e))
+
+    // Загружаем список пользователей для быстрого переключения ролей администратором
+    authApi
+      .getPublicUsers()
+      .then((users) => setPublicUsers(users || []))
+      .catch(() => {})
   }, [])
 
   if (!isAuthed()) return <Navigate to="/login" replace />
 
   const userRole = currentUser?.role || 'manager'
   const isManager = userRole === 'manager'
-  const canEditPrices = currentUser?.permissions?.edit_prices ?? !isManager
+  const isAdminOrDirector = userRole === 'admin' || userRole === 'director'
 
-  const allNavItems = [
-    { path: '/orders', label: 'Заказы и партии', icon: <ShoppingOutlined />, visible: true },
-    { path: '/calculator', label: 'Калькулятор ПП', icon: <FireOutlined />, visible: true },
-    {
-      path: '/steklo',
-      label: isManager ? '🪟 Заказ стеклопакетов' : '🪟 Стеклопакеты',
-      icon: <AppstoreOutlined />,
-      visible: true,
-    },
-    { path: '/prices', label: '💰 Цены и прайсы', icon: <DollarOutlined />, visible: canEditPrices },
-    { path: '/naryad', label: 'Макеты (Наряд / КП)', icon: <FileExcelOutlined />, visible: true },
-    { path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined />, visible: true },
-  ]
-  const navItems = allNavItems.filter((i) => i.visible)
+  // Адаптивное и понятное меню под конкретную роль сотрудника
+  let navItems: { path: string; label: string; icon: React.ReactNode }[] = []
+
+  if (isManager) {
+    // 💼 Менеджер по продажам: только клиентские функции, ничего лишнего
+    navItems = [
+      { path: '/orders', label: '📁 Заказы клиентов', icon: <ShoppingOutlined /> },
+      { path: '/calculator', label: '🚪 Калькулятор дверей', icon: <FireOutlined /> },
+      { path: '/steklo', label: '🪟 Заказ стеклопакетов', icon: <AppstoreOutlined /> },
+      { path: '/naryad', label: '📄 Макеты и КП', icon: <FileExcelOutlined /> },
+    ]
+  } else if (userRole === 'production') {
+    // 🏭 Начальник производства / Цех: только производственные процессы
+    navItems = [
+      { path: '/orders', label: '🏭 Заказы в цехе', icon: <ShoppingOutlined /> },
+      { path: '/steklo', label: '🪟 Цех стеклопакетов', icon: <AppstoreOutlined /> },
+      { path: '/naryad', label: '📋 Наряды на двери', icon: <FileExcelOutlined /> },
+      { path: '/door-scheme', label: '📐 Схема полотна', icon: <EditOutlined /> },
+    ]
+  } else {
+    // 👑 Администратор / Руководитель: полный доступ ко всем инструментам
+    navItems = [
+      { path: '/orders', label: 'Заказы и партии', icon: <ShoppingOutlined /> },
+      { path: '/calculator', label: 'Калькулятор ПП', icon: <FireOutlined /> },
+      { path: '/steklo', label: '🪟 Стеклопакеты', icon: <AppstoreOutlined /> },
+      { path: '/naryad', label: 'Макеты и КП', icon: <FileExcelOutlined /> },
+      { path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> },
+      { path: '/admin', label: '⚙️ Администрирование', icon: <SettingOutlined /> },
+    ]
+  }
 
   const handleLogout = () => {
     localStorage.removeItem('calc_dev_token')
     localStorage.removeItem('calc_dev_user')
     window.location.href = '/login'
+  }
+
+  const handleQuickSwitchUser = async (targetUserId: number) => {
+    try {
+      const res = await authApi.impersonateUser(targetUserId)
+      localStorage.setItem('calc_dev_token', res.access_token)
+      localStorage.setItem('calc_dev_user', JSON.stringify(res.user))
+      message.success(`Переключение на «${res.user.full_name || res.user.username}» (${res.user.role})`)
+      window.location.reload()
+    } catch (e: any) {
+      message.error('Не удалось переключить аккаунт: ' + (e.response?.data?.detail || e.message))
+    }
   }
 
   return (
@@ -90,9 +125,9 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
           flexShrink: 0,
         }}
       >
-        <Space size={24} align="center">
+        <Space size={20} align="center">
           <Typography.Text strong style={{ color: '#fff', fontSize: 16 }}>
-            🚪 Doors CRM (FastAPI + React)
+            🚪 Doors CRM
           </Typography.Text>
           <Space size={4}>
             {navItems.map((item) => {
@@ -102,7 +137,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
                   key={item.path}
                   to={item.path}
                   style={{
-                    color: isActive ? '#fff' : 'rgba(255,255,255,0.7)',
+                    color: isActive ? '#fff' : 'rgba(255,255,255,0.75)',
                     background: isActive ? '#1677ff' : 'transparent',
                     padding: '6px 14px',
                     borderRadius: 4,
@@ -121,20 +156,39 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
           </Space>
         </Space>
 
-        <Space size={16} align="center">
+        <Space size={14} align="center">
+          {/* Быстрый переключатель ролей для тестирования */}
+          {isAdminOrDirector && publicUsers.length > 0 && (
+            <Select
+              size="small"
+              value={currentUser?.id}
+              style={{ width: 170 }}
+              popupMatchSelectWidth={260}
+              onChange={handleQuickSwitchUser}
+              title="Быстрый просмотр системы глазами разных сотрудников"
+            >
+              {publicUsers.map((u) => (
+                <Select.Option key={u.id} value={u.id}>
+                  {u.role === 'admin' ? '👑' : u.role === 'production' ? '🏭' : '💼'} {u.full_name || u.username} ({u.role})
+                </Select.Option>
+              ))}
+            </Select>
+          )}
+
           {currentUser && (
             <Tag color={isManager ? 'blue' : userRole === 'production' ? 'purple' : 'gold'}>
               👤 {currentUser.full_name || currentUser.username} (
               {currentUser.permissions?.label || (isManager ? 'Менеджер' : 'Администратор')})
             </Tag>
           )}
+
           <a
             href="http://localhost:8502"
             target="_blank"
             rel="noreferrer"
             style={{ color: '#ffa940', fontSize: 12, textDecoration: 'none' }}
           >
-            ↩️ Открыть Streamlit (8502)
+            ↩️ Streamlit (8502)
           </a>
           <span
             onClick={handleLogout}
@@ -161,13 +215,14 @@ export default function App() {
       <Route path="/calculator" element={<ProtectedLayout><PPCalculatorPage /></ProtectedLayout>} />
       <Route path="/steklo" element={<ProtectedLayout><StekloPage /></ProtectedLayout>} />
       <Route
-        path="/prices"
+        path="/admin"
         element={
           <ProtectedLayout>
-            {isManager ? <Navigate to="/orders" replace /> : <DoorPricesPage />}
+            {isManager ? <Navigate to="/orders" replace /> : <AdminPage />}
           </ProtectedLayout>
         }
       />
+      <Route path="/prices" element={<Navigate to="/admin" replace />} />
       <Route path="/naryad" element={<ProtectedLayout><NaryadEditorPage /></ProtectedLayout>} />
       <Route path="/door-scheme" element={<ProtectedLayout><DoorSchemeEditorPage /></ProtectedLayout>} />
       <Route path="*" element={<Navigate to={isAuthed() ? '/orders' : '/login'} replace />} />

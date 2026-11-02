@@ -468,6 +468,25 @@ def update_user_role(user_id, role):
         conn.commit()
         return True
 
+def update_user_password(user_id, new_password):
+    """Смена пароля пользователя"""
+    password_hash = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt())
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE users SET password_hash = ? WHERE id = ?', (password_hash.decode('utf-8'), user_id))
+        conn.commit()
+        return True
+
+def delete_user(user_id):
+    """Удаление пользователя (кроме системного администратора id=1)"""
+    if user_id == 1:
+        return False
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM users WHERE id = ?', (user_id,))
+        conn.commit()
+        return True
+
 def update_user_contact(user_id, phone, email, full_name=None):
     """Обновить телефон/email (и опционально ФИО) пользователя (для подстановки в КП)"""
     with get_db_connection() as conn:
