@@ -1,0 +1,13 @@
+[server]
+fileWatcherType = "none"
+runOnSave = false
+
+[theme]
+base = "light"
+primaryColor = "#c0522f"
+backgroundColor = "#f8f6f2"
+secondaryBackgroundColor = "#efe9e0"
+textColor = "#2c2925"
+borderColor = "#e3ded4"
+font = "sans serif"
+baseRadius = "0.6rem"

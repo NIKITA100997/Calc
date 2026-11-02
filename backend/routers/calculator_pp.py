@@ -1,0 +1,476 @@
+"""
+Роуты калькулятора противопожарных (ПП) дверей —
+FastAPI-бэкенд для пошагового мастера расчета (Wizard).
+Использует калькулятор calculator.py без модификации логики расчёта,
+гарантируя 100% совместимость со Streamlit-версией.
+"""
+import copy
+import json
+import os
+import sys
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import database as db
+import calculator as calc
+from spec_generator import generate_door_spec_excel
+from backend.auth import get_current_user, get_optional_user
+
+router = APIRouter(prefix="/api/calc/pp", tags=["calculator_pp"])
+
+PP_CLASSES = {
+    "dpm_ei60": {
+        "door_type": "ei60",
+        "label": "ДПМ EI60",
+        "desc": "Полнотелая противопожарная дверь, предел огнестойкости EI 60",
+        "badge": "EI60",
+        "icon": "fire",
+    },
+    "dpm_eis60": {
+        "door_type": "eis60",
+        "label": "ДПМ EIS60",
+        "desc": "Противопожарная дымогазонепроницаемая дверь, EI 60 + дымозащита",
+        "badge": "EIS60",
+        "icon": "smoke",
+    },
+    "dpm_eiws60": {
+        "door_type": "eis60",
+        "label": "ДПМ EIWS60",
+        "desc": "EI 60 + защита от теплового излучения",
+        "badge": "EIWS60",
+        "icon": "heat",
+    },
+    "dtm": {
+        "door_type": "tech_insulated",
+        "label": "ДТМ (утеплённая)",
+        "desc": "Техническая металлическая утеплённая дверь, минплита",
+        "badge": "ДТМ",
+        "icon": "shield",
+    },
+    "dtm_single": {
+        "door_type": "tech_single",
+        "label": "ДТМ однолистовая",
+        "desc": "Техническая без полости под утеплитель",
+        "badge": "1-лист",
+        "icon": "file",
+    },
+    "ltm": {
+        "door_type": "tech_insulated",
+        "label": "ЛТМ (люк техн.)",
+        "desc": "Технический люк (расчёт по нормам ДТМ)",
+        "badge": "ЛТМ",
+        "icon": "appstore",
+    },
+    "lpm_ei60": {
+        "door_type": "ei60",
+        "label": "ЛПМ EI60 (люк)",
+        "desc": "Противопожарный люк (расчёт по нормам EI60)",
+        "badge": "ЛПМ",
+        "icon": "fire",
+    },
+}
+
+PP_VARIANTS = {
+    "single": {
+        "panels": 1,
+        "has_glazing": False,
+        "label": "Однопольная глухая",
+        "desc": "Стандартное глухое металлическое полотно",
+    },
+    "double": {
+        "panels": 2,
+        "has_glazing": False,
+        "label": "Двупольная глухая",
+        "desc": "Рабочая и притворная (вторая) глухие створки",
+    },
+    "single_glazed": {
+        "panels": 1,
+        "has_glazing": True,
+        "label": "Однопольная с остеклением",
+        "desc": "Полотно с противопожарным стеклопакетом (до 25% площади)",
+    },
+    "double_glazed": {
+        "panels": 2,
+        "has_glazing": True,
+        "label": "Двупольная с остеклением",
+        "desc": "Двупольная дверь с остеклением рабочей и/или доп. створки",
+    },
+}
+
+_PP_FRAME_LABELS = {
+    'none': 'Без рамки',
+    'simple_no_zinc': 'Простая без цинка',
+    'simple_zinc': 'Простая оцинк.',
+    'volume_no_zinc': 'Объёмная без цинка',
+    'volume_zinc': 'Объёмная оцинк.',
+    'round_no_zinc': 'Круглая без цинка',
+    'round_zinc': 'Круглая оцинк.',
+    'glass_no_zinc': 'Под стекло без цинка',
+    'glass_zinc': 'Под стекло оцинк.',
+    'stainless': 'Рамка нерж.',
+}
+
+_PP_GLAZING_LABELS = {
+    'none': '❌ Без остекления',
+    'pp_small_300x400': 'ПП малое 300×400 (3 500 ₽/шт)',
+    'pp_small_600x400': 'ПП малое 600×400 (5 000 ₽/шт)',
+    'pp_sm3_24': 'ПП СМ3 24мм (13 600 ₽/м²)',
+    'pp_sm3_26': 'ПП СМ3 26мм (15 000 ₽/м²)',
+    'pp_sm4_26': 'ПП СМ4 закал. 26мм (16 600 ₽/м²)',
+    'pp_sm4_26_ei60': 'ПП СМ4 закал. EI-60 26мм (18 000 ₽/м²)',
+    'pp_round_d400': 'ПП круглое D≤400мм (7 000 ₽/шт)',
+    'tech_small_300x400': 'Тех. малое 300×400 (3 000 ₽/шт)',
+    'tech_small_600x400': 'Тех. малое 600×400 (3 500 ₽/шт)',
+    'tech_nonstand_24': 'Тех. нестандарт 24мм (4 500 ₽/м²)',
+    'tech_zak_24': 'Тех. закалённое 24мм (7 400 ₽/м²)',
+    'tech_tripleks_24_33': 'Тех. триплекс 3/3/12/3/3 (8 500 ₽/м²)',
+    'tech_tripleks_24_44': 'Тех. триплекс 4/4/8/4/4 (10 200 ₽/м²)',
+    'tech_tripleks_32': 'Тех. триплекс 32мм (16 600 ₽/м²)',
+}
+
+BASE_ITEMS = [
+    {"key": "uteplitel", "label": "Утеплитель полотна (негорючая минплита)"},
+    {"key": "uteplenie_korobki", "label": "Утепление коробки минеральной ватой"},
+    {"key": "montaj_ushi", "label": "Монтажные пластины (уши)", "field": "montaj_ushi_size_mm", "field_label": "Размер, мм", "default": 150},
+    {"key": "zaglushki_anker", "label": "Заглушки анкерные / анкерные отверстия", "field": "zaglushki_anker_qty", "field_label": "Кол-во, шт", "default": 6},
+    {"key": "protivosjem", "label": "Противосъёмные ригели", "field": "protivosjem_diameter_mm", "field_label": "Диаметр, мм", "default": 14},
+    {"key": "otvetnaya_planka", "label": "Ответная планка из нержавеющей стали"},
+    {"key": "kontur_polotno", "label": "Контур уплотнения полотна", "field": "kontur_polotno_profile", "field_label": "Профиль", "default": "D-12×10"},
+    {"key": "kontur_korobka", "label": "Контур уплотнения коробки", "field": "kontur_korobka_profile", "field_label": "Профиль", "default": "D-9×8"},
+    {"key": "zaklepki", "label": "Вытяжные заклёпки", "field_painter": "zaklepki_painter_qty", "field_assembler": "zaklepki_assembler_qty"},
+]
+
+DEFAULT_PP_PARAMS = {
+    "pp_class": "dpm_ei60",
+    "pp_variant": "single",
+    "door_type": "ei60",
+    "panels": 1,
+    "width": 900,
+    "height": 2100,
+    "working_leaf_width": 900,
+    "active_leaf_width": 900,
+    "opening": "outer",
+    "opening_side": "right",
+    "metal_thickness": 1.2,
+    "box_metal_thickness": 1.2,
+    "leaf_metal_thickness": 1.2,
+    "metal_surcharge": 0,
+    "leaf_depth": 63,
+    "minplita_type": "dpm",
+    "galvanized_steel": False,
+    "extra_hinges": 0,
+    # Покрытие (краска)
+    "paint_type": "shagren",
+    "color_ral": "7035",
+    "custom_paint_price": 0,
+    "paint_surcharge_pct": 0.0,
+    "diff_colors": False,
+    "box_ral": "7035",
+    "box_area_m2": 0.0,
+    "leaf_ral": "7035",
+    # Наличники и доборы
+    "with_nalichnik": True,
+    "has_nizhnik": False,
+    "nalichnik_zinc": False,
+    "nalichnik_zinc_price": 800,
+    "nalichnik_width_zamkovaya": 60,
+    "nalichnik_width_verhniy": 60,
+    "nalichnik_width_petlevaya": 60,
+    "nalichnik_width_nizhniy": 60,
+    "dobor_mm": 0,
+    "dobor_zinc": False,
+    "dobor_nonstand": False,
+    # Порог
+    "threshold": "standard",
+    "stainless_threshold": False,
+    # Фурнитура
+    "lock": "apex_1900zn",
+    "lock_custom_name": "",
+    "lock_custom_price": 0,
+    "handle": "separate_chrome",
+    "handle_custom_name": "",
+    "handle_custom_price": 0,
+    "cylinder": "kl_kl_40_40",
+    "closer": "none",
+    "closer_custom_name": "",
+    "closer_custom_price": 0,
+    "additional_lock": False,
+    "additional_lock_name": "",
+    "additional_lock_price": 0,
+    "bumper": "none",
+    # Остекление
+    "glazing_type": "none",
+    "glass_width": 300,
+    "glass_height": 500,
+    "frame": "round_no_zinc",
+    "glass_anchor": "center",
+    "frame_position": "flush",
+    # Вторая створка
+    "_g2_same": True,
+    "glazing2_type": "none",
+    "glass2_width": 300,
+    "glass2_height": 500,
+    "frame2": "round_no_zinc",
+    "glass2_anchor": "center",
+    "frame2_position": "flush",
+    # Фрамуга
+    "framuga_type": "none",
+    "framuga_width_mm": 900,
+    "framuga_height_mm": 300,
+    "framuga_glass_price": 0,
+    # Вент. решетки и лючки
+    "vent_grilles": 0,
+    "vent_grille_type": "standard",
+    "vent_width_mm": 300,
+    "vent_height_mm": 150,
+    "vent_pos_bottom_mm": 150,
+    "vent_anchor": "center",
+    "leaf_lukes": 0,
+    "luke_width_mm": 200,
+    "luke_height_mm": 200,
+    # База изделия
+    "base_items": {item["key"]: True for item in BASE_ITEMS},
+    "montaj_ushi_size_mm": 150,
+    "zaglushki_anker_qty": 6,
+    "protivosjem_diameter_mm": 14,
+    "kontur_polotno_profile": "D-12×10",
+    "kontur_korobka_profile": "D-9×8",
+    "zaklepki_painter_qty": 8,
+    "zaklepki_assembler_qty": 2,
+    # Экономика
+    "use_pricelist_base": False,
+    "margin_percent": 15.0,
+    "extra_markup_percent": 0.0,
+    "price_rounding_step": 50,
+}
+
+
+@router.get("/schema")
+def get_pp_schema():
+    """Возвращает справочники и структуру параметров калькулятора ПП дверей."""
+    return {
+        "classes": PP_CLASSES,
+        "variants": PP_VARIANTS,
+        "paint_types": [{"key": k, "label": v} for k, v in calc.PAINT_TYPE_LABELS.items()],
+        "metal_thickness_options": calc.METAL_THICKNESS_OPTIONS,
+        "locks": [{"key": k, "label": v} for k, v in calc.LOCK_LABELS.items()] + [{"key": "own_entry", "label": "✏️ Свой замок (вписать вручную)"}],
+        "handles": [{"key": k, "label": v} for k, v in calc.HANDLE_LABELS.items()] + [{"key": "own_entry", "label": "✏️ Своя ручка (вписать вручную)"}],
+        "closers": [{"key": k, "label": v} for k, v in calc.CLOSER_LABELS.items()],
+        "thresholds": [{"key": k, "label": v} for k, v in calc.THRESHOLD_LABELS.items()],
+        "thresholds_1p": [{"key": k, "label": calc.THRESHOLD_LABELS[k]} for k in calc.threshold_options_for('dpm_ei60', 1) if k in calc.THRESHOLD_LABELS],
+        "thresholds_2p": [{"key": k, "label": calc.THRESHOLD_LABELS[k]} for k in calc.threshold_options_for('dpm_ei60', 2) if k in calc.THRESHOLD_LABELS],
+        "cylinders": [{"key": k, "label": v} for k, v in calc.CYLINDER_LABELS.items()],
+        "glazing_pp": [{"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)")} for k, v in calc.GLAZING_PP.items() if k != "none"],
+        "glazing_tech": [{"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)")} for k, v in calc.GLAZING_TECH.items() if k != "none"],
+        "frames": [{"key": k, "label": _PP_FRAME_LABELS.get(k, k)} for k in calc.FRAMES.keys() if k != "none"],
+        "framugas": [
+            {"key": "none", "label": "❌ Нет фрамуги"},
+            {"key": "deaf_up_to_06", "label": "Глухая до 0.6м² (7 100 ₽)"},
+            {"key": "deaf_nonstand", "label": "Глухая нестандарт (7 100 ₽/м²)"},
+            {"key": "with_glass", "label": "Со стеклом (7 100 ₽/м² + стекло)"},
+            {"key": "with_vent", "label": "С вент. решёткой (15 500 ₽/м²)"},
+        ],
+        "bumpers": [
+            {"key": "none", "label": "❌ Без отбойников"},
+            {"key": "1side_h300", "label": "С одной стороны Н-300 мм"},
+            {"key": "2side_h300", "label": "С двух сторон Н-300 мм"},
+        ],
+        "anchors": [
+            {"key": "center", "label": "По центру"},
+            {"key": "top", "label": "Вверху"},
+            {"key": "bottom", "label": "Внизу"},
+            {"key": "lock_side", "label": "Со стороны замка"},
+            {"key": "hinge_side", "label": "Со стороны петель"},
+        ],
+        "frame_positions": [
+            {"key": "flush", "label": "Заподлицо"},
+            {"key": "outer", "label": "Выступает наружу"},
+            {"key": "inner", "label": "Выступает внутрь"},
+        ],
+        "base_items": BASE_ITEMS,
+        "default_params": DEFAULT_PP_PARAMS,
+    }
+
+
+class CalculateIn(BaseModel):
+    params: Dict[str, Any]
+
+
+@router.post("/calculate")
+def calculate_pp_door(data: CalculateIn):
+    """
+    Вычисляет полную себестоимость, статьи затрат и рекомендуемую розничную цену.
+    Вызывает calculator.calculate_cost без модификации логики.
+    """
+    params = copy.deepcopy(data.params)
+
+    # Приводим параметры класса/варианта к каноническим типам движка
+    cls_key = params.get("pp_class", "dpm_ei60")
+    if cls_key in PP_CLASSES:
+        params["door_type"] = PP_CLASSES[cls_key]["door_type"]
+
+    var_key = params.get("pp_variant", "single")
+    if var_key in PP_VARIANTS:
+        params["panels"] = PP_VARIANTS[var_key]["panels"]
+        if not PP_VARIANTS[var_key]["has_glazing"]:
+            params["glazing_type"] = "none"
+            params["glazing2_type"] = "none"
+            params["glass_width"] = 0
+            params["glass_height"] = 0
+            params["glass2_width"] = 0
+            params["glass2_height"] = 0
+            params["glass_width"] = 0
+            params["glass_height"] = 0
+            params["glass2_width"] = 0
+            params["glass2_height"] = 0
+
+    # Нормализуем margin_percent (если 15% пришло как 15, переводим в 0.15)
+    margin = params.get("margin_percent", 15)
+    if margin is not None and margin > 1.0:
+        params["margin_percent"] = margin / 100.0
+
+    # Нормализуем extra_markup_percent (если 5% пришло как 5, переводим в 0.05)
+    extra_markup = params.get("extra_markup_percent", 0)
+    if extra_markup is not None and extra_markup > 1.0:
+        params["extra_markup_percent"] = extra_markup / 100.0
+
+    try:
+        result = calc.calculate_cost(params)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Ошибка расчёта себестоимости: {str(e)}")
+
+    articles = result.get("articles", {})
+
+    # Сводные расходы по статьям затрат (себестоимость)
+    metal_cost = articles.get("Металл", {}).get("sum", 0)
+    insulation_cost = articles.get("Минплита", {}).get("sum", 0)
+    hardware_cost = articles.get("Фурнитура", {}).get("sum", 0)
+    painting_cost = sum(v.get("sum", 0) for k, v in articles.items() if "Краска" in k or "покрытие" in k)
+    labor_cost = articles.get("Трудозатраты", {}).get("sum", 0)
+    consumables_cost = articles.get("Расходники (база)", {}).get("sum", 0)
+    overhead_cost = result.get("overhead_applied", 0)
+    profit = result.get("calc_margin", 0) + result.get("extra_markup", 0)
+
+    result["metal_cost"] = metal_cost
+    result["insulation_cost"] = insulation_cost
+    result["hardware_cost"] = hardware_cost
+    result["painting_cost"] = painting_cost
+    result["labor_cost"] = labor_cost
+    result["consumables_cost"] = consumables_cost
+    result["overhead_cost"] = overhead_cost
+    result["profit"] = profit
+
+    # Список всех статей затрат для таблицы расходов
+    articles_list = []
+    tot = result.get("total_cost", 0)
+    for name, data_item in articles.items():
+        s = data_item.get("sum", 0)
+        u = data_item.get("unit", "")
+        if s > 0 or u:
+            pct = round(s / tot * 100, 1) if tot > 0 else 0.0
+            articles_list.append({
+                "key": name,
+                "name": name,
+                "sum": s,
+                "pct": f"{pct}%",
+                "unit": u,
+            })
+    result["articles_list"] = articles_list
+
+    import pasport_generator as pg
+    designation = pg.get_door_designation(params, include_dims=True)
+    designation_base = pg.get_door_designation(params, include_dims=False)
+    result["designation"] = designation
+    result["designation_base"] = designation_base
+
+    return {
+        "success": True,
+        "params": params,
+        "result": result,
+        "designation": designation,
+        "designation_base": designation_base,
+    }
+
+
+@router.post("/export-excel")
+def export_pp_excel(data: CalculateIn):
+    """Генерирует Excel-файл спецификации двери (как в Streamlit app.py:3031-3040)."""
+    params = copy.deepcopy(data.params)
+    cls_key = params.get("pp_class", "dpm_ei60")
+    if cls_key in PP_CLASSES:
+        params["door_type"] = PP_CLASSES[cls_key]["door_type"]
+    var_key = params.get("pp_variant", "single")
+    if var_key in PP_VARIANTS:
+        params["panels"] = PP_VARIANTS[var_key]["panels"]
+        if not PP_VARIANTS[var_key]["has_glazing"]:
+            params["glazing_type"] = "none"
+            params["glazing2_type"] = "none"
+            params["glass_width"] = 0
+            params["glass_height"] = 0
+            params["glass2_width"] = 0
+            params["glass2_height"] = 0
+
+    margin = params.get("margin_percent", 15)
+    if margin is not None and margin > 1.0:
+        params["margin_percent"] = margin / 100.0
+    extra_markup = params.get("extra_markup_percent", 0)
+    if extra_markup is not None and extra_markup > 1.0:
+        params["extra_markup_percent"] = extra_markup / 100.0
+
+    result = calc.calculate_cost(params)
+    size_label = f"{params.get('height', 0)}×{params.get('width', 0)} мм"
+    excel_buf = generate_door_spec_excel(params, result, "Противопожарная", size_label=size_label)
+    excel_bytes = excel_buf.getvalue()
+
+    filename = f"dver_pp_{params.get('width', 0)}x{params.get('height', 0)}.xlsx"
+    return Response(
+        content=excel_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
+
+
+class SaveCalculationIn(BaseModel):
+    params: Dict[str, Any]
+    notes: Optional[str] = ""
+
+
+@router.post("/save")
+def save_pp_calculation(data: SaveCalculationIn, user: Optional[dict] = Depends(get_optional_user)):
+    """Сохраняет расчет в общую таблицу calculations (та же, что в Streamlit)."""
+    params = copy.deepcopy(data.params)
+    res = calc.calculate_cost(params)
+
+    user_id = user["id"] if user else 1
+
+    calc_id = db.save_calculation(user_id, {
+        "door_type": params.get("door_type", "ei60"),
+        "door_subtype": params.get("pp_class", "dpm_ei60"),
+        "width": params.get("width", 900),
+        "height": params.get("height", 2100),
+        "panels": params.get("panels", 1),
+        "opening_type": params.get("opening", "outer"),
+        "opening_side": params.get("opening_side", "right"),
+        "metal_thickness": params.get("metal_thickness", 1.2),
+        "metal_sheets": res.get("metal_sheets", 0),
+        "metal_weight": res.get("metal_weight", 0),
+        "metal_cost": res.get("metal_cost", 0),
+        "insulation_type": params.get("minplita_type", "dpm"),
+        "insulation_cost": res.get("insulation_cost", 0),
+        "hardware_cost": res.get("hardware_cost", 0),
+        "painting_cost": res.get("painting_cost", 0),
+        "labor_cost": res.get("labor_cost", 0),
+        "overhead_cost": res.get("overhead_cost", 0),
+        "total_cost": res.get("total_cost", 0),
+        "margin_percent": params.get("margin_percent", 30),
+        "selling_price": res.get("selling_price", 0),
+        "profit": res.get("profit", 0),
+        "notes": data.notes or "",
+        "params_json": json.dumps(params, ensure_ascii=False),
+    })
+
+    return {"ok": True, "calculation_id": calc_id, "selling_price": res.get("selling_price", 0)}
+

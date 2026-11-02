@@ -1,0 +1,4973 @@
+import { useEffect, useState, useCallback, useMemo } from 'react'
+
+import { useNavigate, useSearchParams } from 'react-router-dom'
+
+import {
+
+  Alert, Button, Card, Col, Divider, Form, Input, InputNumber,
+
+  Row, Select, Space, Spin, Switch, Table, Tag, Typography, message,
+
+  Segmented, Tabs, Modal
+
+} from 'antd'
+
+import {
+
+  FireOutlined, SaveOutlined, ReloadOutlined, FileTextOutlined,
+
+  FileExcelOutlined, BookOutlined, DownloadOutlined, CheckCircleOutlined,
+
+  WarningOutlined, EyeOutlined, ClearOutlined, ShoppingOutlined, PictureOutlined, TagOutlined
+
+} from '@ant-design/icons'
+
+import { api } from '../api'
+import LabelPrintModal from '../components/LabelPrintModal'
+
+
+
+// ============================================================================
+
+// ИНТЕРАКТИВНЫЙ ЧЕРТЁЖ ДВЕРИ (SVG BLUEPRINT)
+
+// Всегда виден в правой колонке: отображает размеры, открывание, петли,
+
+// остекление, вент. решётки, отбойники и фрамугу в реальном времени.
+
+// ============================================================================
+
+interface BlueprintProps {
+
+  width: number
+
+  height: number
+
+  panels: number
+
+  workingLeafWidth: number
+
+  opening: string
+
+  openingSide: string
+
+  colorRal: string
+
+  hasGlazing: boolean
+
+  glazingType: string
+
+  glassWidth: number
+
+  glassHeight: number
+
+  extraHinges: number
+
+  ventGrilles: number
+
+  ventWidth: number
+
+  ventHeight: number
+
+  ventPosBottom: number
+
+  ventAnchor: string
+
+  bumper: string
+
+  framugaType: string
+
+  framugaHeight: number
+
+  withNalichnik: boolean
+
+  hasNizhnik: boolean
+
+  glazing2Type?: string
+
+  glass2Width?: number
+
+  glass2Height?: number
+
+  g2Same?: boolean
+
+}
+
+
+
+function DoorBlueprint({
+
+  width = 900,
+
+  height = 2100,
+
+  panels = 1,
+
+  workingLeafWidth = 900,
+
+  opening = 'outer',
+
+  openingSide = 'right',
+
+  colorRal = '7035',
+
+  hasGlazing = false,
+
+  glazingType = 'none',
+
+  glassWidth = 300,
+
+  glassHeight = 500,
+
+  extraHinges = 0,
+
+  ventGrilles = 0,
+
+  ventWidth = 300,
+
+  ventHeight = 150,
+
+  ventPosBottom = 150,
+
+  ventAnchor = 'center',
+
+  bumper = 'none',
+
+  framugaType = 'none',
+
+  framugaHeight = 300,
+
+  glazing2Type = 'none',
+
+  glass2Width = 300,
+
+  glass2Height = 500,
+
+  g2Same = true,
+
+}: BlueprintProps) {
+
+  const isDouble = panels === 2
+
+  const hasFramuga = framugaType && framugaType !== 'none'
+
+  const totalPhysicalH = height + (hasFramuga ? (framugaHeight || 300) : 0)
+
+  const totalPhysicalW = width
+
+
+
+  // Масштабирование под блок 230 x 220 px
+
+  const maxW = 180
+
+  const maxH = 170
+
+  const scale = Math.min(maxW / Math.max(totalPhysicalW, 600), maxH / Math.max(totalPhysicalH, 1400))
+
+  const boxW = Math.round(width * scale)
+
+  const boxH = Math.round(height * scale)
+
+  const framugaH = hasFramuga ? Math.round((framugaHeight || 300) * scale) : 0
+
+  const pad = 24
+
+
+
+  // Полотно
+
+  const leafW = boxW - 8
+
+  const leafH = boxH - 8
+
+  const workW = isDouble ? Math.round((workingLeafWidth || width * 0.6) * scale) : leafW
+
+  const secW = isDouble ? leafW - workW : 0
+
+
+
+  // Петли
+
+  const hingeCount = 2 + (extraHinges || 0)
+
+  const isRight = openingSide === 'right'
+
+
+
+  // Цвет полотна по RAL
+
+  const ralHexMap: Record<string, string> = {
+
+    '7035': '#d2d6d9',
+
+    '7040': '#9da3a6',
+
+    '7024': '#474a51',
+
+    '7016': '#383e42',
+
+    '9005': '#2c2d30',
+
+    '8017': '#4a2f26',
+
+    '9016': '#f4f5f5',
+
+    '9006': '#a5a8a6',
+
+    '5005': '#1b4f72',
+
+    '3000': '#922b21',
+
+  }
+
+  const leafColor = ralHexMap[colorRal] || '#e2e8f0'
+
+
+
+  // Остекление
+  const showGlass = hasGlazing && glazingType && glazingType !== 'none'
+  const gW = Math.max(14, Math.round((glassWidth || 300) * scale))
+  const gH = Math.max(20, Math.round((glassHeight || 500) * scale))
+
+  const isG2Active = (g2Same ?? true)
+    ? showGlass
+    : (hasGlazing && glazing2Type && glazing2Type !== 'none')
+  const showGlass2 = isDouble && isG2Active
+  const actualG2W = (g2Same ?? true) ? (glassWidth || 300) : (glass2Width || 300)
+  const actualG2H = (g2Same ?? true) ? (glassHeight || 500) : (glass2Height || 500)
+  const g2W = Math.max(14, Math.round(actualG2W * scale))
+  const g2H = Math.max(20, Math.round(actualG2H * scale))
+
+
+
+  // Вент. решётка (с точной привязкой по высоте и ширине - требование 1)
+
+  const hasVent = ventGrilles > 0
+
+  const vW = Math.max(16, Math.round((ventWidth || 300) * scale))
+
+  const vH = Math.max(10, Math.round((ventHeight || 150) * scale))
+
+  const vBottomOffset = Math.round((ventPosBottom || 150) * scale)
+
+  const leafBottomY = pad + framugaH + 4 + leafH
+
+  const vY = Math.max(pad + framugaH + 6, Math.min(leafBottomY - vH - 4, leafBottomY - vBottomOffset - vH))
+
+
+
+  const leafStartX = pad + 4
+
+  const leafActiveW = isDouble ? workW : leafW
+
+  let vX = leafStartX + (leafActiveW - vW) / 2
+
+  if (ventAnchor === 'lock_side') {
+
+    // При правом открывании замок слева, при левом — справа
+
+    vX = isRight ? (leafStartX + 10) : (leafStartX + leafActiveW - vW - 10)
+
+  } else if (ventAnchor === 'hinge_side') {
+
+    // При правом открывании петли справа, при левом — слева
+
+    vX = isRight ? (leafStartX + leafActiveW - vW - 10) : (leafStartX + 10)
+
+  }
+
+
+
+  // Отбойник
+
+  const hasBumper = bumper && bumper !== 'none'
+
+  const bumperH = Math.max(8, Math.round(300 * scale))
+
+
+
+  return (
+
+    <div style={{
+
+      background: '#f8fafc',
+
+      border: '1px solid #e2e8f0',
+
+      borderRadius: 8,
+
+      padding: '10px 12px',
+
+      display: 'flex',
+
+      flexDirection: 'column',
+
+      alignItems: 'center',
+
+      justifyContent: 'center',
+
+    }}>
+
+      <div style={{
+
+        fontSize: 11,
+
+        fontWeight: 600,
+
+        color: '#475569',
+
+        marginBottom: 6,
+
+        display: 'flex',
+
+        alignItems: 'center',
+
+        justifyContent: 'space-between',
+
+        width: '100%'
+
+      }}>
+
+        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+
+          <EyeOutlined style={{ color: '#2563eb' }} /> Эскиз изделия ({width} × {height} мм)
+
+        </span>
+
+        <Tag color="geekblue" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>
+
+          {isDouble ? '2-польная' : '1-польная'}
+
+        </Tag>
+
+      </div>
+
+
+
+      <svg
+
+        width={boxW + pad * 2}
+
+        height={boxH + framugaH + pad * 2}
+
+        style={{ overflow: 'visible' }}
+
+      >
+
+        {/* Стрелки габаритов */}
+
+        <g stroke="#94a3b8" strokeWidth={1} fill="none">
+
+          {/* Ширина верх */}
+
+          <line x1={pad} y1={pad - 6} x2={pad + boxW} y2={pad - 6} />
+
+          <line x1={pad} y1={pad - 10} x2={pad} y2={pad - 2} />
+
+          <line x1={pad + boxW} y1={pad - 10} x2={pad + boxW} y2={pad - 2} />
+
+          {/* Высота бок */}
+
+          <line x1={pad - 6} y1={pad} x2={pad - 6} y2={pad + boxH + framugaH} />
+
+          <line x1={pad - 10} y1={pad} x2={pad - 2} y2={pad} />
+
+          <line x1={pad - 10} y1={pad + boxH + framugaH} x2={pad - 2} y2={pad + boxH + framugaH} />
+
+        </g>
+
+        <text x={pad + boxW / 2} y={pad - 9} fill="#64748b" fontSize={9} textAnchor="middle">{width} мм</text>
+
+        <text
+
+          x={pad - 9}
+
+          y={pad + (boxH + framugaH) / 2}
+
+          fill="#64748b"
+
+          fontSize={9}
+
+          textAnchor="middle"
+
+          transform={`rotate(-90 ${pad - 9} ${pad + (boxH + framugaH) / 2})`}
+
+        >
+
+          {totalPhysicalH} мм
+
+        </text>
+
+
+
+        {/* Фрамуга над дверью (если выбрана) */}
+
+        {hasFramuga && (
+
+          <g>
+
+            <rect
+
+              x={pad}
+
+              y={pad}
+
+              width={boxW}
+
+              height={framugaH}
+
+              fill="#94a3b8"
+
+              stroke="#334155"
+
+              strokeWidth={1.5}
+
+            />
+
+            {framugaType === 'with_glass' && (
+
+              <rect
+
+                x={pad + 8}
+
+                y={pad + 6}
+
+                width={boxW - 16}
+
+                height={Math.max(10, framugaH - 12)}
+
+                fill="#bae0ff"
+
+                stroke="#0958d9"
+
+                strokeWidth={1}
+
+                rx={1}
+
+              />
+
+            )}
+
+            <text x={pad + boxW / 2} y={pad + framugaH / 2 + 3} fill="#ffffff" fontSize={8} textAnchor="middle">
+
+              Фрамуга {framugaHeight} мм
+
+            </text>
+
+          </g>
+
+        )}
+
+
+
+        {/* Коробка двери (внешний контур) */}
+
+        <rect
+
+          x={pad}
+
+          y={pad + framugaH}
+
+          width={boxW}
+
+          height={boxH}
+
+          fill="#cbd5e1"
+
+          stroke="#475569"
+
+          strokeWidth={2}
+
+          rx={2}
+
+        />
+
+
+
+        {/* Створка 1 (основная / рабочая) */}
+
+        <rect
+
+          x={pad + 4}
+
+          y={pad + framugaH + 4}
+
+          width={isDouble ? workW : leafW}
+
+          height={leafH}
+
+          fill={leafColor}
+
+          stroke="#334155"
+
+          strokeWidth={1.5}
+
+        />
+
+
+
+        {/* Створка 2 (притворная для двупольной) */}
+
+        {isDouble && secW > 0 && (
+
+          <rect
+
+            x={pad + 4 + workW}
+
+            y={pad + framugaH + 4}
+
+            width={secW}
+
+            height={leafH}
+
+            fill={leafColor}
+
+            stroke="#334155"
+
+            strokeWidth={1.5}
+
+            strokeDasharray="2,2"
+
+          />
+
+        )}
+
+
+
+        {/* Отбойник внизу створки (если выбран) */}
+
+        {hasBumper && (
+
+          <rect
+
+            x={pad + 4}
+
+            y={pad + framugaH + 4 + leafH - bumperH}
+
+            width={isDouble ? workW : leafW}
+
+            height={bumperH}
+
+            fill="#94a3b8"
+
+            stroke="#475569"
+
+            strokeWidth={1}
+
+            opacity={0.85}
+
+          />
+
+        )}
+
+
+
+        {/* Петли */}
+
+        {Array.from({ length: Math.min(hingeCount, 4) }).map((_, i) => {
+
+          const hingeY = pad + framugaH + 16 + (i * (leafH - 32)) / Math.max(hingeCount - 1, 1)
+
+          const hingeX = isRight ? pad + boxW - 5 : pad + 1
+
+          return (
+
+            <rect
+
+              key={i}
+
+              x={hingeX}
+
+              y={hingeY - 6}
+
+              width={4}
+
+              height={12}
+
+              fill="#0f172a"
+
+              rx={1}
+
+            />
+
+          )
+
+        })}
+
+
+
+        {/* Ручка и замок */}
+
+        {(() => {
+
+          const handleY = pad + framugaH + leafH * 0.52
+
+          const handleX = isRight ? pad + 12 : pad + (isDouble ? workW : leafW) - 12
+
+          return (
+
+            <g>
+
+              <circle cx={handleX} cy={handleY} r={3} fill="#0f172a" />
+
+              <line
+
+                x1={handleX}
+
+                y1={handleY}
+
+                x2={isRight ? handleX + 9 : handleX - 9}
+
+                y2={handleY}
+
+                stroke="#0f172a"
+
+                strokeWidth={2}
+
+                strokeLinecap="round"
+
+              />
+
+            </g>
+
+          )
+
+        })()}
+
+
+
+        {/* Остекление створки 1 (основная / рабочая) */}
+        {showGlass && (
+          <g>
+            <rect
+              x={pad + 4 + (workW - gW) / 2}
+              y={pad + framugaH + 16}
+              width={gW}
+              height={gH}
+              fill="#bae0ff"
+              stroke="#0958d9"
+              strokeWidth={1.5}
+              rx={glazingType === 'pp_round_d400' ? gW / 2 : 2}
+            />
+            <text
+              x={pad + 4 + workW / 2}
+              y={pad + framugaH + 16 + gH / 2 + 3}
+              fill="#0958d9"
+              fontSize={8}
+              textAnchor="middle"
+              fontWeight="bold"
+            >
+              {glassWidth || 300}×{glassHeight || 500}
+            </text>
+          </g>
+        )}
+
+        {/* Остекление створки 2 (притворная / нерабочая створка двупольной двери) */}
+        {isDouble && showGlass2 && (
+          <g>
+            <rect
+              x={pad + 4 + workW + (secW - g2W) / 2}
+              y={pad + framugaH + 16}
+              width={g2W}
+              height={g2H}
+              fill="#bae0ff"
+              stroke="#0958d9"
+              strokeWidth={1.5}
+              rx={glazing2Type === 'pp_round_d400' ? g2W / 2 : 2}
+            />
+            <text
+              x={pad + 4 + workW + secW / 2}
+              y={pad + framugaH + 16 + g2H / 2 + 3}
+              fill="#0958d9"
+              fontSize={8}
+              textAnchor="middle"
+              fontWeight="bold"
+            >
+              {actualG2W}×{actualG2H}
+            </text>
+          </g>
+        )}
+
+
+
+        {/* Вент. решётка (если включена) */}
+
+        {hasVent && (
+
+          <g>
+
+            <rect
+
+              x={vX}
+
+              y={vY}
+
+              width={vW}
+
+              height={vH}
+
+              fill="#334155"
+
+              stroke="#0f172a"
+
+              strokeWidth={1}
+
+              rx={1}
+
+            />
+
+            {/* Ламели жалюзи */}
+
+            {Array.from({ length: 3 }).map((_, li) => (
+
+              <line
+
+                key={li}
+
+                x1={vX + 2}
+
+                y1={vY + 3 + (li * (vH - 6)) / 2}
+
+                x2={vX + vW - 2}
+
+                y2={vY + 3 + (li * (vH - 6)) / 2}
+
+                stroke="#94a3b8"
+
+                strokeWidth={1}
+
+              />
+
+            ))}
+
+            <text
+
+              x={vX + vW / 2}
+
+              y={vY - 3}
+
+              fill="#475569"
+
+              fontSize={7}
+
+              textAnchor="middle"
+
+              fontWeight="600"
+
+            >
+
+              Вент {ventWidth}×{ventHeight} ({ventPosBottom} мм от низа)
+
+            </text>
+
+          </g>
+
+        )}
+
+      </svg>
+
+
+
+      {/* Быстрые параметры чертежа */}
+
+      <div style={{ marginTop: 6, fontSize: 11, color: '#64748b', display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+
+        <span>Открывание: <b>{openingSide === 'right' ? 'Правое' : 'Левое'}</b></span>
+
+        <span>•</span>
+
+        <span><b>{opening === 'outer' ? 'Наружное' : 'Внутреннее'}</b></span>
+
+        <span>•</span>
+
+        <span>RAL <b>{colorRal}</b></span>
+
+      </div>
+
+    </div>
+
+  )
+
+}
+
+
+
+// ============================================================================
+
+// ОСНОВНОЙ КОМПОНЕНТ СТРАНИЦЫ КАЛЬКУЛЯТОРА ПП ДВЕРЕЙ
+
+// ============================================================================
+
+export default function PPCalculatorPage() {
+
+    const navigate = useNavigate()
+
+  const [searchParams] = useSearchParams()
+
+  const queryOrderId = searchParams.get('order_id')
+  const queryItemId = searchParams.get('item_id')
+
+  const [editingItem, setEditingItem] = useState<any | null>(null)
+  const [editingOrder, setEditingOrder] = useState<any | null>(null)
+
+  const [isAddToOrderOpen, setIsAddToOrderOpen] = useState(false)
+
+  const [orderList, setOrderList] = useState<any[]>([])
+
+  const [targetOrderId, setTargetOrderId] = useState<number | null>(queryOrderId ? Number(queryOrderId) : null)
+
+  const [doorQuantity, setDoorQuantity] = useState(1)
+
+  const [doorCustomPrice, setDoorCustomPrice] = useState<number | undefined>(undefined)
+
+  const [doorItemNotes, setDoorItemNotes] = useState('')
+  const [doorClientMarking, setDoorClientMarking] = useState('')
+
+  const [addingToOrder, setAddingToOrder] = useState(false)
+  const [isLabelModalOpen, setIsLabelModalOpen] = useState(false)
+
+
+
+const [activeTab, setActiveTab] = useState('dimensions')
+
+  const [loading, setLoading] = useState(false)
+
+  const [loadingSchema, setLoadingSchema] = useState(true)
+
+  const [schemaError, setSchemaError] = useState<string | null>(null)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
+  const [schema, setSchema] = useState<any>(null)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
+  const [params, setParams] = useState<Record<string, any>>({})
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
+  const [calcResult, setCalcResult] = useState<Record<string, any> | null>(null)
+
+  // Загрузка позиции заказа при редактировании/пересчёте (?order_id=...&item_id=...)
+  useEffect(() => {
+    if (queryOrderId && queryItemId) {
+      const loadItemForEdit = async () => {
+        try {
+          const { data } = await api.get(`/api/orders/${queryOrderId}/items/${queryItemId}`)
+          const it = data.item
+          if (it) {
+            setEditingItem(it)
+            if (it.params && Object.keys(it.params).length > 0) {
+              setParams(it.params)
+            }
+            if (it.quantity) setDoorQuantity(it.quantity)
+            if (it.unit_price) setDoorCustomPrice(it.unit_price)
+            if (it.client_marking) setDoorClientMarking(it.client_marking)
+            if (it.notes) setDoorItemNotes(it.notes)
+          }
+          const ordResp = await api.get(`/api/orders/${queryOrderId}`)
+          if (ordResp.data?.order) {
+            setEditingOrder(ordResp.data.order)
+          }
+        } catch (e: any) {
+          message.error(`Ошибка загрузки позиции заказа: ${e?.message || e}`)
+        }
+      }
+      loadItemForEdit()
+    }
+  }, [queryOrderId, queryItemId])
+
+
+  useEffect(() => {
+    if (params && Object.keys(params).length > 0) {
+      try {
+        localStorage.setItem('calc_last_params', JSON.stringify(params))
+      } catch {
+        // ignore
+      }
+    }
+  }, [params])
+
+
+
+  // Загрузка схемы параметров
+
+  const loadSchema = useCallback(async () => {
+
+    setLoadingSchema(true)
+
+    setSchemaError(null)
+
+    try {
+
+      const { data } = await api.get('/api/calc/pp/schema')
+
+      setSchema(data)
+
+      setParams({
+
+        ...data.default_params,
+
+        width: undefined,
+
+        height: undefined,
+
+        working_leaf_width: undefined,
+
+        opening: null,
+
+        opening_side: null,
+
+        box_metal_thickness: null,
+
+        leaf_metal_thickness: null,
+
+        metal_thickness: null,
+
+        paint_type: null,
+
+        color_ral: '',
+
+        threshold: null,
+
+        lock: null,
+
+        handle: null,
+
+        cylinder: null,
+
+        with_nalichnik: false,
+
+        nalichnik_width_zamkovaya: 0,
+
+        nalichnik_width_verhniy: 0,
+
+        nalichnik_width_petlevaya: 0,
+
+        nalichnik_width_nizhniy: 0,
+
+      })
+
+    } catch (e: any) {
+
+      console.error('Ошибка загрузки схемы калькулятора:', e)
+
+      const errDetail = e?.response?.data?.detail || e?.message || 'Сервер не отвечает'
+
+      setSchemaError(errDetail)
+
+      message.error(`Не удалось загрузить параметры: ${errDetail}`)
+
+    } finally {
+
+      setLoadingSchema(false)
+
+    }
+
+  }, [])
+
+
+
+  useEffect(() => {
+
+    loadSchema()
+
+  }, [loadSchema])
+
+
+
+  // Пересчёт себестоимости при каждом изменении параметров (debounce 150ms)
+
+  useEffect(() => {
+
+    if (!params.width || !params.height || !params.pp_class) return
+
+
+
+    const timer = setTimeout(async () => {
+
+      try {
+
+        const { data } = await api.post('/api/calc/pp/calculate', { params })
+
+        if (data.success) {
+
+          setCalcResult(data.result)
+
+        }
+
+      } catch (e) {
+
+        console.warn('Ошибка автоматического пересчета:', e)
+
+      }
+
+    }, 150)
+
+
+
+    return () => clearTimeout(timer)
+
+  }, [params])
+
+
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
+  const updateParam = (key: string, val: any) => {
+
+    setParams((prev) => {
+
+      const next = { ...prev, [key]: val }
+
+      // Ограничение наличников до 40 мм при внутреннем открывании (требование 3)
+
+      if (key === 'opening' && val === 'inner') {
+
+        if (Number(next.nalichnik_width_zamkovaya || 0) > 40) next.nalichnik_width_zamkovaya = 40
+
+        if (Number(next.nalichnik_width_verhniy || 0) > 40) next.nalichnik_width_verhniy = 40
+
+        if (Number(next.nalichnik_width_petlevaya || 0) > 40) next.nalichnik_width_petlevaya = 40
+
+        if (Number(next.nalichnik_width_nizhniy || 0) > 40) next.nalichnik_width_nizhniy = 40
+
+      }
+
+      return next
+
+    })
+
+  }
+
+
+
+  const isDouble = (schema?.variants?.[params.pp_variant]?.panels || 1) === 2
+
+  const hasGlazing = schema?.variants?.[params.pp_variant]?.has_glazing ?? false
+
+
+
+  // Автоматический перенос с вкладки остекления, если дверь глухая (требование 2)
+
+  useEffect(() => {
+
+    if (!hasGlazing && activeTab === 'glazing') {
+
+      setActiveTab('dimensions')
+
+    }
+
+  }, [hasGlazing, activeTab])
+
+
+
+  // Автоматический контроль наличников при внутреннем открывании (не более 40 мм)
+
+  useEffect(() => {
+
+    if (params.opening === 'inner') {
+
+      let needsFix = false
+
+      const updates: any = {}
+
+      for (const k of ['nalichnik_width_zamkovaya', 'nalichnik_width_verhniy', 'nalichnik_width_petlevaya', 'nalichnik_width_nizhniy']) {
+
+        if (Number(params[k] || 0) > 40) {
+
+          needsFix = true
+
+          updates[k] = 40
+
+        }
+
+      }
+
+      if (needsFix) {
+
+        setParams((prev) => ({ ...prev, ...updates }))
+
+      }
+
+    }
+
+  }, [params.opening, params.nalichnik_width_zamkovaya, params.nalichnik_width_verhniy, params.nalichnik_width_petlevaya, params.nalichnik_width_nizhniy])
+
+
+
+  // ============================================================================
+
+  // ПРОВЕРКА ПРОХОДИМОСТИ ВСЕХ ПОЛЕЙ МЕНЕДЖЕРОМ (ЧЕК-ЛИСТ)
+
+  // ============================================================================
+
+  const checklist = useMemo(() => {
+
+    const items: Array<{ key: string; label: string; tab: string; tabKey: string; ok: boolean }> = [
+
+      { key: 'size_w', label: 'Ширина двери (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.width) > 0 },
+
+      { key: 'size_h', label: 'Высота двери (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.height) > 0 },
+
+      { key: 'opening', label: 'Направление открывания', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening) },
+
+      { key: 'opening_side', label: 'Сторона петель', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening_side) },
+
+      { key: 'box_metal', label: 'Толщина стали короба', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.box_metal_thickness) },
+
+      { key: 'leaf_metal', label: 'Толщина стали полотна', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.leaf_metal_thickness) },
+
+      { key: 'paint_type', label: 'Тип покрытия', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean(params.paint_type) },
+
+      { key: 'color_ral', label: 'Цвет по RAL', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean((params.color_ral || '').trim()) },
+
+      { key: 'threshold', label: 'Тип порога', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean(params.threshold) },
+
+      { key: 'lock', label: 'Основной замок', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.lock) },
+
+      { key: 'handle', label: 'Ручка (нажимной гарнитур)', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.handle) },
+
+      { key: 'cylinder', label: 'Цилиндровый механизм', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.cylinder) },
+
+    ]
+
+
+
+    // Для 2-польных дверей
+
+    if (isDouble) {
+
+      items.push({
+
+        key: 'work_leaf',
+
+        label: 'Ширина рабочей створки',
+
+        tab: 'Размеры',
+
+        tabKey: 'dimensions',
+
+        ok: Number(params.working_leaf_width) > 0 && Number(params.working_leaf_width) < Number(params.width),
+
+      })
+
+    }
+
+
+
+    // Для заказного цвета RAL
+
+    if (params.paint_type === 'ral_custom') {
+
+      items.push({
+
+        key: 'custom_paint_price',
+
+        label: 'Цена краски за заказной цвет (₽)',
+
+        tab: 'Покрытие',
+
+        tabKey: 'finishing',
+
+        ok: Number(params.custom_paint_price) > 0,
+
+      })
+
+    }
+
+
+
+    // Для разных цветов короба и полотна
+
+    if (params.diff_colors) {
+
+      items.push({
+
+        key: 'box_ral',
+
+        label: 'RAL короба',
+
+        tab: 'Покрытие',
+
+        tabKey: 'finishing',
+
+        ok: Boolean((params.box_ral || '').trim()),
+
+      })
+
+      items.push({
+
+        key: 'box_area',
+
+        label: 'Площадь короба (м²)',
+
+        tab: 'Покрытие',
+
+        tabKey: 'finishing',
+
+        ok: Number(params.box_area_m2) > 0,
+
+      })
+
+    }
+
+
+
+    // Для дверей с остеклением
+
+    if (hasGlazing) {
+
+      items.push({
+
+        key: 'glass_type',
+
+        label: 'Тип противопожарного стекла',
+
+        tab: 'Остекление',
+
+        tabKey: 'glazing',
+
+        ok: Boolean(params.glazing_type) && params.glazing_type !== 'none',
+
+      })
+
+      items.push({
+
+        key: 'glass_sizes',
+
+        label: 'Размеры стеклопакета в свету',
+
+        tab: 'Остекление',
+
+        tabKey: 'glazing',
+
+        ok: Number(params.glass_width) > 0 && Number(params.glass_height) > 0,
+
+      })
+
+    }
+
+
+
+    // Для вент. решётки (обязательная высота от низа + размеры если нестандарт)
+
+    if (Number(params.vent_grilles) > 0) {
+
+      items.push({
+
+        key: 'vent_pos_bottom',
+
+        label: 'Высота решётки от низа полотна (мм)',
+
+        tab: 'Фурнитура',
+
+        tabKey: 'hardware',
+
+        ok: Number(params.vent_pos_bottom_mm) > 0,
+
+      })
+
+      if (params.vent_grille_type === 'vent_nonstand') {
+
+        items.push({
+
+          key: 'vent_sizes',
+
+          label: 'Размеры нестандартной вент. решётки',
+
+          tab: 'Фурнитура',
+
+          tabKey: 'hardware',
+
+          ok: Number(params.vent_width_mm) > 0 && Number(params.vent_height_mm) > 0,
+
+        })
+
+      }
+
+    }
+
+
+
+    // Для своего замка
+
+    if (params.lock === 'own_entry') {
+
+      items.push({
+
+        key: 'lock_custom_name',
+
+        label: 'Название своего замка',
+
+        tab: 'Фурнитура',
+
+        tabKey: 'hardware',
+
+        ok: Boolean((params.lock_custom_name || '').trim()),
+
+      })
+
+    }
+
+
+
+    const missing = items.filter((it) => !it.ok)
+
+    const filledCount = items.length - missing.length
+
+    const pct = Math.round((filledCount / items.length) * 100)
+
+
+
+    return { items, missing, filledCount, total: items.length, pct, isComplete: missing.length === 0 }
+
+  }, [params, isDouble, hasGlazing])
+
+
+
+  // Сохранение в общую БД
+
+  const handleSaveCalculation = async () => {
+
+    if (!checklist.isComplete) {
+
+      message.error(`Необходимо заполнить все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед сохранением!`)
+
+      return
+
+    }
+
+    setLoading(true)
+
+    try {
+
+      const { data } = await api.post('/api/calc/pp/save', {
+
+        params,
+
+        notes: `Расчет ПП: ${schema?.classes?.[params.pp_class]?.label || ''} ${params.width}x${params.height}`
+
+      })
+
+      if (data.ok) {
+
+        message.success(`Расчет сохранён под №${data.calculation_id}! Цена: ${data.selling_price.toLocaleString()} ₽`)
+
+      }
+
+    } catch (e: any) {
+
+      message.error(`Ошибка сохранения: ${e?.response?.data?.detail || e.message}`)
+
+    } finally {
+
+      setLoading(false)
+
+    }
+
+  }
+
+
+
+  // Переход в редактор макетов Univer
+
+  const openDocument = (docType: 'naryad' | 'kp') => {
+
+    if (!checklist.isComplete) {
+
+      message.error(`Необходимо заполнить все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед открытием наряда!`)
+
+      return
+
+    }
+
+    localStorage.setItem('calc_active_door_params', JSON.stringify(params))
+
+    window.open(`/naryad?doc=${docType}`, '_blank')
+
+  }
+
+
+
+    // Открытие модалки добавления двери в заказ
+
+  const handleOpenAddToOrder = async () => {
+
+    if (!checklist.isComplete) {
+
+      message.error(`Заполните все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед добавлением в заказ!`)
+
+      return
+
+    }
+
+    try {
+
+      const { data } = await api.get('/api/orders')
+
+      const orders = data.orders || []
+
+      setOrderList(orders)
+
+      if (!targetOrderId && orders.length > 0) {
+
+        setTargetOrderId(orders[0].id)
+
+      }
+
+      setDoorCustomPrice(calcResult?.selling_price || 0)
+
+      setIsAddToOrderOpen(true)
+
+    } catch (e: any) {
+
+      message.error(`Ошибка загрузки заказов: ${e?.message || e}`)
+
+    }
+
+  }
+
+
+
+  // Подтверждение добавления в заказ
+
+  const handleConfirmAddToOrder = async () => {
+
+    if (!targetOrderId) {
+
+      message.warning('Выберите заказ')
+
+      return
+
+    }
+
+    setAddingToOrder(true)
+
+    try {
+      if (queryItemId) {
+        // Режим обновления существующей позиции в заказе
+        const { data } = await api.put(`/api/orders/${targetOrderId}/items/${queryItemId}`, {
+          params,
+          quantity: doorQuantity,
+          unit_price: doorCustomPrice || calcResult?.selling_price,
+          notes: doorItemNotes,
+          client_marking: doorClientMarking,
+        })
+        if (data.ok) {
+          message.success(`Позиция #${editingItem?.item_number || queryItemId} заказа #${targetOrderId} успешно обновлена и пересчитана!`)
+          setIsAddToOrderOpen(false)
+          navigate('/orders')
+        }
+      } else {
+        // Режим добавления новой позиции
+        const { data } = await api.post(`/api/orders/${targetOrderId}/items`, {
+          params,
+          quantity: doorQuantity,
+          unit_price: doorCustomPrice,
+          notes: doorItemNotes,
+          client_marking: doorClientMarking,
+        })
+        if (data.ok) {
+          message.success(`Дверь успешно добавлена в Заказ #${targetOrderId} (${doorQuantity} шт.)!`)
+          setIsAddToOrderOpen(false)
+          navigate('/orders')
+        }
+      }
+    } catch (e: any) {
+
+      message.error(`Ошибка добавления в заказ: ${e?.message || e}`)
+
+    } finally {
+
+      setAddingToOrder(false)
+
+    }
+
+  }
+
+
+
+// Скачивание паспорта Word (.docx)
+
+  const handleDownloadPasportDocx = async () => {
+
+    if (!checklist.isComplete) {
+
+      message.error(`Необходимо заполнить все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед скачиванием паспорта!`)
+
+      return
+
+    }
+
+    setLoading(true)
+
+    try {
+
+      const response = await api.post('/api/pasport/download', {
+
+        params,
+
+        factory_number: '0001',
+
+      }, { responseType: 'blob' })
+
+      const blob = new Blob([response.data], {
+
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+
+      })
+
+      const link = document.createElement('a')
+
+      link.href = URL.createObjectURL(blob)
+
+      link.download = `Паспорт_${calcResult?.designation || params.pp_class}_${params.width}x${params.height}.docx`
+
+      link.click()
+
+      URL.revokeObjectURL(link.href)
+
+      message.success('Паспорт Word (.docx) успешно сформирован и скачан!')
+
+    } catch (e: any) {
+
+      message.error(`Ошибка паспорта: ${e?.message || e}`)
+
+    } finally {
+
+      setLoading(false)
+
+    }
+
+  }
+
+
+
+  // Скачивание спецификации в Excel (.xlsx)
+
+  const handleDownloadExcel = async () => {
+
+    if (!checklist.isComplete) {
+
+      message.error(`Необходимо заполнить все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед экспортом спецификации!`)
+
+      return
+
+    }
+
+    setLoading(true)
+
+    try {
+
+      const response = await api.post('/api/calc/pp/export-excel', { params }, { responseType: 'blob' })
+
+      const blob = new Blob([response.data], {
+
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+
+      })
+
+      const link = document.createElement('a')
+
+      link.href = URL.createObjectURL(blob)
+
+      link.download = `Спецификация_ПП_${params.width}x${params.height}.xlsx`
+
+      link.click()
+
+      URL.revokeObjectURL(link.href)
+
+      message.success('Спецификация Excel успешно сформирована!')
+
+    } catch (e: any) {
+
+      message.error(`Ошибка выгрузки Excel: ${e?.message || e}`)
+
+    } finally {
+
+      setLoading(false)
+
+    }
+
+  }
+
+
+
+  // Скачивание Наряд-заказа в Excel (.xlsx) с отрисованным эскизом изделия
+
+  const handleDownloadNaryadExcel = async () => {
+
+    if (!checklist.isComplete) {
+
+      message.error(`Необходимо заполнить все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед скачиванием наряда!`)
+
+      return
+
+    }
+
+    setLoading(true)
+
+    try {
+
+      const response = await api.post('/api/naryad/download', { params }, { responseType: 'blob' })
+
+      const blob = new Blob([response.data], {
+
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+
+      })
+
+      const link = document.createElement('a')
+
+      link.href = URL.createObjectURL(blob)
+
+      link.download = `Наряд_${calcResult?.designation || params.pp_class}_${params.width || 900}x${params.height || 2100}.xlsx`
+
+      link.click()
+
+      URL.revokeObjectURL(link.href)
+
+      message.success('Наряд-заказ Excel с эскизом сформирован!')
+
+    } catch (e: any) {
+
+      message.error(`Ошибка скачивания наряда: ${e?.message || e}`)
+
+    } finally {
+
+      setLoading(false)
+
+    }
+
+  }
+
+
+
+  // Скачивание КП в Excel (.xlsx)
+
+  const handleDownloadKpExcel = async () => {
+
+    if (!checklist.isComplete) {
+
+      message.error(`Необходимо заполнить все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед скачиванием КП!`)
+
+      return
+
+    }
+
+    setLoading(true)
+
+    try {
+
+      const response = await api.post('/api/kp/download', { params }, { responseType: 'blob' })
+
+      const blob = new Blob([response.data], {
+
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+
+      })
+
+      const link = document.createElement('a')
+
+      link.href = URL.createObjectURL(blob)
+
+      link.download = `КП_${calcResult?.designation || params.pp_class}_${params.width || 900}x${params.height || 2100}.xlsx`
+
+      link.click()
+
+      URL.revokeObjectURL(link.href)
+
+      message.success('КП Excel успешно сформировано!')
+
+    } catch (e: any) {
+
+      message.error(`Ошибка скачивания КП: ${e?.message || e}`)
+
+    } finally {
+
+      setLoading(false)
+
+    }
+
+  }
+
+
+
+  // Сброс параметров: очищает ВСЕ обязательные поля, чтобы менеджер обязательно заполнил их (требование 4)
+
+  const handleResetForNewOrder = () => {
+
+    setParams({
+
+      pp_class: params.pp_class || 'ei60',
+
+      pp_variant: params.pp_variant || 'dpm01_deaf',
+
+      door_type: params.door_type || 'dpm01',
+
+      width: undefined as any,
+
+      height: undefined as any,
+
+      working_leaf_width: undefined as any,
+
+      opening: null as any,
+
+      opening_side: null as any,
+
+      metal_thickness: null as any,
+
+      paint_type: null as any,
+
+      color_ral: '',
+
+      custom_paint_price: 0,
+
+      diff_colors: false,
+
+      box_ral: '',
+
+      box_area_m2: 0,
+
+      with_nalichnik: false,
+
+      nalichnik_zinc: false,
+
+      has_nizhnik: false,
+
+      nalichnik_width_zamkovaya: 0,
+
+      nalichnik_width_verhniy: 0,
+
+      nalichnik_width_petlevaya: 0,
+
+      nalichnik_width_nizhniy: 0,
+
+      threshold: null as any,
+
+      lock: null as any,
+
+      lock_custom_name: '',
+
+      handle: null as any,
+
+      handle_custom_name: '',
+
+      cylinder: null as any,
+
+      closer: 'none',
+
+      extra_hinges: 0,
+
+      vent_grilles: 0,
+
+      vent_grille_type: 'standard',
+
+      vent_width_mm: 300,
+
+      vent_height_mm: 150,
+
+      vent_pos_bottom_mm: 150,
+
+      vent_anchor: 'center',
+
+      bumper: 'none',
+
+      framuga_type: 'none',
+
+      framuga_height_mm: 300,
+
+      glazing_type: 'none',
+
+      glass_width: 300,
+
+      glass_height: 500,
+
+      glass_formula: '',
+
+      base_items: {},
+
+    })
+
+    setCalcResult(null)
+
+    message.info('Форма сброшена. Заполните обязательные поля.')
+
+  }
+
+
+
+  // Опции выбора класса двери
+
+  const classOptions = useMemo(() => {
+
+    if (!schema?.classes) return []
+
+    return Object.entries(schema.classes).map(([key, info]: [string, any]) => ({
+
+      value: key,
+
+      label: info.label,
+
+    }))
+
+  }, [schema])
+
+
+
+  // Опции выбора варианта исполнения
+
+  const variantOptions = useMemo(() => {
+
+    if (!schema?.variants) return []
+
+    return Object.entries(schema.variants).map(([key, info]: [string, any]) => ({
+
+      value: key,
+
+      label: info.label,
+
+    }))
+
+  }, [schema])
+
+
+
+  if (loadingSchema) {
+
+    return (
+
+      <div style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', background: '#f8fafc' }}>
+
+        <Spin size="large" />
+
+        <Typography.Text type="secondary" style={{ marginTop: 16 }}>
+
+          Загрузка структуры и каталогов калькулятора ПП дверей...
+
+        </Typography.Text>
+
+      </div>
+
+    )
+
+  }
+
+
+
+  if (schemaError || !schema) {
+
+    return (
+
+      <div style={{ height: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f8fafc', padding: 24 }}>
+
+        <Card style={{ maxWidth: 500, textAlign: 'center' }}>
+
+          <Alert
+
+            type="error"
+
+            showIcon
+
+            title="Ошибка загрузки схемы калькулятора"
+
+            description={schemaError || 'Бэкенд не вернул конфигурацию параметров'}
+
+            style={{ marginBottom: 20, textAlign: 'left' }}
+
+          />
+
+          <Space>
+
+            <Button type="primary" icon={<ReloadOutlined />} onClick={loadSchema}>
+
+              Повторить попытку
+
+            </Button>
+
+            <Button onClick={() => window.location.reload()}>
+
+              Перезагрузить страницу
+
+            </Button>
+
+          </Space>
+
+        </Card>
+
+      </div>
+
+    )
+
+  }
+
+
+
+  return (
+
+    <div style={{
+
+      height: '100%',
+
+      width: '100%',
+
+      display: 'flex',
+
+      flexDirection: 'column',
+
+      background: '#f1f5f9',
+
+      overflow: 'hidden',
+
+      boxSizing: 'border-box'
+
+    }}>
+
+      {editingItem && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ margin: '8px 16px 0 16px', flexShrink: 0 }}
+          message={
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <span>✏️ <b>Режим корректировки и пересчёта позиции #{editingItem.item_number} заказа #{queryOrderId} ({editingOrder?.title || 'Заказ'})</b></span>
+                <span style={{ marginLeft: 12, fontSize: 12, color: '#475569' }}>
+                  {editingItem.door_description}
+                </span>
+              </div>
+              <Space>
+                <Button size="small" onClick={() => navigate('/orders')}>
+                  Отмена
+                </Button>
+                <Button
+                  size="small"
+                  type="primary"
+                  style={{ background: '#10b981', borderColor: '#10b981' }}
+                  icon={<SaveOutlined />}
+                  loading={addingToOrder}
+                  onClick={handleConfirmAddToOrder}
+                >
+                  Сохранить изменения в заказе
+                </Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
+
+
+
+
+      {/* 1. КОМПАКТНАЯ ШАПКА КАЛЬКУЛЯТОРА */}
+
+      <div style={{
+
+        background: '#ffffff',
+
+        padding: '0 16px',
+
+        height: 50,
+
+        borderBottom: '1px solid #e2e8f0',
+
+        display: 'flex',
+
+        justifyContent: 'space-between',
+
+        alignItems: 'center',
+
+        flexShrink: 0,
+
+        gap: 12,
+
+      }}>
+
+        {/* Левая часть: заголовок и основные селекторы */}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, overflow: 'hidden' }}>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+
+            <FireOutlined style={{ fontSize: 20, color: '#ef4444' }} />
+
+            <Typography.Text strong style={{ fontSize: 15, color: '#0f172a' }}>
+
+              Калькулятор ПП дверей
+
+            </Typography.Text>
+
+          </div>
+
+
+
+          <Divider type="vertical" style={{ margin: '0 4px', height: 20 }} />
+
+
+
+          {/* Класс двери */}
+
+          <Select
+
+            value={params.pp_class}
+
+            onChange={(val) => {
+
+              updateParam('pp_class', val)
+
+              if (schema.classes[val]) {
+
+                updateParam('door_type', schema.classes[val].door_type)
+
+              }
+
+            }}
+
+            style={{ width: 175 }}
+
+            size="middle"
+
+            options={classOptions}
+
+          />
+
+
+
+          {/* Вариант исполнения */}
+
+          <Select
+
+            value={params.pp_variant}
+
+            onChange={(val) => {
+
+              updateParam('pp_variant', val)
+
+              const v = schema.variants[val]
+
+              if (v) {
+
+                updateParam('panels', v.panels)
+
+                // Если выбрана глухая - сразу сбрасываем остекление
+
+                if (!v.has_glazing) {
+
+                  updateParam('glazing_type', 'none')
+
+                  updateParam('glazing2_type', 'none')
+
+                  updateParam('glass_width', 0)
+
+                  updateParam('glass_height', 0)
+
+                } else if (params.glazing_type === 'none') {
+
+                  updateParam('glazing_type', 'ei60_24')
+
+                  updateParam('glass_width', 300)
+
+                  updateParam('glass_height', 500)
+
+                }
+
+              }
+
+            }}
+
+            style={{ width: 220 }}
+
+            size="middle"
+
+            options={variantOptions}
+
+          />
+
+        </div>
+
+
+
+        {/* Правая часть: статус проверки заполненности и быстрые теги */}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+
+          {checklist.isComplete ? (
+
+            <Tag color="success" icon={<CheckCircleOutlined />} style={{ fontSize: 12, padding: '2px 8px' }}>
+
+              Заполнено: 100%
+
+            </Tag>
+
+          ) : (
+
+            <Tag color="warning" icon={<WarningOutlined />} style={{ fontSize: 12, padding: '2px 8px' }}>
+
+              Не заполнено: {checklist.missing.length}
+
+            </Tag>
+
+          )}
+
+
+
+          <Button
+
+            size="small"
+
+            icon={<ClearOutlined />}
+
+            onClick={handleResetForNewOrder}
+
+            title="Очистить для нового заказа"
+
+          >
+
+            Сброс
+
+          </Button>
+
+
+
+          <Tag color="blue" style={{ fontSize: 12, padding: '2px 8px', margin: 0 }}>
+
+            {params.width && params.height ? `${params.width} × ${params.height} мм` : 'Габариты не заданы'}
+
+          </Tag>
+
+        </div>
+
+      </div>
+
+
+
+      {/* 2. ДВУХКОЛОНОЧНЫЙ РАБОЧИЙ ЭКРАН */}
+
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+
+
+
+        {/* ЛЕВАЯ КОЛОНКА: ВКЛАДКИ КОНФИГУРАТОРА */}
+
+        <div style={{
+
+          flex: 1,
+
+          minWidth: 0,
+
+          display: 'flex',
+
+          flexDirection: 'column',
+
+          background: '#ffffff',
+
+          borderRight: '1px solid #e2e8f0',
+
+          overflow: 'hidden'
+
+        }}>
+
+          <Tabs
+
+            activeKey={activeTab}
+
+            onChange={setActiveTab}
+
+            tabBarStyle={{
+
+              padding: '0 16px',
+
+              margin: 0,
+
+              background: '#f8fafc',
+
+              borderBottom: '1px solid #e2e8f0',
+
+              fontWeight: 500,
+
+            }}
+
+            items={[
+
+              { key: 'dimensions', label: '📐 Размеры и открывание' },
+
+              { key: 'finishing', label: '🎨 Покрытие и наличники' },
+
+              ...(hasGlazing ? [{ key: 'glazing', label: '🪟 Остекление' }] : []),
+
+              { key: 'hardware', label: '🔐 Фурнитура и замки' },
+
+              { key: 'base_items', label: '📋 База наряда' },
+
+            ]}
+
+          />
+
+
+
+          <div style={{ flex: 1, minHeight: 0, padding: '16px 20px', overflowY: 'auto' }}>
+
+            <Form layout="vertical" size="middle">
+
+
+
+              {/* ВКЛАДКА 1: РАЗМЕРЫ И КОНСТРУКЦИЯ */}
+
+              {activeTab === 'dimensions' && (
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+
+                  <Card size="small" title="Габариты коробки (проема)">
+
+                    <Row gutter={12}>
+
+                      <Col span={isDouble ? 8 : 12}>
+
+                        <Form.Item label="Высота двери, мм" style={{ marginBottom: 6 }}>
+
+                          <InputNumber
+
+                            min={1200}
+
+                            max={2400}
+
+                            step={10}
+
+                            value={params.height}
+
+                            onChange={(v) => updateParam('height', v || 2100)}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={isDouble ? 8 : 12}>
+
+                        <Form.Item label="Ширина двери, мм" style={{ marginBottom: 6 }}>
+
+                          <InputNumber
+
+                            min={600}
+
+                            max={2500}
+
+                            step={10}
+
+                            value={params.width}
+
+                            onChange={(v) => updateParam('width', v || 900)}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      {isDouble && (
+
+                        <Col span={8}>
+
+                          <Form.Item label="Рабочая створка, мм" style={{ marginBottom: 6 }}>
+
+                            <InputNumber
+
+                              min={300}
+
+                              max={Math.max((params.width || 1200) - 200, 300)}
+
+                              step={10}
+
+                              value={params.working_leaf_width}
+
+                              onChange={(v) => updateParam('working_leaf_width', v || 900)}
+
+                              style={{ width: '100%' }}
+
+                            />
+
+                          </Form.Item>
+
+                        </Col>
+
+                      )}
+
+                    </Row>
+
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+
+                      Площадь полотна: <b>{(((params.width || 0) * (params.height || 0)) / 1000000).toFixed(2)} м²</b>
+
+                    </div>
+
+                  </Card>
+
+
+
+                  <Card size="small" title="Направление и петли">
+
+                    <Row gutter={12}>
+
+                      <Col span={12}>
+
+                        <Form.Item label="Направление открывания" style={{ marginBottom: 6 }}>
+
+                          <Segmented
+
+                            block
+
+                            value={params.opening}
+
+                            onChange={(v) => updateParam('opening', v)}
+
+                            options={[
+
+                              { label: 'Наружное (0 ₽)', value: 'outer' },
+
+                              { label: 'Внутреннее (+доплата)', value: 'inner' },
+
+                            ]}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={12}>
+
+                        <Form.Item label="Сторона петель" style={{ marginBottom: 6 }}>
+
+                          <Segmented
+
+                            block
+
+                            value={params.opening_side}
+
+                            onChange={(v) => updateParam('opening_side', v)}
+
+                            options={[
+
+                              { label: 'Правое', value: 'right' },
+
+                              { label: 'Левое', value: 'left' },
+
+                            ]}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                    </Row>
+
+
+
+                    <Row gutter={12} style={{ marginTop: 6 }}>
+
+                      <Col span={12}>
+
+                        <Form.Item label="Дополнительные петли" style={{ marginBottom: 0 }}>
+
+                          <InputNumber
+
+                            min={0}
+
+                            max={6}
+
+                            value={params.extra_hinges}
+
+                            onChange={(v) => updateParam('extra_hinges', v || 0)}
+
+                            addonAfter="шт"
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={12}>
+
+                        <Form.Item label="Толщина полотна" style={{ marginBottom: 0 }}>
+
+                          <Select
+
+                            value={params.leaf_depth}
+
+                            onChange={(v) => updateParam('leaf_depth', v)}
+
+                            disabled={params.with_nalichnik || isDouble}
+
+                            options={[
+
+                              { value: 63, label: '63 мм (стандарт)' },
+
+                              { value: 53, label: '53 мм (без наличника)' },
+
+                            ]}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                    </Row>
+
+                  </Card>
+
+
+
+                  <Card size="small" title="Металл и утепление">
+
+                    <Row gutter={12} align="middle">
+
+                      <Col span={6}>
+
+                        <Form.Item label="Толщина короба" style={{ marginBottom: 6 }}>
+
+                          <Select
+
+                            placeholder="Короб"
+
+                            value={params.box_metal_thickness}
+
+                            onChange={(v) => {
+
+                              updateParam('box_metal_thickness', v)
+
+                              if (!params.metal_thickness) updateParam('metal_thickness', v)
+
+                            }}
+
+                            options={(schema.metal_thickness_options || [1.0, 1.2, 1.4, 1.5]).map((t: number) => ({
+
+                              value: t,
+
+                              label: `${t} мм ${t === 1.2 ? '(база)' : t === 1.0 ? '(-500 ₽)' : '(+надбавка)'}`,
+
+                            }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={6}>
+
+                        <Form.Item label="Толщина полотна" style={{ marginBottom: 6 }}>
+
+                          <Select
+
+                            placeholder="Полотно"
+
+                            value={params.leaf_metal_thickness}
+
+                            onChange={(v) => {
+
+                              updateParam('leaf_metal_thickness', v)
+
+                              updateParam('metal_thickness', v)
+
+                            }}
+
+                            options={(schema.metal_thickness_options || [1.0, 1.2, 1.4, 1.5]).map((t: number) => ({
+
+                              value: t,
+
+                              label: `${t} мм ${t === 1.2 ? '(база)' : t === 1.0 ? '(-500 ₽)' : '(+надбавка)'}`,
+
+                            }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={12}>
+
+                        <Form.Item label="Оцинкованная сталь" style={{ marginBottom: 6 }}>
+
+                          <div style={{ display: 'flex', alignItems: 'center', height: 32, gap: 8 }}>
+
+                            <Switch
+
+                              checked={params.galvanized_steel}
+
+                              onChange={(v) => updateParam('galvanized_steel', v)}
+
+                            />
+
+                            <span style={{ fontSize: 13 }}>Оцинковка полотна и короба</span>
+
+                          </div>
+
+                        </Form.Item>
+
+                      </Col>
+
+                    </Row>
+
+                    <div style={{ background: '#f8fafc', padding: '6px 12px', borderRadius: 6, fontSize: 12, color: '#475569' }}>
+
+                      Наполнитель: <b>{params.door_type === 'tech_single' ? 'Без наполнителя' : params.door_type === 'tech_insulated' ? 'Минплита 90 кг/м³' : 'Минплита 125 кг/м³ (НГ ГОСТ)'}</b>
+
+                    </div>
+
+                  </Card>
+
+                </div>
+
+              )}
+
+
+
+              {/* ВКЛАДКА 2: ПОКРЫТИЕ И НАЛИЧНИКИ */}
+
+              {activeTab === 'finishing' && (
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+
+                  <Card size="small" title="Порошковая окраска">
+
+                    <Row gutter={12}>
+
+                      <Col span={8}>
+
+                        <Form.Item label="Тип покрытия">
+
+                          <Select
+
+                            value={params.paint_type}
+
+                            onChange={(v) => updateParam('paint_type', v)}
+
+                            options={(schema.paint_types || []).map((p: any) => ({ value: p.key, label: p.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={8}>
+
+                        <Form.Item label="Цвет RAL">
+
+                          <Input
+
+                            value={params.color_ral}
+
+                            onChange={(e) => updateParam('color_ral', e.target.value)}
+
+                            placeholder="7035, 9005, 8017"
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={8}>
+
+                        <Form.Item label="Доплата за цвет (%)">
+
+                          <InputNumber
+
+                            min={0}
+
+                            max={100}
+
+                            step={0.5}
+
+                            addonAfter="%"
+
+                            value={params.paint_surcharge_pct}
+
+                            onChange={(v) => updateParam('paint_surcharge_pct', v || 0)}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                    </Row>
+
+
+
+                    {/* Поле ввода цены при нестандартном цвете краске (ТРЕБОВАНИЕ 3) */}
+
+                    {params.paint_type === 'ral_custom' && (
+
+                      <div style={{ background: '#fff7ed', padding: '10px 14px', borderRadius: 6, border: '1px solid #fed7aa', marginBottom: 10 }}>
+
+                        <Row gutter={12} align="middle">
+
+                          <Col span={12}>
+
+                            <Typography.Text strong style={{ color: '#c2410c' }}>
+
+                              Цена нестандартной краски:
+
+                            </Typography.Text>
+
+                            <div style={{ fontSize: 11, color: '#9a3412' }}>
+
+                              Фиксированная сумма вместо процентной надбавки
+
+                            </div>
+
+                          </Col>
+
+                          <Col span={12}>
+
+                            <InputNumber
+
+                              min={0}
+
+                              step={100}
+
+                              addonAfter="₽"
+
+                              value={params.custom_paint_price}
+
+                              onChange={(v) => updateParam('custom_paint_price', v || 0)}
+
+                              style={{ width: '100%' }}
+
+                            />
+
+                          </Col>
+
+                        </Row>
+
+                      </div>
+
+                    )}
+
+
+
+                    <div style={{ background: '#f8fafc', padding: 10, borderRadius: 6, border: '1px solid #e2e8f0' }}>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: params.diff_colors ? 10 : 0 }}>
+
+                        <Switch
+
+                          checked={params.diff_colors}
+
+                          onChange={(v) => updateParam('diff_colors', v)}
+
+                        />
+
+                        <Typography.Text strong>Короб и полотно разных цветов</Typography.Text>
+
+                        <Tag color="blue">+2 500 / 3 500 ₽</Tag>
+
+                      </div>
+
+
+
+                      {params.diff_colors && (
+
+                        <Row gutter={10} style={{ marginTop: 8 }}>
+
+                          <Col span={8}>
+
+                            <Form.Item label="RAL короба" style={{ marginBottom: 0 }}>
+
+                              <Input
+
+                                value={params.box_ral}
+
+                                onChange={(e) => updateParam('box_ral', e.target.value)}
+
+                                placeholder="напр. 7035"
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={8}>
+
+                            <Form.Item label="Площадь короба (м²)" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                step={0.05}
+
+                                value={params.box_area_m2}
+
+                                onChange={(v) => updateParam('box_area_m2', v || 0)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={8}>
+
+                            <Form.Item label="RAL полотна" style={{ marginBottom: 0 }}>
+
+                              <Input
+
+                                value={params.leaf_ral}
+
+                                onChange={(e) => updateParam('leaf_ral', e.target.value)}
+
+                                placeholder="напр. 9005"
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                        </Row>
+
+                      )}
+
+                    </div>
+
+                  </Card>
+
+
+
+                  {/* НАЛИЧНИКИ КОРОБКИ (ТРЕБОВАНИЕ 4: нижний выключен по умолчанию + оцинкованный) */}
+
+                  <Card size="small" title="Наличники коробки">
+
+                    <Row gutter={12} align="middle" style={{ marginBottom: 10 }}>
+
+                      <Col span={8}>
+
+                        <Space>
+
+                          <Switch
+
+                            checked={params.with_nalichnik}
+
+                            onChange={(v) => updateParam('with_nalichnik', v)}
+
+                          />
+
+                          <Typography.Text strong>С наличником</Typography.Text>
+
+                        </Space>
+
+                      </Col>
+
+
+
+                      {/* Нижний наличник выключен по умолчанию */}
+
+                      <Col span={8}>
+
+                        <Space>
+
+                          <Switch
+
+                            checked={params.has_nizhnik}
+
+                            disabled={!params.with_nalichnik}
+
+                            onChange={(v) => updateParam('has_nizhnik', v)}
+
+                          />
+
+                          <Typography.Text>Нижний (у порога)</Typography.Text>
+
+                        </Space>
+
+                      </Col>
+
+
+
+                      {/* Оцинкованный наличник с ценой */}
+
+                      <Col span={8}>
+
+                        <Space>
+
+                          <Switch
+
+                            checked={params.nalichnik_zinc}
+
+                            disabled={!params.with_nalichnik}
+
+                            onChange={(v) => updateParam('nalichnik_zinc', v)}
+
+                          />
+
+                          <Typography.Text>Оцинкованный</Typography.Text>
+
+                          <Tag color="cyan">+{isDouble ? 1200 : 800} ₽</Tag>
+
+                        </Space>
+
+                      </Col>
+
+                    </Row>
+
+
+
+                    {params.with_nalichnik && (
+
+                      <>
+
+                        <Row gutter={8}>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Замковая, мм" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                max={params.opening === 'inner' ? 40 : 100}
+
+                                step={5}
+
+                                value={params.nalichnik_width_zamkovaya}
+
+                                onChange={(v) => updateParam('nalichnik_width_zamkovaya', Math.min(Number(v || 0), params.opening === 'inner' ? 40 : 100))}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Верхний, мм" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                max={params.opening === 'inner' ? 40 : 100}
+
+                                step={5}
+
+                                value={params.nalichnik_width_verhniy}
+
+                                onChange={(v) => updateParam('nalichnik_width_verhniy', Math.min(Number(v || 0), params.opening === 'inner' ? 40 : 100))}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Петлевая, мм" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                max={params.opening === 'inner' ? 40 : 100}
+
+                                step={5}
+
+                                value={params.nalichnik_width_petlevaya}
+
+                                onChange={(v) => updateParam('nalichnik_width_petlevaya', Math.min(Number(v || 0), params.opening === 'inner' ? 40 : 100))}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Нижний, мм" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                max={params.opening === 'inner' ? 40 : 100}
+
+                                step={5}
+
+                                disabled={!params.has_nizhnik}
+
+                                value={params.nalichnik_width_nizhniy}
+
+                                onChange={(v) => updateParam('nalichnik_width_nizhniy', Math.min(Number(v || 0), params.opening === 'inner' ? 40 : 100))}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                        </Row>
+
+                        {params.opening === 'inner' && (
+
+                          <div style={{ marginTop: 6, fontSize: 11, color: '#d97706', fontWeight: 500 }}>
+
+                            ⚠️ При внутреннем открывании ширина наличника строго ограничена: максимум 40 мм!
+
+                          </div>
+
+                        )}
+
+                      </>
+
+                    )}
+
+                  </Card>
+
+
+
+                  <Card size="small" title="Порог и доборная планка">
+
+                    <Row gutter={12}>
+
+                      <Col span={10}>
+
+                        <Form.Item label="Тип порога">
+
+                          <Select
+
+                            placeholder="Выберите порог"
+
+                            value={params.threshold}
+
+                            onChange={(v) => updateParam('threshold', v)}
+
+                            options={(isDouble ? (schema.thresholds_2p || schema.thresholds || []) : (schema.thresholds_1p || schema.thresholds || [])).map((t: any) => ({ value: t.key, label: t.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={8}>
+
+                        <Form.Item label="Ширина добора, мм">
+
+                          <InputNumber
+
+                            min={0}
+
+                            max={500}
+
+                            step={10}
+
+                            value={params.dobor_mm}
+
+                            onChange={(v) => updateParam('dobor_mm', v || 0)}
+
+                            addonAfter="мм"
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={6}>
+
+                        <Form.Item label="Нержавеющий порог">
+
+                          <div style={{ display: 'flex', alignItems: 'center', height: 32, gap: 6 }}>
+
+                            <Switch
+
+                              checked={params.stainless_threshold}
+
+                              onChange={(v) => updateParam('stainless_threshold', v)}
+
+                            />
+
+                            <Tag color="geekblue">+1 000 ₽</Tag>
+
+                          </div>
+
+                        </Form.Item>
+
+                      </Col>
+
+                    </Row>
+
+                  </Card>
+
+                </div>
+
+              )}
+
+
+
+              {/* ВКЛАДКА 3: ОСТЕКЛЕНИЕ И ФРАМУГА (ТРЕБОВАНИЕ 2: вкладка полностью скрывается для глухих дверей) */}
+
+              {hasGlazing && activeTab === 'glazing' && (
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+
+                  <Card size="small" title="Остекление основного полотна">
+
+                      <Row gutter={12}>
+
+                        <Col span={12}>
+
+                          <Form.Item label="Предел огнестойкости / Стекло">
+
+                            <Select
+
+                              value={params.glazing_type}
+
+                              onChange={(v) => updateParam('glazing_type', v)}
+
+                              options={[
+
+                                { value: 'none', label: '❌ Без стекла (глухое)' },
+
+                                ...((schema.glazing_pp || []).map((g: any) => ({ value: g.key, label: g.label }))),
+
+                              ]}
+
+                              style={{ width: '100%' }}
+
+                            />
+
+                          </Form.Item>
+
+                        </Col>
+
+                        <Col span={6}>
+
+                          <Form.Item label="Ширина в свету, мм">
+
+                            <InputNumber
+
+                              min={150}
+
+                              max={900}
+
+                              step={10}
+
+                              value={params.glass_width}
+
+                              onChange={(v) => updateParam('glass_width', v || 300)}
+
+                              style={{ width: '100%' }}
+
+                            />
+
+                          </Form.Item>
+
+                        </Col>
+
+                        <Col span={6}>
+
+                          <Form.Item label="Высота в свету, мм">
+
+                            <InputNumber
+
+                              min={150}
+
+                              max={1600}
+
+                              step={10}
+
+                              value={params.glass_height}
+
+                              onChange={(v) => updateParam('glass_height', v || 500)}
+
+                              style={{ width: '100%' }}
+
+                            />
+
+                          </Form.Item>
+
+                        </Col>
+
+                      </Row>
+
+
+
+                      {params.glazing_type !== 'none' && (
+
+                        <>
+
+                          <Row gutter={12} style={{ marginTop: 6 }}>
+
+                            <Col span={8}>
+
+                              <Form.Item label="Тип рамки">
+
+                                <Select
+
+                                  value={params.frame}
+
+                                  onChange={(v) => updateParam('frame', v)}
+
+                                  options={(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+
+                                  style={{ width: '100%' }}
+
+                                />
+
+                              </Form.Item>
+
+                            </Col>
+
+                            <Col span={8}>
+
+                              <Form.Item label="Позиция рамки">
+
+                                <Select
+
+                                  value={params.frame_position}
+
+                                  onChange={(v) => updateParam('frame_position', v)}
+
+                                  options={(schema.frame_positions || []).map((fp: any) => ({ value: fp.key, label: fp.label }))}
+
+                                  style={{ width: '100%' }}
+
+                                />
+
+                              </Form.Item>
+
+                            </Col>
+
+                            <Col span={8}>
+
+                              <Form.Item label="Привязка проёма">
+
+                                <Select
+
+                                  value={params.glass_anchor}
+
+                                  onChange={(v) => updateParam('glass_anchor', v)}
+
+                                  options={(schema.anchors || []).map((a: any) => ({ value: a.key, label: a.label }))}
+
+                                  style={{ width: '100%' }}
+
+                                />
+
+                              </Form.Item>
+
+                            </Col>
+
+                          </Row>
+
+
+
+                          {calcResult?.glass_order_info && (
+
+                            <div style={{ background: '#e0f2fe', padding: '8px 12px', borderRadius: 6, fontSize: 13, color: '#0369a1', marginTop: 4 }}>
+
+                              📦 <b>Размеры для заказа стекла (+30 мм):</b> {calcResult.glass_order_info.order_w} × {calcResult.glass_order_info.order_h} мм · Площадь: <b>{calcResult.glass_order_info.order_area_m2} м²</b>
+
+                            </div>
+
+                          )}
+
+                        </>
+
+                      )}
+
+                    </Card>
+
+
+
+                  {/* Вторая створка для 2-польных */}
+
+                  {isDouble && hasGlazing && (
+
+                    <Card size="small" title="Остекление второй створки">
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+
+                        <Switch
+
+                          checked={params._g2_same ?? true}
+
+                          onChange={(checked) => {
+
+                            updateParam('_g2_same', checked)
+
+                            if (checked) {
+
+                              updateParam('glazing2_type', params.glazing_type)
+
+                              updateParam('glass2_width', params.glass_width)
+
+                              updateParam('glass2_height', params.glass_height)
+
+                            }
+
+                          }}
+
+                        />
+
+                        <Typography.Text strong>Одинаковое со створкой 1</Typography.Text>
+
+                      </div>
+
+
+
+                      {!params._g2_same && (
+
+                        <Row gutter={12}>
+
+                          <Col span={12}>
+
+                            <Form.Item label="Стекло 2-й створки">
+
+                              <Select
+
+                                value={params.glazing2_type}
+
+                                onChange={(v) => updateParam('glazing2_type', v)}
+
+                                options={[
+
+                                  { value: 'none', label: '❌ Без стекла' },
+
+                                  ...((schema.glazing_pp || []).map((g: any) => ({ value: g.key, label: g.label }))),
+
+                                ]}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Ширина (мм)">
+
+                              <InputNumber
+
+                                min={150}
+
+                                max={900}
+
+                                value={params.glass2_width}
+
+                                onChange={(v) => updateParam('glass2_width', v || 300)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Высота (мм)">
+
+                              <InputNumber
+
+                                min={150}
+
+                                max={1600}
+
+                                value={params.glass2_height}
+
+                                onChange={(v) => updateParam('glass2_height', v || 500)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                        </Row>
+
+                      )}
+
+                    </Card>
+
+                  )}
+
+
+
+                  <Card size="small" title="Фрамуга над дверью">
+
+                    <Row gutter={12}>
+
+                      <Col span={10}>
+
+                        <Form.Item label="Тип фрамуги">
+
+                          <Select
+
+                            value={params.framuga_type}
+
+                            onChange={(v) => updateParam('framuga_type', v)}
+
+                            options={(schema.framugas || []).map((fr: any) => ({ value: fr.key, label: fr.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      {params.framuga_type !== 'none' && params.framuga_type !== 'deaf_up_to_06' && (
+
+                        <>
+
+                          <Col span={7}>
+
+                            <Form.Item label="Ширина фрамуги (мм)">
+
+                              <InputNumber
+
+                                min={0}
+
+                                max={3000}
+
+                                step={10}
+
+                                value={params.framuga_width_mm}
+
+                                onChange={(v) => updateParam('framuga_width_mm', v || 0)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={7}>
+
+                            <Form.Item label="Высота фрамуги (мм)">
+
+                              <InputNumber
+
+                                min={0}
+
+                                max={1500}
+
+                                step={10}
+
+                                value={params.framuga_height_mm}
+
+                                onChange={(v) => updateParam('framuga_height_mm', v || 0)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                        </>
+
+                      )}
+
+                    </Row>
+
+                  </Card>
+
+                </div>
+
+              )}
+
+
+
+              {/* ВКЛАДКА 4: ФУРНИТУРА И ЗАМКИ (ТРЕБОВАНИЕ 2: нестандартная вент решётка с размерами и привязкой) */}
+
+              {activeTab === 'hardware' && (
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+
+                  <Card size="small" title="Основной замок и цилиндр">
+
+                    <Row gutter={12}>
+
+                      <Col span={14}>
+
+                        <Form.Item label="Замок">
+
+                          <Select
+
+                            value={params.lock}
+
+                            onChange={(v) => updateParam('lock', v)}
+
+                            options={(schema.locks || []).map((l: any) => ({ value: l.key, label: l.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                        {params.lock === 'own_entry' && (
+
+                          <Row gutter={8} style={{ marginTop: 6 }}>
+
+                            <Col span={14}>
+
+                              <Input
+
+                                value={params.lock_custom_name}
+
+                                onChange={(e) => updateParam('lock_custom_name', e.target.value)}
+
+                                placeholder="Название своего замка"
+
+                              />
+
+                            </Col>
+
+                            <Col span={10}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                step={100}
+
+                                addonAfter="₽"
+
+                                value={params.lock_custom_price}
+
+                                onChange={(v) => updateParam('lock_custom_price', v || 0)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Col>
+
+                          </Row>
+
+                        )}
+
+                      </Col>
+
+                      <Col span={10}>
+
+                        <Form.Item label="Цилиндр">
+
+                          <Select
+
+                            value={params.cylinder}
+
+                            onChange={(v) => updateParam('cylinder', v)}
+
+                            options={(schema.cylinders || []).map((c: any) => ({ value: c.key, label: c.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                    </Row>
+
+                  </Card>
+
+
+
+                  <Card size="small" title="Ручки и доводчик">
+
+                    <Row gutter={12}>
+
+                      <Col span={12}>
+
+                        <Form.Item label="Нажимной гарнитур (ручки)">
+
+                          <Select
+
+                            value={params.handle}
+
+                            onChange={(v) => updateParam('handle', v)}
+
+                            options={(schema.handles || []).map((h: any) => ({ value: h.key, label: h.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                        {params.handle === 'own_entry' && (
+
+                          <Row gutter={8} style={{ marginTop: 6 }}>
+
+                            <Col span={14}>
+
+                              <Input
+
+                                value={params.handle_custom_name}
+
+                                onChange={(e) => updateParam('handle_custom_name', e.target.value)}
+
+                                placeholder="Модель ручки"
+
+                              />
+
+                            </Col>
+
+                            <Col span={10}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                addonAfter="₽"
+
+                                value={params.handle_custom_price}
+
+                                onChange={(v) => updateParam('handle_custom_price', v || 0)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Col>
+
+                          </Row>
+
+                        )}
+
+                      </Col>
+
+                      <Col span={12}>
+
+                        <Form.Item label="Доводчик">
+
+                          <Select
+
+                            value={params.closer}
+
+                            onChange={(v) => updateParam('closer', v)}
+
+                            options={(schema.closers || []).map((c: any) => ({ value: c.key, label: c.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                        {params.closer && params.closer !== 'none' && (
+
+                          <Row gutter={8} style={{ marginTop: 6 }}>
+
+                            <Col span={14}>
+
+                              <Input
+
+                                value={params.closer_custom_name}
+
+                                onChange={(e) => updateParam('closer_custom_name', e.target.value)}
+
+                                placeholder="Модель (Notedo, Geze)"
+
+                              />
+
+                            </Col>
+
+                            <Col span={10}>
+
+                              <InputNumber
+
+                                min={0}
+
+                                step={100}
+
+                                addonAfter="₽"
+
+                                value={params.closer_custom_price}
+
+                                onChange={(v) => updateParam('closer_custom_price', v || 0)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Col>
+
+                          </Row>
+
+                        )}
+
+                      </Col>
+
+                    </Row>
+
+                  </Card>
+
+
+
+                  {/* ВЕНТ. РЕШЁТКА И ОТБОЙНИК */}
+
+                  <Card size="small" title="Вент. решётки и отбойники">
+
+                    <Row gutter={12}>
+
+                      <Col span={6}>
+
+                        <Form.Item label="Вент. решётки">
+
+                          <InputNumber
+
+                            min={0}
+
+                            max={5}
+
+                            addonAfter="шт"
+
+                            value={params.vent_grilles}
+
+                            onChange={(v) => updateParam('vent_grilles', v || 0)}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={10}>
+
+                        <Form.Item label="Тип решётки">
+
+                          <Select
+
+                            value={params.vent_grille_type}
+
+                            onChange={(v) => updateParam('vent_grille_type', v)}
+
+                            disabled={!params.vent_grilles}
+
+                            options={[
+
+                              { label: 'Стандарт (2 000 ₽)', value: 'standard' },
+
+                              { label: 'Нестандарт (8 100 ₽/м²)', value: 'vent_nonstand' },
+
+                            ]}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={8}>
+
+                        <Form.Item label="Отбойная пластина">
+
+                          <Select
+
+                            value={params.bumper}
+
+                            onChange={(v) => updateParam('bumper', v)}
+
+                            options={(schema.bumpers || []).map((b: any) => ({ value: b.key, label: b.label }))}
+
+                            style={{ width: '100%' }}
+
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                    </Row>
+
+
+
+                    {/* Размеры и привязка для вент. решётки */}
+
+                    {params.vent_grilles > 0 && (
+
+                      <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 6, border: '1px solid #e2e8f0', marginTop: 4 }}>
+
+                        <Typography.Text strong style={{ fontSize: 12, display: 'block', marginBottom: 8, color: '#334155' }}>
+
+                          📐 Размеры и привязка вентиляционной решётки:
+
+                        </Typography.Text>
+
+                        <Row gutter={10}>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Ширина, мм" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={100}
+
+                                max={1000}
+
+                                step={10}
+
+                                value={params.vent_width_mm}
+
+                                onChange={(v) => updateParam('vent_width_mm', v || 300)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Высота, мм" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={100}
+
+                                max={800}
+
+                                step={10}
+
+                                value={params.vent_height_mm}
+
+                                onChange={(v) => updateParam('vent_height_mm', v || 150)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="От низа (пола), мм" style={{ marginBottom: 0 }}>
+
+                              <InputNumber
+
+                                min={50}
+
+                                max={1500}
+
+                                step={10}
+
+                                value={params.vent_pos_bottom_mm}
+
+                                onChange={(v) => updateParam('vent_pos_bottom_mm', v || 150)}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                          <Col span={6}>
+
+                            <Form.Item label="Привязка по ширине" style={{ marginBottom: 0 }}>
+
+                              <Select
+
+                                value={params.vent_anchor || 'center'}
+
+                                onChange={(v) => updateParam('vent_anchor', v)}
+
+                                options={[
+
+                                  { label: 'По центру', value: 'center' },
+
+                                  { label: 'Со стороны замка', value: 'lock_side' },
+
+                                  { label: 'Со стороны петель', value: 'hinge_side' },
+
+                                ]}
+
+                                style={{ width: '100%' }}
+
+                              />
+
+                            </Form.Item>
+
+                          </Col>
+
+                        </Row>
+
+                      </div>
+
+                    )}
+
+                  </Card>
+
+                </div>
+
+              )}
+
+
+
+              {/* ВКЛАДКА 5: БАЗОВАЯ КОМПЛЕКТАЦИЯ НАРЯДА */}
+
+              {activeTab === 'base_items' && (
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+
+                  <div style={{ fontSize: 13, color: '#64748b' }}>
+
+                    Базовая комплектация полотна и коробки. Снятые пункты отмечаются в наряде как «НЕ входит».
+
+                  </div>
+
+                  <Row gutter={[12, 12]}>
+
+                    {(schema.base_items || []).map((item: any) => {
+
+                      const isChecked = params.base_items?.[item.key] ?? true
+
+                      return (
+
+                        <Col span={12} key={item.key}>
+
+                          <div style={{
+
+                            background: isChecked ? '#f0fdf4' : '#f8fafc',
+
+                            border: `1px solid ${isChecked ? '#86efac' : '#e2e8f0'}`,
+
+                            padding: '8px 12px',
+
+                            borderRadius: 6,
+
+                          }}>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+
+                              <Typography.Text strong={isChecked} delete={!isChecked} style={{ fontSize: 13 }}>
+
+                                {item.label}
+
+                              </Typography.Text>
+
+                              <Switch
+
+                                size="small"
+
+                                checked={isChecked}
+
+                                onChange={(checked) => {
+
+                                  const newBase = { ...(params.base_items || {}), [item.key]: checked }
+
+                                  updateParam('base_items', newBase)
+
+                                }}
+
+                              />
+
+                            </div>
+
+                            {isChecked && item.field && (
+
+                              <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
+
+                                <span style={{ fontSize: 12, color: '#64748b' }}>{item.field_label}:</span>
+
+                                <Input
+
+                                  size="small"
+
+                                  style={{ width: 110 }}
+
+                                  value={params[item.field] ?? item.default}
+
+                                  onChange={(e) => updateParam(item.field, e.target.value)}
+
+                                />
+
+                              </div>
+
+                            )}
+
+                            {isChecked && item.key === 'zaklepki' && (
+
+                              <div style={{ marginTop: 6, display: 'flex', gap: 10 }}>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+
+                                  <span style={{ fontSize: 12, color: '#64748b' }}>Маляру:</span>
+
+                                  <InputNumber
+
+                                    size="small"
+
+                                    min={0}
+
+                                    style={{ width: 80 }}
+
+                                    value={params.zaklepki_painter_qty ?? 8}
+
+                                    onChange={(v) => updateParam('zaklepki_painter_qty', v || 0)}
+
+                                    addonAfter="шт"
+
+                                  />
+
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+
+                                  <span style={{ fontSize: 12, color: '#64748b' }}>Сборщику:</span>
+
+                                  <InputNumber
+
+                                    size="small"
+
+                                    min={0}
+
+                                    style={{ width: 80 }}
+
+                                    value={params.zaklepki_assembler_qty ?? 2}
+
+                                    onChange={(v) => updateParam('zaklepki_assembler_qty', v || 0)}
+
+                                    addonAfter="шт"
+
+                                  />
+
+                                </div>
+
+                              </div>
+
+                            )}
+
+                          </div>
+
+                        </Col>
+
+                      )
+
+                    })}
+
+                  </Row>
+
+                </div>
+
+              )}
+
+
+
+            </Form>
+
+          </div>
+
+        </div>
+
+
+
+        {/* ПРАВАЯ КОЛОНКА: ЧЕРТЁЖ ДВЕРИ (ВСЕГДА НА ВИДУ), ЦЕНА, ЧЕК-ЛИСТ И ДЕЙСТВИЯ */}
+
+        <div style={{
+
+          width: 400,
+
+          flexShrink: 0,
+
+          display: 'flex',
+
+          flexDirection: 'column',
+
+          background: '#f8fafc',
+
+          borderLeft: '1px solid #e2e8f0',
+
+          overflowY: 'auto'
+
+        }}>
+
+
+
+          {/* 1. ГЛАВНАЯ КАРТОЧКА ПРОДАЖНОЙ ЦЕНЫ */}
+
+          <div style={{ padding: '12px 14px', background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+
+            <div style={{
+
+              background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)',
+
+              padding: '14px 16px',
+
+              borderRadius: 8,
+
+              color: '#ffffff',
+
+              boxShadow: '0 4px 12px rgba(15, 23, 42, 0.15)',
+
+              marginBottom: 10,
+
+            }}>
+
+              <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.8, color: 'rgba(255,255,255,0.75)' }}>
+
+                Итоговая цена клиенту
+
+              </div>
+
+              <div style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.15, margin: '4px 0 8px', color: '#ffffff' }}>
+
+                {calcResult ? `${calcResult.selling_price.toLocaleString()} ₽` : '...'}
+
+              </div>
+
+              {calcResult?.designation && (
+                <div style={{
+                  display: 'inline-block',
+                  background: 'rgba(56, 189, 248, 0.2)',
+                  border: '1px solid rgba(56, 189, 248, 0.45)',
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: '#38bdf8',
+                  letterSpacing: 0.5,
+                  marginBottom: 8,
+                }}>
+                  🏷️ {calcResult.designation}
+                </div>
+              )}
+
+
+
+              {/* Сетка 2x2 показателей */}
+
+              <Row gutter={[8, 6]} style={{ fontSize: 12 }}>
+
+                <Col span={12}>
+
+                  <div style={{ color: 'rgba(255,255,255,0.7)' }}>Себестоимость:</div>
+
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#ffffff' }}>
+
+                    {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : '—'}
+
+                  </div>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <div style={{ color: 'rgba(255,255,255,0.7)' }}>Маржа (прибыль):</div>
+
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#4ade80' }}>
+
+                    {calcResult ? `+${calcResult.profit.toLocaleString()} ₽` : '—'}
+
+                  </div>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <div style={{ color: 'rgba(255,255,255,0.7)' }}>Вес изделия:</div>
+
+                  <div style={{ fontSize: 12, fontWeight: 500, color: '#ffffff' }}>
+
+                    {calcResult?.weight_kg ? `${calcResult.weight_kg} кг` : '—'}
+
+                  </div>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <div style={{ color: 'rgba(255,255,255,0.7)' }}>Площадь:</div>
+
+                  <div style={{ fontSize: 12, fontWeight: 500, color: '#ffffff' }}>
+
+                    {calcResult?.area_m2 ? `${calcResult.area_m2} м²` : '—'}
+
+                  </div>
+
+                </Col>
+
+              </Row>
+
+            </div>
+
+
+
+            {/* 2. ИНТЕРАКТИВНЫЙ ЧЕРТЁЖ ДВЕРИ (ВСЕГДА НА ВИДУ В ПРАВОЙ КОЛОНКЕ - ТРЕБОВАНИЕ 2) */}
+
+            <div style={{ marginBottom: 10 }}>
+
+              <DoorBlueprint
+
+                width={params.width}
+
+                height={params.height}
+
+                panels={params.panels || 1}
+
+                workingLeafWidth={params.working_leaf_width}
+
+                opening={params.opening}
+
+                openingSide={params.opening_side}
+
+                colorRal={params.color_ral || '7035'}
+
+                hasGlazing={hasGlazing}
+
+                glazingType={params.glazing_type}
+
+                glassWidth={params.glass_width}
+
+                glassHeight={params.glass_height}
+
+                extraHinges={params.extra_hinges}
+
+                ventGrilles={params.vent_grilles || 0}
+
+                ventWidth={params.vent_width_mm || 300}
+
+                ventHeight={params.vent_height_mm || 150}
+
+                ventPosBottom={params.vent_pos_bottom_mm || 150}
+
+                ventAnchor={params.vent_anchor || 'center'}
+
+                bumper={params.bumper || 'none'}
+
+                framugaType={params.framuga_type || 'none'}
+
+                framugaHeight={params.framuga_height_mm || 300}
+
+                withNalichnik={params.with_nalichnik ?? true}
+
+                hasNizhnik={params.has_nizhnik ?? false}
+
+                glazing2Type={params._g2_same ? params.glazing_type : params.glazing2_type}
+
+                glass2Width={params._g2_same ? params.glass_width : (params.glass2_width || params.glass_width || 300)}
+
+                glass2Height={params._g2_same ? params.glass_height : (params.glass2_height || params.glass_height || 500)}
+
+                g2Same={params._g2_same ?? true}
+
+              />
+
+            </div>
+
+              <div style={{ marginTop: 6, marginBottom: 8, display: 'flex', justifyContent: 'flex-end' }}>
+                <Button
+                  size="small"
+                  icon={<PictureOutlined style={{ color: '#2563eb' }} />}
+                  onClick={() => {
+                    localStorage.setItem('calc_last_params', JSON.stringify(params))
+                    navigate(`/door-scheme?context=calc_preview&params=${encodeURIComponent(JSON.stringify(params))}`)
+                  }}
+                  style={{ fontSize: 12 }}
+                >
+                  Интерактивный редактор схемы полотна
+                </Button>
+              </div>
+
+
+
+            {/* 3. ЧЕК-ЛИСТ ЗАПОЛНЕННОСТИ МЕНЕДЖЕРОМ (ТРЕБОВАНИЕ 5) */}
+
+            {!checklist.isComplete ? (
+
+              <Alert
+
+                type="warning"
+
+                showIcon
+
+                title={`Не заполнено обязательных полей: ${checklist.missing.length}`}
+
+                description={
+
+                  <div style={{ maxHeight: 90, overflowY: 'auto', fontSize: 11, marginTop: 4 }}>
+
+                    {checklist.missing.map((item) => (
+
+                      <div key={item.key}>
+
+                        • <a onClick={() => setActiveTab(item.tabKey)} style={{ color: '#d97706', textDecoration: 'underline' }}>
+
+                          {item.label} (вкладка: {item.tab})
+
+                        </a>
+
+                      </div>
+
+                    ))}
+
+                  </div>
+
+                }
+
+                style={{ marginBottom: 10, padding: '6px 10px' }}
+
+              />
+
+            ) : (
+
+              <div style={{
+
+                background: '#f0fdf4',
+
+                border: '1px solid #86efac',
+
+                borderRadius: 6,
+
+                padding: '6px 10px',
+
+                marginBottom: 10,
+
+                fontSize: 12,
+
+                color: '#15803d',
+
+                display: 'flex',
+
+                alignItems: 'center',
+
+                gap: 6,
+
+              }}>
+
+                <CheckCircleOutlined /> Все обязательные параметры заполнены (100%)
+
+              </div>
+
+            )}
+
+
+
+            {/* База полотна и наценки */}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+
+              <div>
+
+                <div style={{ fontSize: 11, fontWeight: 600, color: '#334155', marginBottom: 3 }}>
+
+                  База полотна:
+
+                </div>
+
+                <Segmented
+
+                  block
+
+                  size="small"
+
+                  value={params.use_pricelist_base ? 'price' : 'calc'}
+
+                  onChange={(val) => updateParam('use_pricelist_base', val === 'price')}
+
+                  options={[
+
+                    { label: '🧮 По калькулятору', value: 'calc' },
+
+                    { label: '💰 По прайсу НГ', value: 'price' },
+
+                  ]}
+
+                />
+
+              </div>
+
+
+
+              <Row gutter={8}>
+
+                <Col span={12}>
+
+                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>
+
+                    Наценка к с/с:
+
+                  </div>
+
+                  <InputNumber
+
+                    size="small"
+
+                    min={0}
+
+                    max={100}
+
+                    value={params.margin_percent}
+
+                    onChange={(v) => updateParam('margin_percent', v || 15)}
+
+                    addonAfter="%"
+
+                    style={{ width: '100%' }}
+
+                  />
+
+                </Col>
+
+                <Col span={12}>
+
+                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>
+
+                    Доп. наценка:
+
+                  </div>
+
+                  <InputNumber
+
+                    size="small"
+
+                    min={0}
+
+                    max={50}
+
+                    value={params.extra_markup_percent}
+
+                    onChange={(v) => updateParam('extra_markup_percent', v || 0)}
+
+                    addonAfter="%"
+
+                    style={{ width: '100%' }}
+
+                  />
+
+                </Col>
+
+              </Row>
+
+            </div>
+
+
+
+            <Divider style={{ margin: '10px 0' }} />
+
+
+
+            {/* ЕДИНАЯ ПАНЕЛЬ ДЕЙСТВИЙ */}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+
+              {/* Главная кнопка сохранения */}
+
+              {!checklist.isComplete && (
+
+                <Alert
+
+                  type="warning"
+
+                  showIcon
+
+                  message={`Заполните все обязательные поля (${checklist.filledCount} из ${checklist.total}), чтобы сформировать наряд и документы`}
+
+                  style={{ marginBottom: 8, fontSize: 12 }}
+
+                />
+
+              )}
+
+
+
+              <Button
+
+                type="primary"
+
+                size="middle"
+
+                icon={<ShoppingOutlined />}
+
+                onClick={handleOpenAddToOrder}
+
+                loading={loading}
+
+                disabled={!checklist.isComplete}
+
+                block
+
+                style={{
+
+                  height: 38,
+
+                  fontWeight: 600,
+
+                  fontSize: 13,
+
+                  background: checklist.isComplete ? '#10b981' : undefined,
+
+                  borderColor: checklist.isComplete ? '#10b981' : undefined,
+
+                  borderRadius: 6,
+
+                  marginBottom: 6,
+
+                }}
+
+              >
+
+                {queryItemId ? `💾 Сохранить изменения в позиции #${editingItem?.item_number || ''}` : (queryOrderId ? `➕ Сохранить дверь в Заказ #${queryOrderId}` : '➕ Добавить дверь в заказ')}
+
+              </Button>
+
+
+
+              <Button
+
+                size="middle"
+
+                icon={<SaveOutlined />}
+
+                onClick={handleSaveCalculation}
+
+                loading={loading}
+
+                disabled={!checklist.isComplete}
+
+                block
+
+                style={{
+
+                  height: 34,
+
+                  fontWeight: 500,
+
+                  fontSize: 12,
+
+                  borderRadius: 6
+
+                }}
+
+              >
+
+                💾 Сохранить как черновик просчёта
+
+              </Button>
+
+
+
+              {/* Сетка документов 3x2: Универ + Прямое скачивание эталонных файлов */}
+
+              <Row gutter={[6, 6]}>
+
+                <Col span={12}>
+
+                  <Button
+
+                    icon={<FileTextOutlined style={{ color: checklist.isComplete ? '#0284c7' : '#94a3b8' }} />}
+
+                    onClick={() => openDocument('naryad')}
+
+                    disabled={!checklist.isComplete}
+
+                    block
+
+                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
+
+                  >
+
+                    📋 Наряд (Редактор)
+
+                  </Button>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <Button
+
+                    icon={<DownloadOutlined style={{ color: checklist.isComplete ? '#0284c7' : '#94a3b8' }} />}
+
+                    onClick={handleDownloadNaryadExcel}
+
+                    loading={loading}
+
+                    disabled={!checklist.isComplete}
+
+                    block
+
+                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
+
+                  >
+
+                    📥 Наряд (.xlsx)
+
+                  </Button>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <Button
+
+                    icon={<FileExcelOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
+
+                    onClick={() => openDocument('kp')}
+
+                    disabled={!checklist.isComplete}
+
+                    block
+
+                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
+
+                  >
+
+                    📊 КП (Редактор)
+
+                  </Button>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <Button
+
+                    icon={<DownloadOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
+
+                    onClick={handleDownloadKpExcel}
+
+                    loading={loading}
+
+                    disabled={!checklist.isComplete}
+
+                    block
+
+                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
+
+                  >
+
+                    📥 КП (.xlsx)
+
+                  </Button>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <Button
+
+                    icon={<BookOutlined style={{ color: checklist.isComplete ? '#2563eb' : '#94a3b8' }} />}
+
+                    onClick={handleDownloadPasportDocx}
+
+                    loading={loading}
+
+                    disabled={!checklist.isComplete}
+
+                    block
+
+                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
+
+                  >
+
+                    📑 Паспорт (.docx)
+
+                  </Button>
+
+                </Col>
+
+                <Col span={12}>
+
+                  <Button
+
+                    icon={<DownloadOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
+
+                    onClick={handleDownloadExcel}
+
+                    loading={loading}
+
+                    disabled={!checklist.isComplete}
+
+                    block
+
+                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
+
+                  >
+
+                    📥 Спецификация
+
+                  </Button>
+
+                </Col>
+
+                <Col span={24}>
+
+                  <Button
+
+                    icon={<TagOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
+
+                    onClick={() => setIsLabelModalOpen(true)}
+
+                    disabled={!checklist.isComplete}
+
+                    block
+
+                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px', marginTop: 4 }}
+
+                  >
+
+                    🏷️ Этикетка 100×40 (Godex 500)
+
+                  </Button>
+
+                </Col>
+
+              </Row>
+
+            </div>
+
+          </div>
+
+
+
+          {/* 4. ТАБЛИЦА СТАТЕЙ ЗАТРАТ СЕБЕСТОИМОСТИ */}
+
+          <div style={{ flex: 1, padding: '10px 14px', overflowY: 'auto' }}>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+
+              <Typography.Text strong style={{ fontSize: 12, color: '#334155' }}>
+
+                Структура себестоимости
+
+              </Typography.Text>
+
+              <Tag color="blue" style={{ margin: 0, fontWeight: 600, fontSize: 11 }}>
+
+                {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : ''}
+
+              </Tag>
+
+            </div>
+
+
+
+            {calcResult?.articles_list && (
+
+              <Table
+
+                size="small"
+
+                pagination={false}
+
+                dataSource={calcResult.articles_list}
+
+                rowKey="name"
+
+                columns={[
+
+                  {
+
+                    title: 'Статья',
+
+                    dataIndex: 'name',
+
+                    key: 'name',
+
+                    render: (name: string, row: any) => (
+
+                      <div>
+
+                        <div style={{ fontWeight: 500, fontSize: 11, color: '#1e293b' }}>{name}</div>
+
+                        {row.unit && (
+
+                          <div style={{ fontSize: 9, color: '#94a3b8', lineHeight: 1.1 }}>{row.unit}</div>
+
+                        )}
+
+                      </div>
+
+                    ),
+
+                  },
+
+                  {
+
+                    title: 'Сумма',
+
+                    dataIndex: 'sum',
+
+                    key: 'sum',
+
+                    width: 90,
+
+                    align: 'right',
+
+                    render: (val: number) => (
+
+                      <span style={{ fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
+
+                        {val ? `${val.toLocaleString()} ₽` : '0 ₽'}
+
+                      </span>
+
+                    ),
+
+                  },
+
+                  {
+
+                    title: '%',
+
+                    dataIndex: 'pct',
+
+                    key: 'pct',
+
+                    width: 48,
+
+                    align: 'center',
+
+                    render: (pct: string) => (
+
+                      <Tag color="blue" style={{ fontSize: 9, padding: '0 3px', margin: 0 }}>
+
+                        {pct}
+
+                      </Tag>
+
+                    ),
+
+                  },
+
+                ]}
+
+              />
+
+            )}
+
+          </div>
+
+
+
+        </div>
+
+
+
+      </div>
+
+          {/* Модальное окно добавления двери в заказ */}
+
+      <Modal
+
+        title="Добавление двери в заказ"
+
+        open={isAddToOrderOpen}
+
+        onCancel={() => setIsAddToOrderOpen(false)}
+
+        onOk={handleConfirmAddToOrder}
+
+        confirmLoading={addingToOrder}
+
+        okText="Добавить в заказ"
+
+        cancelText="Отмена"
+
+      >
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
+
+          <div>
+
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Выберите заказ:</div>
+
+            <Select
+
+              style={{ width: '100%' }}
+
+              value={targetOrderId}
+
+              onChange={setTargetOrderId}
+
+              options={orderList.map((o: any) => ({
+
+                value: o.id,
+
+                label: `#${o.id} ${o.title} (${o.client_display_name || 'Без клиента'})`,
+
+              }))}
+
+            />
+
+          </div>
+
+
+
+          <Row gutter={12}>
+
+            <Col span={12}>
+
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Количество, шт:</div>
+
+              <InputNumber
+
+                min={1}
+
+                max={1000}
+
+                value={doorQuantity}
+
+                onChange={(v) => setDoorQuantity(v || 1)}
+
+                style={{ width: '100%' }}
+
+              />
+
+            </Col>
+
+            <Col span={12}>
+
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Цена за шт, ₽:</div>
+
+              <InputNumber
+
+                min={0}
+
+                step={100}
+
+                value={doorCustomPrice}
+
+                onChange={(v) => setDoorCustomPrice(v || 0)}
+
+                style={{ width: '100%' }}
+
+              />
+
+            </Col>
+
+          </Row>
+
+
+
+                    <div>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Маркировка / пометка клиента (необязательно):</div>
+            <Input
+              value={doorClientMarking}
+              onChange={(e) => setDoorClientMarking(e.target.value)}
+              placeholder="Например: Д-1, Поз. 4 по проекту"
+            />
+            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+              Если указана, будет отображаться в отдельном столбце КП и документах
+            </div>
+          </div>
+
+          <div>
+
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Примечание к позиции:</div>
+
+            <Input.TextArea
+
+              rows={2}
+
+              value={doorItemNotes}
+
+              onChange={(e) => setDoorItemNotes(e.target.value)}
+
+              placeholder="Например: этаж 3, входная группа"
+
+            />
+
+          </div>
+
+
+
+          <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 6, fontSize: 12 }}>
+
+            <div>Конфигурация: <b>{schema?.classes?.[params.pp_class]?.label || 'ДПМ'} {params.width}×{params.height} мм</b></div>
+
+            <div>Сумма позиции: <b style={{ color: '#16a34a' }}>{((doorCustomPrice || 0) * doorQuantity).toLocaleString()} ₽</b></div>
+
+          </div>
+
+        </div>
+
+      </Modal>
+
+      <LabelPrintModal
+        open={isLabelModalOpen}
+        onClose={() => setIsLabelModalOpen(false)}
+        params={params}
+        orderNum={queryOrderId ? `З-${queryOrderId}` : '1'}
+        doorNum="1"
+        clientMarking={doorClientMarking || ''}
+      />
+
+    </div>
+
+  )
+
+}
+

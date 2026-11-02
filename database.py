@@ -1,0 +1,2417 @@
+import sqlite3
+import json
+import bcrypt
+from datetime import datetime
+from contextlib import contextmanager
+
+import os
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_NAME = os.path.join(BASE_DIR, "ng_calc.db")
+
+@contextmanager
+def get_db_connection():
+    """Контекстный менеджер для подключения к БД"""
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+def init_db():
+    """Инициализация базы данных"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        # Таблица пользователей
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('admin', 'manager')),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        # Миграция: телефон/email менеджера (для подстановки личных контактов в КП)
+        existing_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(users)').fetchall()}
+        if 'phone' not in existing_columns:
+            cursor.execute('ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ""')
+        if 'email' not in existing_columns:
+            cursor.execute('ALTER TABLE users ADD COLUMN email TEXT DEFAULT ""')
+        conn.commit()
+
+        # Таблица справочника цен
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS prices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                price REAL NOT NULL,
+                unit TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        
+        # Таблица фурнитуры
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS hardware (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                price REAL NOT NULL,
+                description TEXT,
+                is_active BOOLEAN DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Таблица расчетов
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS calculations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                calculation_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                door_type TEXT NOT NULL,
+                door_subtype TEXT,
+                width REAL NOT NULL,
+                height REAL NOT NULL,
+                panels INTEGER NOT NULL,
+                opening_type TEXT,
+                opening_side TEXT,
+                metal_thickness REAL,
+                metal_sheets REAL,
+                metal_weight REAL,
+                metal_cost REAL,
+                insulation_type TEXT,
+                insulation_cost REAL,
+                hardware_cost REAL,
+                painting_cost REAL,
+                labor_cost REAL,
+                overhead_cost REAL,
+                total_cost REAL NOT NULL,
+                margin_percent REAL DEFAULT 15,
+                selling_price REAL NOT NULL,
+                profit REAL NOT NULL,
+                notes TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        ''')
+        
+        # Таблица коммерческих предложений
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS commercial_proposals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                calculation_id INTEGER NOT NULL,
+                kp_number TEXT UNIQUE NOT NULL,
+                customer_name TEXT NOT NULL,
+                contact_person TEXT,
+                kp_date DATE NOT NULL,
+                valid_until DATE,
+                payment_terms TEXT,
+                production_days INTEGER DEFAULT 10,
+                notes TEXT,
+                status TEXT DEFAULT 'draft' CHECK(status IN ('draft', 'sent', 'approved', 'rejected')),
+                total_amount REAL NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                FOREIGN KEY (calculation_id) REFERENCES calculations(id),
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+        
+        # Таблица позиций КП
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS kp_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kp_id INTEGER NOT NULL,
+                item_number INTEGER NOT NULL,
+                door_description TEXT NOT NULL,
+                width REAL,
+                height REAL,
+                panels INTEGER,
+                metal_thickness REAL,
+                opening_type TEXT,
+                opening_side TEXT,
+                has_nizhnik BOOLEAN,
+                has_threshold BOOLEAN,
+                color_ral TEXT,
+                glazing TEXT,
+                hardware TEXT,
+                quantity INTEGER DEFAULT 1,
+                unit_price REAL NOT NULL,
+                total_price REAL NOT NULL,
+                production_days INTEGER,
+                notes TEXT,
+                FOREIGN KEY (kp_id) REFERENCES commercial_proposals(id)
+            )
+        ''')
+
+        # Миграция: полный набор исходных параметров позиции (JSON) — нужен, чтобы
+        # из сохранённого КП можно было один в один пересобрать наряд-заказ/паспорт,
+        # а не только показать текстовое описание.
+        kp_items_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(kp_items)').fetchall()}
+        if 'params_json' not in kp_items_columns:
+            cursor.execute('ALTER TABLE kp_items ADD COLUMN params_json TEXT')
+
+        # Миграция: то же самое для истории расчётов — без полного снимка параметров
+        # сохранённый расчёт нельзя один в один использовать как позицию КП (только
+        # то, что есть в плоских колонках — без остекления/фрамуги/решёток и т.п.).
+        calc_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(calculations)').fetchall()}
+        if 'params_json' not in calc_columns:
+            cursor.execute('ALTER TABLE calculations ADD COLUMN params_json TEXT')
+
+        # Таблица клиентов — раньше customer_name в КП был просто текстом без связи
+        # между разными КП одного клиента; теперь это отдельная сущность.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS clients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                contact_person TEXT,
+                phone TEXT,
+                email TEXT,
+                inn TEXT,
+                notes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        # Миграция: привязка КП к клиенту. Старые КП получат client_id = NULL —
+        # автоматический бэкфилл по текстовому совпадению customer_name сознательно
+        # не делаем (ненадёжно), customer_name как текстовое поле остаётся как есть.
+        cp_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(commercial_proposals)').fetchall()}
+        if 'client_id' not in cp_columns:
+            cursor.execute('ALTER TABLE commercial_proposals ADD COLUMN client_id INTEGER REFERENCES clients(id)')
+
+        # Единый лог сгенерированных файлов (КП/наряд/паспорт) — чтобы у клиента
+        # была видна вся история документов в одном месте, а не только в файлах на
+        # диске (kp_output/naryad_output/pasport_output).
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS documents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER,
+                kp_id INTEGER,
+                doc_type TEXT NOT NULL CHECK(doc_type IN ('kp_excel', 'naryad', 'pasport')),
+                file_path TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                FOREIGN KEY (client_id) REFERENCES clients(id),
+                FOREIGN KEY (kp_id) REFERENCES commercial_proposals(id),
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+        # Миграция: doc_type допускал только kp_excel/naryad/pasport — добавляем
+        # steklo_report (отчёт по заполнениям стеклопакетов, client_id/kp_id=NULL,
+        # не привязан к клиенту/КП — внутренний документ НГ-Групп → БДК). 2026-09-14.
+        # SQLite не даёт менять CHECK через ALTER TABLE — пересоздаём таблицу.
+        row = cursor.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='documents'"
+        ).fetchone()
+        if row and 'steklo_report' not in row['sql']:
+            cursor.execute('ALTER TABLE documents RENAME TO documents_old')
+            cursor.execute('''
+                CREATE TABLE documents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    client_id INTEGER,
+                    kp_id INTEGER,
+                    doc_type TEXT NOT NULL CHECK(doc_type IN
+                        ('kp_excel', 'naryad', 'pasport', 'steklo_report')),
+                    file_path TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_by INTEGER,
+                    FOREIGN KEY (client_id) REFERENCES clients(id),
+                    FOREIGN KEY (kp_id) REFERENCES commercial_proposals(id),
+                    FOREIGN KEY (created_by) REFERENCES users(id)
+                )
+            ''')
+            cursor.execute('''
+                INSERT INTO documents
+                    (id, client_id, kp_id, doc_type, file_path, created_at, created_by)
+                SELECT id, client_id, kp_id, doc_type, file_path, created_at, created_by
+                FROM documents_old
+            ''')
+            cursor.execute('DROP TABLE documents_old')
+            conn.commit()
+
+        # Заказы — сущность ШИРЕ одного КП (может включать несколько КП/наряд/паспорт как
+        # этапы одного заказа), со своим ТЗ (файл) и комментарием. Стадия заказа не связана
+        # со статусом КП (commercial_proposals.status) — своя независимая цепочка, включающая
+        # производственные этапы после утверждения.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                ts_file_path TEXT,
+                notes TEXT,
+                stage TEXT NOT NULL DEFAULT 'new'
+                    CHECK(stage IN ('new', 'kp_sent', 'approved', 'in_production',
+                                     'ready', 'shipped', 'cancelled')),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                FOREIGN KEY (client_id) REFERENCES clients(id),
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+
+        # Миграция: привязка КП к заказу — nullable, КП можно создавать и без заказа
+        # (обратная совместимость с уже существующими КП и со старым процессом).
+        if 'order_id' not in cp_columns:
+            cursor.execute('ALTER TABLE commercial_proposals ADD COLUMN order_id INTEGER REFERENCES orders(id)')
+
+        # История смены стадий заказа — раньше не велась вообще (orders.stage — просто
+        # мутируемая колонка). Старые заказы получат первую запись только со следующей сменой
+        # стадии — задним числом не восстанавливаем (данных нет).
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS order_stage_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                stage TEXT NOT NULL,
+                changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                changed_by INTEGER,
+                FOREIGN KEY (order_id) REFERENCES orders(id),
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+
+        # Мост синхронизации с Bitrix24 (2026-08-05, решение пользователя — лёгкий
+        # однонаправленный мост вместо полного переезда, см. память
+        # project_bitrix_sync_bridge_2026_08_05): заказ/клиент опционально привязаны к
+        # сделке/компании Bitrix — используется для того, чтобы не плодить дубли при
+        # повторном опросе (сопоставление по id, НЕ по имени).
+        order_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(orders)').fetchall()}
+        if 'bitrix_deal_id' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN bitrix_deal_id TEXT')
+        for col_name in ['launch_date', 'ready_date', 'ship_date', 'invoice_num', 'starting_shield_num', 'client_name', 'contract_num']:
+            if col_name not in order_columns:
+                cursor.execute(f'ALTER TABLE orders ADD COLUMN {col_name} TEXT')
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS order_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                item_number INTEGER NOT NULL,
+                door_description TEXT NOT NULL,
+                client_marking TEXT DEFAULT '',
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                panels INTEGER NOT NULL DEFAULT 1,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                unit_cost REAL NOT NULL DEFAULT 0,
+                unit_price REAL NOT NULL DEFAULT 0,
+                total_price REAL NOT NULL DEFAULT 0,
+                production_days INTEGER DEFAULT 10,
+                notes TEXT,
+                params_json TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+            )
+        ''')
+
+        order_item_cols = {row['name'] for row in cursor.execute('PRAGMA table_info(order_items)').fetchall()}
+        if 'client_marking' not in order_item_cols:
+            cursor.execute("ALTER TABLE order_items ADD COLUMN client_marking TEXT DEFAULT ''")
+
+        client_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(clients)').fetchall()}
+        if 'bitrix_company_id' not in client_columns:
+            cursor.execute('ALTER TABLE clients ADD COLUMN bitrix_company_id TEXT')
+
+        # Общие key-value настройки интеграций (секрет вебхука, STAGE_ID стадии
+        # «Просчёт», таймстамп последней проверки — троттлинг автопроверки). Не
+        # переиспользуем base_prices — та таблица типизирована под числовые цены
+        # (value REAL, display_name/unit обязательны), семантически не подходит.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS integration_settings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key_name TEXT UNIQUE NOT NULL,
+                value TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+
+        # Реестр номеров шильд ПП-дверей — для дверей, посчитанных в приложении
+        # (выдаётся из формы паспорта), И для дверей «мимо калькулятора» (выдаётся
+        # вручную, без заказа/КП — только комментарий). Раньше номер был просто
+        # пустым текстовым полем в форме паспорта/наряда — без сохранения, без
+        # проверки на повтор, чисто на памяти менеджера. Решение пользователя
+        # 2026-08-10: не Google Sheets (номера всегда выдают люди с доступом к
+        # самому приложению) — реестр только в БД.
+        #
+        # УНИКАЛЬНОСТЬ — НЕ (number) сам по себе, а (number, cert_type)! Разбор
+        # реального файла «Шильды.xlsx» (477 строк истории, тот же день) показал:
+        # номер уникален только В ПРЕДЕЛАХ типа сертификата (El/EI60 — своя
+        # последовательность 1..388, ElS/EIS60 — своя отдельная 1..89, независимо
+        # пересекаются в сырых цифрах). Первая версия схемы имела глобальный
+        # UNIQUE(number) — это было НЕВЕРНО, подтверждено пользователем.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS shield_numbers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                number INTEGER NOT NULL,
+                cert_type TEXT NOT NULL,
+                assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                assigned_by INTEGER,
+                order_id INTEGER,
+                invoice_number TEXT,
+                client_name TEXT,
+                item_description TEXT,
+                source TEXT NOT NULL CHECK(source IN ('pasport', 'manual', 'import')),
+                notes TEXT,
+                UNIQUE(number, cert_type),
+                FOREIGN KEY (assigned_by) REFERENCES users(id),
+                FOREIGN KEY (order_id) REFERENCES orders(id)
+            )
+        ''')
+
+        # Заказы стеклопакетов от продажников — очередь на производство. Продажник
+        # собирает позиции в упрощённом конструкторе (без себестоимости, см.
+        # steklo_sales_order_page в app.py) и отправляет; позиции хранятся одним
+        # JSON-блобом (items_json — та же структура строки, что и в
+        # steklo_report_rows: filling/nonstd/height_mm/width_mm/qty/packet_type/
+        # glasses/spacers/tempers), т.к. это просто очередь на импорт, а не сущность
+        # с собственными отчётами/связями — реляционная таблица позиций здесь
+        # избыточна (ср. calculations.raw_data). Производство импортирует заказ на
+        # странице «Калькулятор стеклопакета» (steklo_order_page) — позиции
+        # копируются в steklo_report_rows для просчёта себестоимости и наценки,
+        # статус переходит new -> imported. 2026-09-14.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS steklo_sales_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_no TEXT,
+                items_json TEXT NOT NULL,
+                note TEXT,
+                status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new', 'imported')),
+                created_by INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                imported_by INTEGER,
+                imported_at TIMESTAMP,
+                FOREIGN KEY (created_by) REFERENCES users(id),
+                FOREIGN KEY (imported_by) REFERENCES users(id)
+            )
+        ''')
+
+        conn.commit()
+
+        # Создаем админа по умолчанию, если его нет
+        cursor.execute('SELECT COUNT(*) FROM users WHERE username = ?', ('admin',))
+        if cursor.fetchone()[0] == 0:
+            password_hash = bcrypt.hashpw('admin123'.encode('utf-8'), bcrypt.gensalt())
+            cursor.execute('''
+                INSERT INTO users (username, password_hash, full_name, role)
+                VALUES (?, ?, ?, ?)
+            ''', ('admin', password_hash.decode('utf-8'), 'Администратор', 'admin'))
+            conn.commit()
+    init_base_prices()
+    init_metal_prices()
+    init_interior_prices()
+    init_interior_catalog_prices()
+    init_interior_recipe_overrides()
+    init_shared_material_prices()
+    init_label_overrides()
+    init_custom_interior_hardware()
+    init_naryad_template()
+
+def authenticate_user(username, password):
+    """Аутентификация пользователя"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM users WHERE username = ?', (username,))
+        user = cursor.fetchone()
+        
+        if user and bcrypt.checkpw(password.encode('utf-8'), user['password_hash'].encode('utf-8')):
+            return dict(user)
+        return None
+
+def create_user(username, password, full_name, role, phone='', email=''):
+    """Создание нового пользователя"""
+    password_hash = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt())
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute('''
+                INSERT INTO users (username, password_hash, full_name, role, phone, email)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (username, password_hash.decode('utf-8'), full_name, role, phone, email))
+            conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+def get_all_users():
+    """Получить всех пользователей"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT id, username, full_name, role, phone, email, created_at FROM users')
+        return [dict(row) for row in cursor.fetchall()]
+
+def update_user_contact(user_id, phone, email, full_name=None):
+    """Обновить телефон/email (и опционально ФИО) пользователя (для подстановки в КП)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if full_name is not None:
+            cursor.execute('UPDATE users SET phone = ?, email = ?, full_name = ? WHERE id = ?',
+                           (phone, email, full_name, user_id))
+        else:
+            cursor.execute('UPDATE users SET phone = ?, email = ? WHERE id = ?', (phone, email, user_id))
+        conn.commit()
+
+def save_calculation(user_id, calc_data):
+    """Сохранение расчета"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO calculations (
+                user_id, door_type, door_subtype, width, height, panels,
+                opening_type, opening_side, metal_thickness, metal_sheets,
+                metal_weight, metal_cost, insulation_type, insulation_cost,
+                hardware_cost, painting_cost, labor_cost, overhead_cost,
+                total_cost, margin_percent, selling_price, profit, notes, params_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (
+            user_id, calc_data['door_type'], calc_data.get('door_subtype'),
+            calc_data['width'], calc_data['height'], calc_data['panels'],
+            calc_data.get('opening_type'), calc_data.get('opening_side'),
+            calc_data.get('metal_thickness'), calc_data.get('metal_sheets'),
+            calc_data.get('metal_weight'), calc_data.get('metal_cost'),
+            calc_data.get('insulation_type'), calc_data.get('insulation_cost'),
+            calc_data.get('hardware_cost'), calc_data.get('painting_cost'),
+            calc_data.get('labor_cost'), calc_data.get('overhead_cost'),
+            calc_data['total_cost'], calc_data.get('margin_percent', 15),
+            calc_data['selling_price'], calc_data.get('margin', 0),
+            calc_data.get('notes'), json.dumps(calc_data, ensure_ascii=False)
+        ))
+        conn.commit()
+        return cursor.lastrowid
+
+def get_user_calculations(user_id, limit=50):
+    """Получить расчеты пользователя"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT c.*, u.full_name as user_name
+            FROM calculations c
+            JOIN users u ON c.user_id = u.id
+            WHERE c.user_id = ?
+            ORDER BY c.calculation_date DESC
+            LIMIT ?
+        ''', (user_id, limit))
+        return [dict(row) for row in cursor.fetchall()]
+
+def get_all_calculations(limit=100):
+    """Получить все расчеты (для админа)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT c.*, u.full_name as user_name
+            FROM calculations c
+            JOIN users u ON c.user_id = u.id
+            ORDER BY c.calculation_date DESC
+            LIMIT ?
+        ''', (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+    
+# ============================================================================
+# БАЗОВЫЕ ЦЕНЫ (настраиваемые из админки)
+# ============================================================================
+
+def init_base_prices():
+    """Инициализация таблицы базовых цен при первом запуске"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        # Таблица базовых цен
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS base_prices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key_name TEXT UNIQUE NOT NULL,
+                display_name TEXT NOT NULL,
+                value REAL NOT NULL,
+                unit TEXT,
+                description TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        
+        # Таблица нестандартной фурнитуры
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS custom_hardware (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('handle', 'lock', 'closer', 'other')),
+                price REAL NOT NULL,
+                currency TEXT DEFAULT 'RUB' CHECK(currency IN ('RUB', 'EUR', 'USD')),
+                description TEXT,
+                is_active BOOLEAN DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+        # Миграция: раньше currency допускал только RUB/EUR — расширяем CHECK до
+        # RUB/EUR/USD (2026-08-04, единый справочник). SQLite не даёт менять CHECK
+        # через ALTER TABLE — пересоздаём таблицу с переносом данных.
+        row = cursor.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='custom_hardware'"
+        ).fetchone()
+        if row and 'USD' not in row['sql']:
+            cursor.execute('ALTER TABLE custom_hardware RENAME TO custom_hardware_old')
+            cursor.execute('''
+                CREATE TABLE custom_hardware (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL CHECK(category IN ('handle', 'lock', 'closer', 'other')),
+                    price REAL NOT NULL,
+                    currency TEXT DEFAULT 'RUB' CHECK(currency IN ('RUB', 'EUR', 'USD')),
+                    description TEXT,
+                    is_active BOOLEAN DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_by INTEGER,
+                    FOREIGN KEY (created_by) REFERENCES users(id)
+                )
+            ''')
+            cursor.execute('''
+                INSERT INTO custom_hardware
+                    (id, name, category, price, currency, description, is_active, created_at, created_by)
+                SELECT id, name, category, price, currency, description, is_active, created_at, created_by
+                FROM custom_hardware_old
+            ''')
+            cursor.execute('DROP TABLE custom_hardware_old')
+            conn.commit()
+
+        # Таблица истории изменений цен
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS price_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key_name TEXT NOT NULL,
+                old_value REAL,
+                new_value REAL,
+                changed_by INTEGER,
+                changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+        
+        # Добавляем базовые цены по умолчанию (если их нет)
+        default_prices = [
+            ('metal_price', 'Цена металла', 69, '₽/кг', 'Рыночная цена металлопроката 1.2мм'),
+            ('minplita_price', 'Цена минплиты', 8100, '₽/м³', 'Цена минеральной плиты'),
+            ('paint_price', 'Цена краски', 500, '₽/кг', 'Порошковая краска'),
+            ('overhead', 'Накладные расходы', 2000, '₽', 'Аренда, освещение, зарплаты'),
+            ('margin_default', 'Маржа по умолчанию', 0.15, '%', '15%'),
+            ('labor_default', 'Трудозатраты базовые', 1449, '₽', 'Базовые трудозатраты'),
+            ('eur_rate', 'Курс евро', 100, '₽/€', 'Курс для фурнитуры в евро'),
+            ('usd_rate', 'Курс доллара', 90, '₽/$', 'Курс для фурнитуры в долларах'),
+            ('additional_lock_price', 'Доп. замок', 0, '₽', 'Второй замок (доп. створка двупольной двери)'),
+            ('standalone_cylinder_price', 'Цилиндр отдельно', 0, '₽', 'Цилиндр отдельно от базового комплекта'),
+            ('anti_vandal_frame_price', 'Антивандальная рамка с ламелями', 0, '₽', 'Антивандальная рамка с ламелями'),
+            # Каталог замка/ручки/цилиндра/порога (ПП) — решение пользователя
+            # 2026-10-24: «чтобы все цены можно было поменять [в настройках]».
+            # Ключи вида 'категория::внутренний_id' читаются через
+            # calculator.lock_price()/handle_price()/cylinder_price()/
+            # threshold_price() (см. _get_price). additional_lock_price/
+            # standalone_cylinder_price/anti_vandal_frame_price выше больше НЕ
+            # читаются calculate_cost() (замок — название+цена вручную,
+            # цилиндр/антивандальная рамка — см. ниже/убраны) — строки
+            # оставлены как безвредный архив, не удалялись.
+            ('lock::doorlock_pp', 'Замок: Doorloock п/п', 0, '₽', 'Базовый пожарный замок'),
+            ('lock::apex_1900zn', 'Замок: Апекс 1900ZN п/п под раздельную ручку', 700, '₽',
+             'Перенесено со старой позиции «Апекс 30-R»'),
+            ('lock::mettem_zv4', 'Замок: Меттэм ЗВ4 713.0.0', 0, '₽', 'Новая позиция, цены нет'),
+            ('lock::antipanik', 'Замок: Замок антипаника', 750, '₽', 'Перенесено со старой цены'),
+            ('lock::prep_electro', 'Замок: Подготовка под электромеханический замок', 1000, '₽',
+             'Перенесено с «подготовка под домофон/электромагн. замок»'),
+            ('lock::prep_skud', 'Замок: Подготовка под СКУД, под кабель канал', 1000, '₽',
+             'Перенесено со старой подготовки'),
+            ('lock::prep_antipanik', 'Замок: Подготовка под систему антипаники', 1000, '₽',
+             'Перенесено со старой подготовки'),
+            ('handle::doorlock_black', 'Ручка: Doorloock черн на планке', 0, '₽', 'Базовая ручка'),
+            ('handle::doorlock_chrome', 'Ручка: Doorloock хром на планке', 0, '₽', 'Новая позиция, цены нет'),
+            ('handle::separate_chrome', 'Ручка: раздельная хром', 900, '₽', 'Перенесено со старой цены'),
+            ('handle::separate_black', 'Ручка: раздельная черн', 500, '₽', 'Перенесено со старой цены'),
+            ('handle::doorlock_black_no_cyl', 'Ручка: Doorloock черн на планке без отв. под цилиндр',
+             0, '₽', 'Новая позиция, цены нет'),
+            ('handle::doorlock_chrome_no_cyl', 'Ручка: Doorloock хром на планке без отв. под цилиндр',
+             900, '₽', 'Перенесено со старой позиции «без отверстия хром»'),
+            ('handle::antipanik_rod', 'Ручка: штанга антипаника', 8000, '₽',
+             'Перенесено со старой позиции «1 ств.», без разбивки на 1/2 ств.'),
+            ('cylinder::kl_kl_40_40', 'Цилиндр: 40/40 кл/кл', 0, '₽', 'Новый раздел, цены нет'),
+            ('cylinder::kl_vert_40_40', 'Цилиндр: 40/40 кл/верт', 0, '₽', 'Новый раздел, цены нет'),
+            ('cylinder::kl_kl_45_45', 'Цилиндр: 45/45 кл/кл', 0, '₽', 'Новый раздел, цены нет'),
+            ('cylinder::no_cylinder', 'Цилиндр: без отверстия под цилиндр', 0, '₽', 'Новый раздел, цены нет'),
+            ('threshold::auto_1leaf', 'Порог: авто выпадающий 1 ств.', 1400, '₽', 'Перенесено со старой цены'),
+            ('threshold::auto_2leaf', 'Порог: авто выпадающий 2 ств.', 1400, '₽', 'Перенесено со старой цены'),
+            ('threshold::auto_gate', 'Порог: авто выпадающий ворота', 5000, '₽', 'Перенесено со старой цены'),
+            ('threshold::prep_1p', 'Порог: подготовка 1-пол.', 300, '₽', 'Перенесено со старой цены'),
+            ('threshold::prep_2p', 'Порог: подготовка 2-пол.', 600, '₽', 'Перенесено со старой цены'),
+        ]
+        
+        for key, name, value, unit, desc in default_prices:
+            cursor.execute('''
+                INSERT OR IGNORE INTO base_prices (key_name, display_name, value, unit, description)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (key, name, value, unit, desc))
+        
+        conn.commit()
+
+
+def get_base_price_value(key_name):
+    """Получить значение базовой цены по ключу"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT value FROM base_prices WHERE key_name = ?', (key_name,))
+        result = cursor.fetchone()
+        return result['value'] if result else None
+
+
+def get_integration_setting(key_name):
+    """Значение общей настройки интеграции (секрет вебхука Bitrix, STAGE_ID, таймстамп
+    последней синхронизации и т.п.) — None, если ключ ещё не сохранён."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT value FROM integration_settings WHERE key_name = ?', (key_name,))
+        result = cursor.fetchone()
+        return result['value'] if result else None
+
+
+def set_integration_setting(key_name, value, user_id=None):
+    """Сохраняет/обновляет настройку интеграции (upsert по key_name)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO integration_settings (key_name, value, updated_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key_name) DO UPDATE SET
+                value = excluded.value, updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key_name, value, user_id))
+        conn.commit()
+
+
+def convert_to_rub(value, currency):
+    """Конвертировать значение в рубли по текущему курсу (eur_rate/usd_rate из
+    base_prices). currency='RUB' — без изменений. Используется при синхронизации
+    вручную добавленных позиций справочника (custom_hardware/custom_metal_hardware)
+    в живые опции калькуляторов — конвертация происходит один раз при синхронизации,
+    дальше расчёт работает с уже рублёвым числом."""
+    if currency == 'RUB' or not currency:
+        return value
+    rate_key = 'eur_rate' if currency == 'EUR' else 'usd_rate'
+    rate = get_base_price_value(rate_key) or 1
+    return value * rate
+
+
+def get_all_base_prices():
+    """Получить все базовые цены"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM base_prices ORDER BY id')
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def update_base_price(key_name, new_value, user_id):
+    """Обновить базовую цену с записью в историю"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        # Получаем старое значение
+        cursor.execute('SELECT value FROM base_prices WHERE key_name = ?', (key_name,))
+        old = cursor.fetchone()
+        old_value = old['value'] if old else None
+        
+        # Обновляем
+        cursor.execute('''
+            UPDATE base_prices 
+            SET value = ?, updated_at = CURRENT_TIMESTAMP, updated_by = ?
+            WHERE key_name = ?
+        ''', (new_value, user_id, key_name))
+        
+        # Записываем в историю
+        cursor.execute('''
+            INSERT INTO price_history (key_name, old_value, new_value, changed_by)
+            VALUES (?, ?, ?, ?)
+        ''', (key_name, old_value, new_value, user_id))
+        
+        conn.commit()
+
+
+# ============================================================================
+# НЕСТАНДАРТНАЯ ФУРНИТУРА
+# ============================================================================
+
+def get_custom_hardware():
+    """Получить всю нестандартную фурнитуру"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT * FROM custom_hardware 
+            WHERE is_active = 1 
+            ORDER BY category, name
+        ''')
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def add_custom_hardware(name, category, price, currency, description, user_id):
+    """Добавить нестандартную фурнитуру"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO custom_hardware (name, category, price, currency, description, created_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (name, category, price, currency, description, user_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def update_custom_hardware(hw_id, name, category, price, currency, description):
+    """Обновить нестандартную фурнитуру"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE custom_hardware 
+            SET name = ?, category = ?, price = ?, currency = ?, description = ?
+            WHERE id = ?
+        ''', (name, category, price, currency, description, hw_id))
+        conn.commit()
+
+
+def delete_custom_hardware(hw_id):
+    """Удалить нестандартную фурнитуру (мягкое удаление)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE custom_hardware SET is_active = 0 WHERE id = ?', (hw_id,))
+        conn.commit()
+
+
+# ============================================================================
+# ВХОДНЫЕ (МЕТАЛЛИЧЕСКИЕ) ДВЕРИ — переопределение ЛЮБОЙ цены из
+# metal_door_calculator.py (сталь/МДФ/плёнка/фурнитура/трудозатраты) + отдельный
+# постоянный каталог нестандартной фурнитуры. См. metal_door_calculator.py —
+# get_price_registry()/apply_price_overrides()/sync_custom_hardware().
+# Добавлено 2026-07-21 по запросу пользователя.
+# ============================================================================
+
+def init_metal_prices():
+    """Таблицы для редактируемых цен входных дверей — отдельные от base_prices/
+    custom_hardware (те — для ПП-калькулятора, своя независимая схема)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS metal_price_overrides (
+                key TEXT PRIMARY KEY,
+                value REAL NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS metal_price_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL,
+                old_value REAL,
+                new_value REAL,
+                changed_by INTEGER,
+                changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+        # Полный список категорий когда-либо существовавших (включая устаревшую
+        # 'suvald_plates', объединённую в 'armor_plate' 2026-07-23 — оставлена в
+        # CHECK ради обратной совместимости со старыми строками, просто больше не
+        # предлагается в UI) + новые 2026-07-27 (cylinder_mechanism — выбираемый
+        # цилиндровый механизм; armor_only/decor_plate — броня/накладка раздельно
+        # по сторонам двери).
+        ALL_HW_CATEGORIES = ("'handle', 'turn_knob', 'armor_plate', 'suvald_plates', 'bolt', "
+                             "'lock_cylinder', 'lock_suvald', 'other', 'cylinder_mechanism', "
+                             "'armor_only', 'decor_plate'")
+        cursor.execute(f'''
+            CREATE TABLE IF NOT EXISTS custom_metal_hardware (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ({ALL_HW_CATEGORIES})),
+                price REAL NOT NULL,
+                currency TEXT DEFAULT 'RUB' CHECK(currency IN ('RUB', 'EUR', 'USD')),
+                is_active BOOLEAN DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+        # Миграция: добавили колонку currency (2026-08-04, единый справочник) —
+        # раньше цена входной фурнитуры всегда была в ₽. Существующие строки
+        # получают currency='RUB' (значение по умолчанию столбца), сама цена не
+        # меняется.
+        existing_cols = {c['name'] for c in cursor.execute('PRAGMA table_info(custom_metal_hardware)')}
+        if 'currency' not in existing_cols:
+            cursor.execute("ALTER TABLE custom_metal_hardware ADD COLUMN currency TEXT DEFAULT 'RUB'")
+            conn.commit()
+
+        # Миграция: расширили допустимые категории — SQLite не даёт менять CHECK
+        # через ALTER TABLE, пересоздаём таблицу с переносом данных, если старая
+        # схема ещё не содержит самую свежую категорию (добавлено 2026-07-22,
+        # расширено 2026-07-28 при добавлении cylinder_mechanism/armor_only/
+        # decor_plate — та же миграция, просто перепроверяется на каждую новую
+        # категорию, чтобы старые базы догонялись поэтапно).
+        for marker_category in ('lock_cylinder', 'cylinder_mechanism'):
+            row = cursor.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='custom_metal_hardware'"
+            ).fetchone()
+            if row and marker_category not in row['sql']:
+                cursor.execute('ALTER TABLE custom_metal_hardware RENAME TO custom_metal_hardware_old')
+                cursor.execute(f'''
+                    CREATE TABLE custom_metal_hardware (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        category TEXT NOT NULL CHECK(category IN ({ALL_HW_CATEGORIES})),
+                        price REAL NOT NULL,
+                        is_active BOOLEAN DEFAULT 1,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        created_by INTEGER,
+                        FOREIGN KEY (created_by) REFERENCES users(id)
+                    )
+                ''')
+                cursor.execute('''
+                    INSERT INTO custom_metal_hardware
+                        (id, name, category, price, is_active, created_at, created_by)
+                    SELECT id, name, category, price, is_active, created_at, created_by
+                    FROM custom_metal_hardware_old
+                ''')
+                cursor.execute('DROP TABLE custom_metal_hardware_old')
+                conn.commit()
+
+
+def get_metal_price_overrides():
+    """Все переопределения цен входных дверей — {key: value}."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT key, value FROM metal_price_overrides')
+        return {row['key']: row['value'] for row in cursor.fetchall()}
+
+
+def set_metal_price_override(key, value, old_value, user_id):
+    """Установить/обновить переопределение одной цены, с записью в историю."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO metal_price_overrides (key, value, updated_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id))
+        cursor.execute('''
+            INSERT INTO metal_price_history (key, old_value, new_value, changed_by)
+            VALUES (?, ?, ?, ?)
+        ''', (key, old_value, value, user_id))
+        conn.commit()
+
+
+def reset_metal_price_override(key):
+    """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM metal_price_overrides WHERE key = ?', (key,))
+        conn.commit()
+
+
+def get_metal_price_history(limit=100):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT h.*, u.full_name AS changed_by_name
+            FROM metal_price_history h
+            LEFT JOIN users u ON h.changed_by = u.id
+            ORDER BY h.changed_at DESC LIMIT ?
+        ''', (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+# ============================================================================
+# МЕЖКОМНАТНЫЕ ДВЕРИ — переопределение ЛЮБОЙ цены из interior_material_cost.py
+# (МДФ/плёнка/стекло/фурнитура/трудозатраты). 1:1 копия схемы/паттерна
+# metal_price_overrides/metal_price_history выше. См.
+# interior_material_cost.py — get_price_registry()/apply_price_overrides().
+# Добавлено 2026-07-31 по запросу пользователя.
+# ============================================================================
+
+def init_interior_prices():
+    """Таблицы для редактируемых цен межкомнатных дверей."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS interior_price_overrides (
+                key TEXT PRIMARY KEY,
+                value REAL NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS interior_price_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL,
+                old_value REAL,
+                new_value REAL,
+                changed_by INTEGER,
+                changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+
+def get_interior_price_overrides():
+    """Все переопределения цен межкомнатных дверей — {key: value}."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT key, value FROM interior_price_overrides')
+        return {row['key']: row['value'] for row in cursor.fetchall()}
+
+
+def set_interior_price_override(key, value, old_value, user_id):
+    """Установить/обновить переопределение одной цены, с записью в историю."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO interior_price_overrides (key, value, updated_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id))
+        cursor.execute('''
+            INSERT INTO interior_price_history (key, old_value, new_value, changed_by)
+            VALUES (?, ?, ?, ?)
+        ''', (key, old_value, value, user_id))
+        conn.commit()
+
+
+def reset_interior_price_override(key):
+    """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM interior_price_overrides WHERE key = ?', (key,))
+        conn.commit()
+
+
+def get_interior_price_history(limit=100):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT h.*, u.full_name AS changed_by_name
+            FROM interior_price_history h
+            LEFT JOIN users u ON h.changed_by = u.id
+            ORDER BY h.changed_at DESC LIMIT ?
+        ''', (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+# ============================================================================
+# МЕЖКОМНАТНЫЕ ДВЕРИ — КАТАЛОГ (реальные продажные цены из
+# interior_door_calculator.py: DOOR_SERIES/TRIM_*/SIZE_BRACKET_SETS/Ajax-
+# фурнитура). Отдельная от interior_price_overrides/interior_price_history
+# ВЫШЕ — те принадлежат interior_material_cost.py's справочному BOM-регистру
+# (себестоимость, не влияет на цену клиенту); здесь — реальные продажные
+# цены, отдельный keyspace, чтобы не путать. 1:1 копия той же схемы. См.
+# interior_door_calculator.py — get_price_registry()/apply_price_overrides().
+# Добавлено 2026-08-04 по запросу пользователя.
+# ============================================================================
+
+def init_interior_catalog_prices():
+    """Таблицы для редактируемых продажных цен каталога межкомнатных дверей."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS interior_catalog_overrides (
+                key TEXT PRIMARY KEY,
+                value REAL NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS interior_catalog_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL,
+                old_value REAL,
+                new_value REAL,
+                changed_by INTEGER,
+                changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+
+def get_interior_catalog_overrides():
+    """Все переопределения продажных цен каталога межкомнатки — {key: value}."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT key, value FROM interior_catalog_overrides')
+        return {row['key']: row['value'] for row in cursor.fetchall()}
+
+
+def set_interior_catalog_override(key, value, old_value, user_id):
+    """Установить/обновить переопределение одной цены, с записью в историю."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO interior_catalog_overrides (key, value, updated_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id))
+        cursor.execute('''
+            INSERT INTO interior_catalog_history (key, old_value, new_value, changed_by)
+            VALUES (?, ?, ?, ?)
+        ''', (key, old_value, value, user_id))
+        conn.commit()
+
+
+def reset_interior_catalog_override(key):
+    """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM interior_catalog_overrides WHERE key = ?', (key,))
+        conn.commit()
+
+
+def get_interior_catalog_history(limit=100):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT h.*, u.full_name AS changed_by_name
+            FROM interior_catalog_history h
+            LEFT JOIN users u ON h.changed_by = u.id
+            ORDER BY h.changed_at DESC LIMIT ?
+        ''', (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+# ============================================================================
+# ПЕРЕИМЕНОВАНИЕ ВСТРОЕННЫХ ПОЗИЦИЙ СПРАВОЧНИКА (не цена — название) — одна
+# ОБЩАЯ таблица на все системы (а не по копии на каждую, как у цен) — ключ
+# составной 'система::ключ_реестра', т.к. renaming — существенно более редкая
+# операция, чем правка цены, отдельный keyspace на систему избыточен. Только
+# для реестровых позиций, где название реально ВХОДИТ в структуру данных,
+# читаемую калькулятором/выпадающими списками (см. app.py RENAMABLE_KINDS) —
+# у голых чисел (цена материала и т.п.) переименовывать нечего, там название
+# просто подпись в админке, не часть расчёта. Добавлено 2026-08-04 по запросу
+# пользователя («в т.ч. у стандартной [фурнитуры] возможность менять
+# название»). Без истории — рефакторинг названия менее критичен для аудита,
+# чем цена; можно добавить позже, если понадобится.
+# ============================================================================
+
+def init_label_overrides():
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS label_overrides (
+                key TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+
+def get_label_overrides(system):
+    """Все переименования для одной системы ('входные'/'межкомнатка-каталог'/...)
+    — {ключ_реестра: новое_название} (без префикса системы в ключах)."""
+    prefix = f"{system}::"
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT key, label FROM label_overrides WHERE key LIKE ?', (prefix + '%',))
+        return {row['key'][len(prefix):]: row['label'] for row in cursor.fetchall()}
+
+
+def set_label_override(system, key, label, user_id):
+    full_key = f"{system}::{key}"
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO label_overrides (key, label, updated_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET label = excluded.label,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (full_key, label, user_id))
+        conn.commit()
+
+
+def reset_label_override(system, key):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM label_overrides WHERE key = ?', (f"{system}::{key}",))
+        conn.commit()
+
+
+# ============================================================================
+# РЕДАКТОР ШАБЛОНА НАРЯДА — 2026-10-29, решение пользователя: вместо того,
+# чтобы каждый раз просить поправить хардкод-ссылки на ячейки в
+# naryad_generator.py, админ сам настраивает, какая переменная (из
+# naryad_generator.VARIABLE_CATALOG) идёт в какую ячейку, добавляет новые
+# строки внутрь существующих блоков наряда, и привязывает 2 плавающие
+# картинки (сторона открывания/схема полотна) к ячейке с автоцентровкой.
+# Все 3 таблицы читает/применяет naryad_generator.generate_naryad_excel —
+# пустые таблицы = поведение наряда не меняется (нулевой риск по умолчанию).
+# ============================================================================
+
+def init_naryad_template():
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS naryad_template_rows (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                after_row INTEGER NOT NULL,
+                count INTEGER NOT NULL DEFAULT 1,
+                copy_style_from_row INTEGER,
+                label TEXT,
+                cells_json TEXT DEFAULT '[]',
+                sort_order INTEGER DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS naryad_template_bindings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cell_ref TEXT NOT NULL,
+                variable_key TEXT NOT NULL,
+                prefix TEXT DEFAULT '',
+                suffix TEXT DEFAULT '',
+                active INTEGER DEFAULT 1,
+                sort_order INTEGER DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS naryad_template_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                image_key TEXT NOT NULL UNIQUE,
+                cell_ref TEXT,
+                active INTEGER DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS door_scheme_offsets (
+                context_key TEXT PRIMARY KEY,
+                offsets_json TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+
+def get_naryad_template_rows():
+    """cells (список {'col','variable_key','prefix','suffix'}) — что писать в
+    НОВУЮ строку сразу при вставке (решение по итогам теста 2026-10-29: ссылки
+    на ещё не существующие в оригинальном шаблоне строки нельзя транслировать
+    тем же способом, что и ссылки на существующие ячейки — поэтому содержимое
+    новой строки настраивается здесь же, одним действием, а не отдельной
+    привязкой по номеру строки)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM naryad_template_rows ORDER BY after_row, sort_order, id')
+        rows = [dict(r) for r in cursor.fetchall()]
+    for r in rows:
+        try:
+            r['cells'] = json.loads(r.get('cells_json') or '[]')
+        except (ValueError, TypeError):
+            r['cells'] = []
+    return rows
+
+
+def add_naryad_template_row(after_row, count, copy_style_from_row, label, cells, user_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO naryad_template_rows (after_row, count, copy_style_from_row, label, cells_json, updated_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (after_row, count, copy_style_from_row, label, json.dumps(cells or [], ensure_ascii=False), user_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def delete_naryad_template_row(row_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM naryad_template_rows WHERE id = ?', (row_id,))
+        conn.commit()
+
+
+def get_naryad_template_bindings(active_only=False):
+    """cell_ref — ссылка в терминах ОРИГИНАЛЬНОГО (до вставок строк) шаблона,
+    т.е. то, что видно, если открыть сам файл Шаблоны/Наряд заказ новый.xlsx
+    напрямую. Годится для ЛЮБОЙ существующей там ячейки (можно и
+    переопределить то, что уже пишет код). Для содержимого НОВЫХ строк (их в
+    оригинальном шаблоне ещё нет) используется cells_json в
+    naryad_template_rows, не эта таблица — см. его docstring."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        q = 'SELECT * FROM naryad_template_bindings'
+        if active_only:
+            q += ' WHERE active = 1'
+        q += ' ORDER BY sort_order, id'
+        cursor.execute(q)
+        return [dict(r) for r in cursor.fetchall()]
+
+
+def add_naryad_template_binding(cell_ref, variable_key, prefix, suffix, user_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO naryad_template_bindings (cell_ref, variable_key, prefix, suffix, updated_by)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (cell_ref.strip().upper(), variable_key, prefix or '', suffix or '', user_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def set_naryad_template_binding_for_cell(cell_ref, variable_key, user_id):
+    """Идемпотентная версия add_naryad_template_binding для таблицы «Макет
+    наряда» (app.py) — та таблица сохраняется ЦЕЛИКОМ при каждом клике
+    «Сохранить», обычный add_naryad_template_binding плодил бы дубликаты
+    при повторном сохранении одного и того же поля. Удаляет существующие
+    привязки на эту ячейку и вставляет новую (если variable_key задан —
+    None/'' просто снимает привязку, ничего не вставляя)."""
+    cell_ref = cell_ref.strip().upper()
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM naryad_template_bindings WHERE cell_ref = ?', (cell_ref,))
+        if variable_key:
+            cursor.execute('''
+                INSERT INTO naryad_template_bindings (cell_ref, variable_key, prefix, suffix, updated_by)
+                VALUES (?, ?, '', '', ?)
+            ''', (cell_ref, variable_key, user_id))
+        conn.commit()
+
+
+def set_naryad_template_binding_active(binding_id, active):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE naryad_template_bindings SET active = ? WHERE id = ?',
+                       (1 if active else 0, binding_id))
+        conn.commit()
+
+
+def delete_naryad_template_binding(binding_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM naryad_template_bindings WHERE id = ?', (binding_id,))
+        conn.commit()
+
+
+def get_naryad_template_images():
+    """{'opening_scheme': {...}|None, 'leaf_scheme': {...}|None} — None, если привязка не настроена."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM naryad_template_images')
+        rows = {r['image_key']: dict(r) for r in cursor.fetchall()}
+    return rows
+
+
+def set_naryad_template_image(image_key, cell_ref, active, user_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO naryad_template_images (image_key, cell_ref, active, updated_by)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(image_key) DO UPDATE SET cell_ref = excluded.cell_ref,
+                active = excluded.active, updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (image_key, (cell_ref or '').strip().upper(), 1 if active else 0, user_id))
+        conn.commit()
+
+
+def get_door_scheme_offsets(context_key):
+    """Ручные коррекции блоков схемы полотна ({key: {'dx':мм,'dy':мм}}) для
+    конкретной двери (context_key — произвольная строка вида 'kp_item:42' /
+    'order_item:17', задаётся вызывающей стороной) — {} если ещё не
+    сохранялись. Раньше это жило только в st.session_state (терялось при
+    перезагрузке страницы/новой сессии) — теперь привязано к конкретной
+    двери и переживает перезагрузку."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT offsets_json FROM door_scheme_offsets WHERE context_key = ?', (context_key,))
+        row = cursor.fetchone()
+    if not row:
+        return {}
+    try:
+        return json.loads(row['offsets_json'] or '{}')
+    except (ValueError, TypeError):
+        return {}
+
+
+def set_door_scheme_offsets(context_key, offsets, user_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO door_scheme_offsets (context_key, offsets_json, updated_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(context_key) DO UPDATE SET offsets_json = excluded.offsets_json,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (context_key, json.dumps(offsets or {}, ensure_ascii=False), user_id))
+        conn.commit()
+
+
+# ============================================================================
+# НЕСТАНДАРТНАЯ ФУРНИТУРА МЕЖКОМНАТНЫХ ДВЕРЕЙ — 1:1 копия схемы custom_hardware
+# (ПП) с полем description. В отличие от входных/ПП, куда custom-позиция
+# встраивается ключом 'custom_<id>' в конкретный OPTIONS-словарь (ручка/цилиндр/
+# broня и т.п.), у межкомнатки нет структуры «выбор одного из N» для доп.
+# фурнитуры — единственная категория (Ajax: ограничитель/петля/ручка/защёлка)
+# уже даёт готовую единицу «по умолчанию», а остальное добавляется как
+# произвольная доп. позиция через уже существующий общий блок
+# _render_custom_extras() (app.py) — тот же UI, что и «Доп. позиции» у ПП/
+# входных, только каталог теперь постоянный и админ-редактируемый, а не
+# одноразовый ручной ввод. Добавлено 2026-08-04 по запросу пользователя
+# («во всех дверях должна быть возможность добавлять фурнитуру»).
+# ============================================================================
+
+def init_custom_interior_hardware():
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS custom_interior_hardware (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('stopper', 'hinge', 'handle', 'latch', 'other')),
+                price REAL NOT NULL,
+                currency TEXT DEFAULT 'RUB' CHECK(currency IN ('RUB', 'EUR', 'USD')),
+                description TEXT,
+                is_active BOOLEAN DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+
+def get_custom_interior_hardware():
+    """Получить всю нестандартную фурнитуру межкомнатных дверей."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT * FROM custom_interior_hardware
+            WHERE is_active = 1
+            ORDER BY category, name
+        ''')
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def add_custom_interior_hardware(name, category, price, currency, description, user_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO custom_interior_hardware (name, category, price, currency, description, created_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (name, category, price, currency, description, user_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def update_custom_interior_hardware(hw_id, name, category, price, currency, description):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE custom_interior_hardware
+            SET name = ?, category = ?, price = ?, currency = ?, description = ?
+            WHERE id = ?
+        ''', (name, category, price, currency, description, hw_id))
+        conn.commit()
+
+
+def delete_custom_interior_hardware(hw_id):
+    """Удалить нестандартную фурнитуру межкомнатных дверей (мягкое удаление)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE custom_interior_hardware SET is_active = 0 WHERE id = ?', (hw_id,))
+        conn.commit()
+
+
+# ============================================================================
+# ОБЩИЕ МАТЕРИАЛЫ (сейчас — только МДФ стандартной плотности, единственный
+# материал, реально совпадающий между входными и межкомнатными дверями, см.
+# память проекта 2026-08-03). 1:1 копия схемы metal_price_overrides/
+# metal_price_history выше. Ключи — 'mdf_6'/'mdf_8'/'mdf_10'/'mdf_12'/'mdf_16'/
+# '/mdf_22' (только толщины, реально существующие в обычном МДФ входных —
+# 19/28мм остаются только межкомнатскими). Значение — ₽/м² (конвенция
+# межкомнатки — она стала канонической, входные пересчитывают в цену за лист
+# сами, см. metal_door_calculator.MDF_STANDARD/MDF_SHEET_AREA_M2).
+# Добавлено 2026-08-03 по запросу пользователя.
+# ============================================================================
+
+def init_shared_material_prices():
+    """Таблицы для общих (входные+межкомнатка) материальных цен."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS shared_material_overrides (
+                key TEXT PRIMARY KEY,
+                value REAL NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS shared_material_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL,
+                old_value REAL,
+                new_value REAL,
+                changed_by INTEGER,
+                changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+
+def get_shared_material_overrides():
+    """Все переопределения общих материальных цен — {key: value}."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT key, value FROM shared_material_overrides')
+        return {row['key']: row['value'] for row in cursor.fetchall()}
+
+
+def set_shared_material_override(key, value, old_value, user_id):
+    """Установить/обновить переопределение одной общей цены, с записью в историю."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO shared_material_overrides (key, value, updated_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id))
+        cursor.execute('''
+            INSERT INTO shared_material_history (key, old_value, new_value, changed_by)
+            VALUES (?, ?, ?, ?)
+        ''', (key, old_value, value, user_id))
+        conn.commit()
+
+
+def reset_shared_material_override(key):
+    """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM shared_material_overrides WHERE key = ?', (key,))
+        conn.commit()
+
+
+def get_shared_material_history(limit=100):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT h.*, u.full_name AS changed_by_name
+            FROM shared_material_history h
+            LEFT JOIN users u ON h.changed_by = u.id
+            ORDER BY h.changed_at DESC LIMIT ?
+        ''', (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+# ============================================================================
+# МЕЖКОМНАТНЫЕ ДВЕРИ — переопределение ГЕОМЕТРИИ/ФОРМУЛ отдельных деталей (не
+# только цены материалов, см. блок выше) — ПИЛОТ на 3 моделях (m1/mg22/s4, см.
+# interior_material_cost.py RECIPE_OVERRIDE_SUPPORTED_MODELS/RECIPE_EDITABLE_FIELDS/
+# _apply_override()). Один override — одно числовое поле (kwarg) одного
+# конкретного part_id одной модели (напр. m1.filenka_main.mdf_price). Полный
+# раскат на оставшиеся модели — отдельная задача, НЕ часть пилота.
+# Добавлено 2026-07-31 по запросу пользователя.
+# ============================================================================
+
+def init_interior_recipe_overrides():
+    """Таблица для переопределений геометрии/формул деталей межкомнатных дверей."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS interior_recipe_overrides (
+                model_id TEXT NOT NULL,
+                part_id TEXT NOT NULL,
+                field_name TEXT NOT NULL,
+                field_value REAL NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by INTEGER,
+                PRIMARY KEY (model_id, part_id, field_name),
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        conn.commit()
+
+
+def get_recipe_overrides(model_id):
+    """Все переопределения геометрии одной модели — {part_id: {field_name: value}}."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT part_id, field_name, field_value FROM interior_recipe_overrides
+            WHERE model_id = ?
+        ''', (model_id,))
+        result = {}
+        for row in cursor.fetchall():
+            result.setdefault(row['part_id'], {})[row['field_name']] = row['field_value']
+        return result
+
+
+def set_recipe_override(model_id, part_id, field_name, value, user_id):
+    """Установить/обновить переопределение одного поля одной детали."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO interior_recipe_overrides (model_id, part_id, field_name, field_value, updated_by)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(model_id, part_id, field_name) DO UPDATE SET
+                field_value = excluded.field_value, updated_at = CURRENT_TIMESTAMP,
+                updated_by = excluded.updated_by
+        ''', (model_id, part_id, field_name, value, user_id))
+        conn.commit()
+
+
+def reset_recipe_override(model_id, part_id, field_name):
+    """Убрать переопределение одного поля — возвращается к формуле из кода."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            DELETE FROM interior_recipe_overrides WHERE model_id = ? AND part_id = ? AND field_name = ?
+        ''', (model_id, part_id, field_name))
+        conn.commit()
+
+
+def get_custom_metal_hardware(category=None):
+    """Активная нестандартная фурнитура для входных дверей (постоянный каталог)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if category:
+            cursor.execute('''
+                SELECT * FROM custom_metal_hardware WHERE is_active = 1 AND category = ?
+                ORDER BY name
+            ''', (category,))
+        else:
+            cursor.execute('''
+                SELECT * FROM custom_metal_hardware WHERE is_active = 1 ORDER BY category, name
+            ''')
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def add_custom_metal_hardware(name, category, price, user_id, currency='RUB'):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO custom_metal_hardware (name, category, price, currency, created_by)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (name, category, price, currency, user_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def update_custom_metal_hardware(hw_id, name, category, price, currency='RUB'):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE custom_metal_hardware SET name = ?, category = ?, price = ?, currency = ? WHERE id = ?
+        ''', (name, category, price, currency, hw_id))
+        conn.commit()
+
+
+def delete_custom_metal_hardware(hw_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE custom_metal_hardware SET is_active = 0 WHERE id = ?', (hw_id,))
+        conn.commit()
+
+
+def get_price_history(limit=50):
+    """Получить историю изменений цен"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT ph.*, u.full_name as user_name, bp.display_name
+            FROM price_history ph
+            LEFT JOIN users u ON ph.changed_by = u.id
+            LEFT JOIN base_prices bp ON ph.key_name = bp.key_name
+            ORDER BY ph.changed_at DESC
+            LIMIT ?
+        ''', (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+
+# ============================================================================
+# КОММЕРЧЕСКИЕ ПРЕДЛОЖЕНИЯ (КП) — сохранение, статусы, история
+# ============================================================================
+
+def _to_date_str(value):
+    """Приводит date/datetime к строке для хранения в DATE-колонке."""
+    if value is None:
+        return None
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()
+    return str(value)
+
+
+def get_next_kp_sequence(year):
+    """Следующий порядковый номер КП за год — по МАКСИМУМУ уже сохранённых
+    kp_number вида 'КП-{year}-NNN...' (не просто счётчик строк, чтобы не
+    словить повтор, если позицию удалили или номер правили вручную)."""
+    import re
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT kp_number FROM commercial_proposals WHERE kp_number LIKE ?",
+                       (f"КП-{year}-%",))
+        rows = cursor.fetchall()
+    pattern = re.compile(rf"^КП-{year}-(\d+)")
+    max_seq = 0
+    for row in rows:
+        m = pattern.match(row['kp_number'])
+        if m:
+            max_seq = max(max_seq, int(m.group(1)))
+    return max_seq + 1
+
+
+# ============================================================================
+# РЕЕСТР НОМЕРОВ ШИЛЬД (ПП-двери) — см. shield_numbers в init_db()
+# ============================================================================
+
+def get_next_shield_number(cert_type):
+    """Следующий свободный номер В ПРЕДЕЛАХ типа сертификата (El/ElS/... — см.
+    комментарий у CREATE TABLE shield_numbers, у каждого типа своя независимая
+    последовательность) — МАКСИМУМ уже выданных для этого типа +1."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT MAX(number) as m FROM shield_numbers WHERE cert_type = ?', (cert_type,))
+        row = cursor.fetchone()
+    return (row['m'] or 0) + 1
+
+
+def issue_shield_number(number, cert_type, user_id, order_id=None, invoice_number='',
+                         client_name='', item_description='', source='pasport', notes=''):
+    """Резервирует номер в реестре. UNIQUE(number, cert_type) — источник правды
+    против гонки (два человека почти одновременно нажали «выдать номер» для одного
+    и того же типа): кто первый вставил строку, тот и получил номер, второй ловит
+    ValueError и должен запросить заново."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute('''
+                INSERT INTO shield_numbers
+                    (number, cert_type, assigned_by, order_id, invoice_number,
+                     client_name, item_description, source, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (number, cert_type, user_id, order_id, invoice_number,
+                  client_name, item_description, source, notes))
+            conn.commit()
+        except sqlite3.IntegrityError:
+            raise ValueError(f"Номер {number} ({cert_type}) уже выдан — обновите страницу и запросите новый")
+
+
+def get_shield_numbers(limit=300, cert_type=None):
+    """Полный реестр для отображения — новые сверху. cert_type=None — все типы вперемешку."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        query = '''
+            SELECT sn.*, u.full_name as assigned_by_name, o.title as order_title
+            FROM shield_numbers sn
+            LEFT JOIN users u ON sn.assigned_by = u.id
+            LEFT JOIN orders o ON sn.order_id = o.id
+        '''
+        params = []
+        if cert_type:
+            query += ' WHERE sn.cert_type = ?'
+            params.append(cert_type)
+        query += ' ORDER BY sn.cert_type, sn.number DESC LIMIT ?'
+        params.append(limit)
+        cursor.execute(query, params)
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_shield_number_by_value(number, cert_type):
+    """Кем/для чего выдан конкретный номер данного типа — для проверки перед
+    ручной выдачей/повторной генерацией паспорта."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT sn.*, u.full_name as assigned_by_name, o.title as order_title
+            FROM shield_numbers sn
+            LEFT JOIN users u ON sn.assigned_by = u.id
+            LEFT JOIN orders o ON sn.order_id = o.id
+            WHERE sn.number = ? AND sn.cert_type = ?
+        ''', (number, cert_type))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def save_kp(kp_data, items, user_id, kp_id=None):
+    """
+    Сохраняет КП в базу (создаёт новую запись или обновляет черновик).
+    items — список словарей позиций (см. app.py: kp_items).
+    Возвращает kp_id.
+    """
+    total_amount = sum(i.get('selling_price', 0) * i.get('quantity', 1) for i in items)
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        if kp_id is None:
+            try:
+                cursor.execute('''
+                    INSERT INTO commercial_proposals
+                        (calculation_id, kp_number, customer_name, contact_person, kp_date,
+                         valid_until, payment_terms, production_days, notes, status, total_amount,
+                         created_by, client_id, order_id)
+                    VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)
+                ''', (
+                    kp_data.get('kp_number', ''), kp_data.get('customer_name', ''),
+                    kp_data.get('contact_person', ''), _to_date_str(kp_data.get('kp_date')),
+                    _to_date_str(kp_data.get('valid_until')), kp_data.get('payment_terms', ''),
+                    kp_data.get('production_days', 10), kp_data.get('notes', ''),
+                    total_amount, user_id, kp_data.get('client_id'), kp_data.get('order_id')
+                ))
+            except sqlite3.IntegrityError:
+                raise ValueError(
+                    f"КП с номером «{kp_data.get('kp_number', '')}» уже существует — измените номер КП"
+                )
+            kp_id = cursor.lastrowid
+        else:
+            cursor.execute('''
+                UPDATE commercial_proposals
+                SET customer_name = ?, contact_person = ?, kp_date = ?, valid_until = ?,
+                    payment_terms = ?, production_days = ?, notes = ?, total_amount = ?, client_id = ?,
+                    order_id = ?
+                WHERE id = ?
+            ''', (
+                kp_data.get('customer_name', ''), kp_data.get('contact_person', ''),
+                _to_date_str(kp_data.get('kp_date')), _to_date_str(kp_data.get('valid_until')),
+                kp_data.get('payment_terms', ''), kp_data.get('production_days', 10),
+                kp_data.get('notes', ''), total_amount, kp_data.get('client_id'),
+                kp_data.get('order_id'), kp_id
+            ))
+            cursor.execute('DELETE FROM kp_items WHERE kp_id = ?', (kp_id,))
+
+        for idx, item in enumerate(items):
+            cursor.execute('''
+                INSERT INTO kp_items
+                    (kp_id, item_number, door_description, width, height, panels, metal_thickness,
+                     opening_type, opening_side, has_nizhnik, has_threshold, color_ral, glazing,
+                     hardware, quantity, unit_price, total_price, production_days, notes, params_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                kp_id, idx + 1, item.get('_name', ''), item.get('width'), item.get('height'),
+                item.get('panels'), item.get('metal_thickness'), item.get('opening'), item.get('opening_side'),
+                bool(item.get('has_nizhnik', True)), 'auto' in item.get('threshold', ''),
+                item.get('color_ral', ''), item.get('glazing_type', 'none'), item.get('_hardware', ''),
+                item.get('quantity', 1), item.get('selling_price', 0),
+                item.get('selling_price', 0) * item.get('quantity', 1), item.get('production_days', 10),
+                item.get('notes', ''), json.dumps(item, default=str, ensure_ascii=False)
+            ))
+
+        conn.commit()
+        return kp_id
+
+
+def get_kp_list(user_id=None, limit=50):
+    """Список КП: все (админ) или только свои (менеджер)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if user_id is None:
+            cursor.execute('''
+                SELECT cp.*, u.full_name as manager_name
+                FROM commercial_proposals cp
+                LEFT JOIN users u ON cp.created_by = u.id
+                ORDER BY cp.created_at DESC LIMIT ?
+            ''', (limit,))
+        else:
+            cursor.execute('''
+                SELECT cp.*, u.full_name as manager_name
+                FROM commercial_proposals cp
+                LEFT JOIN users u ON cp.created_by = u.id
+                WHERE cp.created_by = ?
+                ORDER BY cp.created_at DESC LIMIT ?
+            ''', (user_id, limit))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def count_draft_kp(user_id=None):
+    """Кол-во КП в статусе draft — для счётчика в сайдбаре (лёгкий COUNT, т.к.
+    рендерится на КАЖДОЙ странице, не только на странице КП)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if user_id is None:
+            cursor.execute("SELECT COUNT(*) FROM commercial_proposals WHERE status = 'draft'")
+        else:
+            cursor.execute("SELECT COUNT(*) FROM commercial_proposals WHERE status = 'draft' AND created_by = ?",
+                            (user_id,))
+        return cursor.fetchone()[0]
+
+
+def get_kp(kp_id):
+    """Заголовок КП по id."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM commercial_proposals WHERE id = ?', (kp_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def get_kp_items(kp_id):
+    """Позиции КП по id, в исходном порядке."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM kp_items WHERE kp_id = ? ORDER BY item_number', (kp_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def update_kp_status(kp_id, status):
+    """Смена статуса КП: draft / sent / approved / rejected."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE commercial_proposals SET status = ? WHERE id = ?', (status, kp_id))
+        conn.commit()
+
+
+# ============================================================================
+# КЛИЕНТЫ И ЛОГ ДОКУМЕНТОВ
+# ============================================================================
+
+def create_client(name, contact_person='', phone='', email='', inn='', notes='', bitrix_company_id=None):
+    """Создаёт клиента, возвращает id. bitrix_company_id — опциональная привязка к
+    компании Bitrix24 (см. bitrix_sync.py), используется для дедупликации при опросе."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO clients (name, contact_person, phone, email, inn, notes, bitrix_company_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (name, contact_person, phone, email, inn, notes, bitrix_company_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def get_client_by_bitrix_id(bitrix_company_id):
+    """Локальный клиент, уже привязанный к этой компании Bitrix24 — None, если ещё
+    не создавался (используется, чтобы не плодить дубли при повторном опросе)."""
+    if not bitrix_company_id:
+        return None
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM clients WHERE bitrix_company_id = ?', (str(bitrix_company_id),))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def get_clients(search=None):
+    """Список клиентов, отсортирован по имени. search — фильтр по подстроке в имени."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if search:
+            cursor.execute('SELECT * FROM clients WHERE name LIKE ? ORDER BY name', (f'%{search}%',))
+        else:
+            cursor.execute('SELECT * FROM clients ORDER BY name')
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_client(client_id):
+    """Карточка клиента по id."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM clients WHERE id = ?', (client_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def update_client(client_id, **fields):
+    """Обновляет переданные поля клиента (name/contact_person/phone/email/inn/notes)."""
+    if not fields:
+        return
+    allowed = {'name', 'contact_person', 'phone', 'email', 'inn', 'notes', 'bitrix_company_id'}
+    fields = {k: v for k, v in fields.items() if k in allowed}
+    if not fields:
+        return
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        set_clause = ', '.join(f'{k} = ?' for k in fields)
+        cursor.execute(f'UPDATE clients SET {set_clause} WHERE id = ?', (*fields.values(), client_id))
+        conn.commit()
+
+
+def log_document(client_id, kp_id, doc_type, file_path, user_id):
+    """Логирует факт генерации файла (kp_excel/naryad/pasport) — для истории клиента."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO documents (client_id, kp_id, doc_type, file_path, created_by)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (client_id, kp_id, doc_type, file_path, user_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def get_client_kps(client_id):
+    """Все КП клиента, новые сверху."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT cp.*, u.full_name as manager_name
+            FROM commercial_proposals cp
+            LEFT JOIN users u ON cp.created_by = u.id
+            WHERE cp.client_id = ?
+            ORDER BY cp.created_at DESC
+        ''', (client_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_client_documents(client_id):
+    """Все сгенерированные документы клиента (kp_excel/naryad/pasport), новые сверху."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT d.*, u.full_name as created_by_name
+            FROM documents d
+            LEFT JOIN users u ON d.created_by = u.id
+            WHERE d.client_id = ?
+            ORDER BY d.created_at DESC
+        ''', (client_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_documents_by_type(doc_type, limit=50):
+    """Все документы заданного типа (напр. steklo_report), новые сверху — для типов
+    без привязки к client_id (внутренние документы, ср. get_client_documents)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT d.*, u.full_name as created_by_name
+            FROM documents d
+            LEFT JOIN users u ON d.created_by = u.id
+            WHERE d.doc_type = ?
+            ORDER BY d.created_at DESC
+            LIMIT ?
+        ''', (doc_type, limit))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+# ============================================================================
+# ЗАКАЗЫ СТЕКЛОПАКЕТОВ ОТ ПРОДАЖНИКОВ (очередь на импорт в производство)
+# ============================================================================
+def create_steklo_sales_order(order_no, items, note, user_id):
+    """Сохраняет заказ от продажника (items — список строк-позиций, та же структура,
+    что steklo_report_rows). Возвращает id созданного заказа."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO steklo_sales_orders (order_no, items_json, note, status, created_by)
+            VALUES (?, ?, ?, 'new', ?)
+        ''', (order_no or None, json.dumps(items, ensure_ascii=False), note or None, user_id))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def get_pending_steklo_sales_orders():
+    """Заказы продажников со статусом 'new' (ещё не импортированы в производство),
+    новые сверху."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT o.*, u.full_name as created_by_name
+            FROM steklo_sales_orders o
+            LEFT JOIN users u ON o.created_by = u.id
+            WHERE o.status = 'new'
+            ORDER BY o.created_at DESC
+        ''')
+        rows = [dict(row) for row in cursor.fetchall()]
+        for r in rows:
+            r['items'] = json.loads(r['items_json'])
+        return rows
+
+
+def get_recent_steklo_sales_orders(limit=20):
+    """Последние заказы продажников ЛЮБОГО статуса (new/imported), новые сверху —
+    для «Дублировать под другим номером» на steklo_sales_order_page (решение
+    пользователя 2026-09-15: пришёл заказ, надо сделать ещё несколько таких же
+    под другими номерами — вместо набора состава заново)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT o.*, u.full_name as created_by_name
+            FROM steklo_sales_orders o
+            LEFT JOIN users u ON o.created_by = u.id
+            ORDER BY o.created_at DESC
+            LIMIT ?
+        ''', (limit,))
+        rows = [dict(row) for row in cursor.fetchall()]
+        for r in rows:
+            r['items'] = json.loads(r['items_json'])
+        return rows
+
+
+def search_steklo_sales_orders(query, limit=50):
+    """Поиск заказов продажников по подстроке № заказа, ЛЮБОЙ статус (new/
+    imported) — для «Старые заказы» на steklo_order_page (решение пользователя
+    2026-09-15: «а если я хочу старые заказы?» — заказ, уже импортированный в
+    производство, пропадает из «ждут импорта», но его может понадобиться
+    добавить ПОВТОРНО — например, объединить со свежими для общей ведомости
+    материалов). Пустой query — просто последние `limit` заказов."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if query:
+            cursor.execute('''
+                SELECT o.*, u.full_name as created_by_name
+                FROM steklo_sales_orders o
+                LEFT JOIN users u ON o.created_by = u.id
+                WHERE o.order_no LIKE ?
+                ORDER BY o.created_at DESC
+                LIMIT ?
+            ''', (f'%{query}%', limit))
+        else:
+            cursor.execute('''
+                SELECT o.*, u.full_name as created_by_name
+                FROM steklo_sales_orders o
+                LEFT JOIN users u ON o.created_by = u.id
+                ORDER BY o.created_at DESC
+                LIMIT ?
+            ''', (limit,))
+        rows = [dict(row) for row in cursor.fetchall()]
+        for r in rows:
+            r['items'] = json.loads(r['items_json'])
+        return rows
+
+
+def count_pending_steklo_sales_orders():
+    """Кол-во заказов продажников, ждущих импорта — для бейджа в меню."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM steklo_sales_orders WHERE status = 'new'")
+        return cursor.fetchone()[0]
+
+
+def mark_steklo_sales_order_imported(order_id, user_id):
+    """Помечает заказ продажника как импортированный в производство."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE steklo_sales_orders
+            SET status = 'imported', imported_by = ?, imported_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (user_id, order_id))
+        conn.commit()
+
+
+def get_recent_documents(limit=10):
+    """Последние сгенерированные документы (kp_excel/naryad/pasport) по всем клиентам —
+    для ленты активности на доске заказов."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT d.*, c.name as client_name, u.full_name as created_by_name
+            FROM documents d
+            LEFT JOIN clients c ON d.client_id = c.id
+            LEFT JOIN users u ON d.created_by = u.id
+            ORDER BY d.created_at DESC
+            LIMIT ?
+        ''', (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+# ============================================================================
+# ЗАКАЗЫ (доска заказов)
+# ============================================================================
+
+ORDER_STAGE_CHAIN = ['new', 'kp_sent', 'approved', 'in_production', 'ready', 'shipped']
+
+
+def create_order(client_id, title, notes='', ts_file_path=None, user_id=None, bitrix_deal_id=None):
+    """Создаёт заказ, возвращает id. Стадия всегда начинается с 'new'. bitrix_deal_id —
+    опциональная привязка к сделке Bitrix24 (см. bitrix_sync.py)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO orders (client_id, title, ts_file_path, notes, stage, created_by, bitrix_deal_id)
+            VALUES (?, ?, ?, ?, 'new', ?, ?)
+        ''', (client_id, title, ts_file_path, notes, user_id, bitrix_deal_id))
+        order_id = cursor.lastrowid
+        cursor.execute('''
+            INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, 'new', ?)
+        ''', (order_id, user_id))
+        conn.commit()
+        return order_id
+
+
+def get_orders(stage=None):
+    """Заказы (с именем клиента, позициями и суммами), новые сверху. stage — фильтр по конкретной стадии."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        base_sql = '''
+            SELECT o.*,
+                   COALESCE(NULLIF(o.client_name, ''), c.name, 'Без клиента') as client_display_name,
+                   COUNT(oi.id) as positions_count,
+                   COALESCE(SUM(oi.quantity), 0) as total_doors_count,
+                   COALESCE(SUM(oi.total_price), 0) as total_amount
+            FROM orders o
+            LEFT JOIN clients c ON o.client_id = c.id
+            LEFT JOIN order_items oi ON o.id = oi.order_id
+        '''
+        if stage:
+            sql = base_sql + ' WHERE o.stage = ? GROUP BY o.id ORDER BY o.created_at DESC'
+            cursor.execute(sql, (stage,))
+        else:
+            sql = base_sql + ' GROUP BY o.id ORDER BY o.created_at DESC'
+            cursor.execute(sql)
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def count_active_orders():
+    """Кол-во заказов не в стадии cancelled/shipped — для счётчика в сайдбаре
+    (лёгкий COUNT вместо get_orders()+Python-фильтр, т.к. рендерится на КАЖДОЙ
+    странице, не только на доске заказов)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM orders WHERE stage NOT IN ('cancelled', 'shipped')")
+        return cursor.fetchone()[0]
+
+
+def get_order(order_id):
+    """Карточка заказа по id."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT o.*, c.name as client_name
+            FROM orders o
+            LEFT JOIN clients c ON o.client_id = c.id
+            WHERE o.id = ?
+        ''', (order_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def get_order_by_bitrix_deal_id(bitrix_deal_id):
+    """Локальный заказ, уже привязанный к этой сделке Bitrix24 — None, если ещё не
+    создавался (используется, чтобы не плодить дубли заказов при повторном опросе)."""
+    if not bitrix_deal_id:
+        return None
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM orders WHERE bitrix_deal_id = ?', (str(bitrix_deal_id),))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def update_order(order_id, **fields):
+    """Обновляет переданные поля заказа."""
+    allowed = {'title', 'notes', 'ts_file_path', 'stage', 'launch_date', 'ready_date', 'ship_date', 'invoice_num', 'starting_shield_num', 'client_name', 'contract_num'}
+    fields = {k: v for k, v in fields.items() if k in allowed}
+    if not fields:
+        return
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        set_clause = ', '.join(f'{k} = ?' for k in fields)
+        cursor.execute(f'UPDATE orders SET {set_clause} WHERE id = ?', (*fields.values(), order_id))
+        conn.commit()
+
+
+def advance_order_stage(order_id, user_id=None):
+    """Сдвигает заказ на следующую стадию по ORDER_STAGE_CHAIN. На 'shipped' и
+    'cancelled' ничего не делает (нет следующей стадии / вне основной цепочки)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT stage FROM orders WHERE id = ?', (order_id,))
+        row = cursor.fetchone()
+        if not row or row['stage'] not in ORDER_STAGE_CHAIN:
+            return
+        idx = ORDER_STAGE_CHAIN.index(row['stage'])
+        if idx + 1 >= len(ORDER_STAGE_CHAIN):
+            return
+        new_stage = ORDER_STAGE_CHAIN[idx + 1]
+        cursor.execute('UPDATE orders SET stage = ? WHERE id = ?', (new_stage, order_id))
+        cursor.execute('INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, ?, ?)',
+                       (order_id, new_stage, user_id))
+        conn.commit()
+
+
+def delete_order(order_id):
+    """Безвозвратно удаляет заказ. Привязанные КП (commercial_proposals.order_id) не
+    удаляются — только отвязываются (order_id -> NULL), сами КП и документы по ним
+    остаются в истории клиента."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE commercial_proposals SET order_id = NULL WHERE order_id = ?', (order_id,))
+        cursor.execute('DELETE FROM orders WHERE id = ?', (order_id,))
+        conn.commit()
+
+
+def set_order_stage(order_id, stage, user_id=None):
+    """Прямая установка стадии (напр. 'cancelled')."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE orders SET stage = ? WHERE id = ?', (stage, order_id))
+        cursor.execute('INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, ?, ?)',
+                       (order_id, stage, user_id))
+        conn.commit()
+
+
+def get_order_stage_history(order_id):
+    """История смены стадий заказа, старые сверху. Заказы, созданные до введения этой
+    таблицы, будут иметь историю только с момента первой смены стадии после обновления."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT h.*, u.full_name as changed_by_name
+            FROM order_stage_history h
+            LEFT JOIN users u ON h.changed_by = u.id
+            WHERE h.order_id = ?
+            ORDER BY h.changed_at ASC
+        ''', (order_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_order_documents(order_id):
+    """Все документы (kp_excel/naryad/pasport), сгенерированные по КП этого заказа, новые
+    сверху — джойн через commercial_proposals.order_id (documents сам по себе order_id не
+    хранит, только kp_id)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT d.*, u.full_name as created_by_name
+            FROM documents d
+            JOIN commercial_proposals cp ON d.kp_id = cp.id
+            LEFT JOIN users u ON d.created_by = u.id
+            WHERE cp.order_id = ?
+            ORDER BY d.created_at DESC
+        ''', (order_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_order_kps(order_id):
+    """КП, привязанные к заказу, новые сверху."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT cp.*, u.full_name as manager_name
+            FROM commercial_proposals cp
+            LEFT JOIN users u ON cp.created_by = u.id
+            WHERE cp.order_id = ?
+            ORDER BY cp.created_at DESC
+        ''', (order_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_order_items(order_id):
+    """Список позиций (дверей) заказа."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT * FROM order_items
+            WHERE order_id = ?
+            ORDER BY item_number ASC, id ASC
+        ''', (order_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def add_order_item(order_id, item_data):
+    """Добавляет позицию в заказ."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT COALESCE(MAX(item_number), 0) + 1 FROM order_items WHERE order_id = ?', (order_id,))
+        next_num = cursor.fetchone()[0]
+
+        desc = item_data.get('door_description') or item_data.get('_name') or f"Дверь {item_data.get('width', 900)}x{item_data.get('height', 2100)}"
+        width = int(item_data.get('width', 900))
+        height = int(item_data.get('height', 2100))
+        panels = int(item_data.get('panels', 1))
+        qty = int(item_data.get('quantity', 1))
+        unit_cost = float(item_data.get('total_cost', 0))
+        unit_price = float(item_data.get('selling_price', item_data.get('unit_price', 0)))
+        total_price = unit_price * qty
+        prod_days = int(item_data.get('production_days', 10))
+        notes = item_data.get('notes', '')
+        params_json = item_data.get('params_json')
+        if not params_json:
+            params_json = json.dumps(item_data.get('params', item_data), default=str, ensure_ascii=False)
+
+        client_marking = str(item_data.get('client_marking') or '')
+        cursor.execute('''
+            INSERT INTO order_items
+                (order_id, item_number, door_description, client_marking, width, height, panels,
+                 quantity, unit_cost, unit_price, total_price, production_days, notes, params_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (order_id, next_num, desc, client_marking, width, height, panels, qty, unit_cost, unit_price, total_price, prod_days, notes, params_json))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def delete_order_item(item_id):
+    """Удаляет позицию и перенумеровывает оставшиеся."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT order_id FROM order_items WHERE id = ?', (item_id,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        order_id = row['order_id']
+        cursor.execute('DELETE FROM order_items WHERE id = ?', (item_id,))
+        cursor.execute('SELECT id FROM order_items WHERE order_id = ? ORDER BY item_number ASC, id ASC', (order_id,))
+        all_ids = [r['id'] for r in cursor.fetchall()]
+        for idx, iid in enumerate(all_ids, 1):
+            cursor.execute('UPDATE order_items SET item_number = ? WHERE id = ?', (idx, iid))
+        conn.commit()
+        return True
+
+
+def update_order_item(item_id, item_data):
+    """Обновляет параметры, количество, цены и маркировку позиции заказа."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM order_items WHERE id = ?', (item_id,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        qty = int(item_data.get('quantity', row['quantity']))
+        unit_price = float(item_data.get('unit_price', row['unit_price']))
+        total_price = unit_price * qty
+        notes = item_data.get('notes', row['notes'])
+        desc = item_data.get('door_description', row['door_description'])
+        client_marking = item_data.get('client_marking', row['client_marking'] if 'client_marking' in row.keys() else '')
+
+        width = int(item_data.get('width', row['width']))
+        height = int(item_data.get('height', row['height']))
+        panels = int(item_data.get('panels', row['panels']))
+        unit_cost = float(item_data.get('unit_cost', row['unit_cost']))
+        if 'params' in item_data:
+            params_json = json.dumps(item_data['params'], ensure_ascii=False)
+        else:
+            params_json = item_data.get('params_json', row['params_json'])
+
+        cursor.execute('''
+            UPDATE order_items
+            SET quantity = ?, unit_price = ?, total_price = ?, notes = ?, door_description = ?, client_marking = ?,
+                width = ?, height = ?, panels = ?, unit_cost = ?, params_json = ?
+            WHERE id = ?
+        ''', (qty, unit_price, total_price, notes, desc, client_marking, width, height, panels, unit_cost, params_json, item_id))
+        conn.commit()
+        return True
+
+
+if __name__ == "__main__":
+    init_db()
+    print("База данных инициализирована!")

@@ -1,0 +1,20 @@
+:root {
+  /* 2026-10-29 - "light dark" без явного background даёт браузеру право
+     самому закрасить html/body в тёмный цвет, если в ОС включена тёмная
+     тема (chrome так и делает по умолчанию) - antd/x-data-spreadsheet не
+     подстроены под тёмный фон, отсюда "чёрные поля вокруг". Фиксируем
+     светлую тему явно, чтобы не зависеть от системных настроек браузера. */
+  color-scheme: light;
+  font: 14px/1.5 system-ui, 'Segoe UI', Roboto, sans-serif;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: #fff;
+}
+
+body {
+  overflow: hidden; /* страница сама не скроллится - скроллит только сетка/панель внутри */
+}

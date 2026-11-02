@@ -1,0 +1,8 @@
+streamlit
+pandas
+openpyxl
+bcrypt
+python-dateutil
+python-docx
+streamlit-drawable-canvas
+requests

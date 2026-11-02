@@ -1,0 +1,60 @@
+# ============================================================================
+# Git Ignore для проекта Calc_dev (Doors CRM / MES)
+# ============================================================================
+
+# Python: байт-код, кэши, виртуальные окружения
+__pycache__/
+*.py[cod]
+*$py.class
+*.bak*
+*.tmp
+venv/
+.venv/
+env/
+
+# Базы данных SQLite и служебные файлы БД
+*.db
+*.sqlite
+*.sqlite3
+database.db
+
+# Секреты и локальные переменные окружения
+.env
+.env.local
+*.env
+!.env.example
+
+# Папки сформированных файлов и экспорта
+*.zip
+*.log
+list_files*.txt
+pyfiles.txt
+kp_output/
+naryad_output/
+pasport_output/
+steklo_output/
+materials_output/
+order_attachments/
+scratch/
+
+# Фронтенд: зависимости и артефакты сборки
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/npm-debug.log*
+frontend/yarn-debug.log*
+frontend/yarn-error.log*
+
+# Редакторы и IDE
+.idea/
+.vscode/
+.claude/
+.gigaide/
+*.swp
+*.swo
+
+# Системные файлы ОС
+Thumbs.db
+ehthumbs.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
