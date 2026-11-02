@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import openpyxl
 from openpyxl.styles import Alignment
@@ -27,6 +28,7 @@ import naryad_generator as ng
 import pasport_generator as pg
 import label_generator as lg
 from backend.auth import get_current_user, get_optional_user
+from backend.services import materials_summary as ms
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
 
@@ -93,6 +95,32 @@ class ApproveOrderIn(BaseModel):
     invoice_num: str
     starting_shield_num: str
     contract_num: Optional[str] = None
+
+class OrdersMaterialsIn(BaseModel):
+    order_ids: List[int]
+
+
+@router.post("/materials-summary")
+def get_orders_materials_summary(data: OrdersMaterialsIn, current_user: dict = Depends(get_current_user)):
+    """Рассчитывает суммарную потребность в материалах для выбранных заказов."""
+    if not data.order_ids:
+        raise HTTPException(status_code=400, detail="Выберите хотя бы один заказ")
+    return ms.aggregate_materials_for_orders(data.order_ids)
+
+
+@router.post("/materials-summary/export-xlsx")
+def export_orders_materials_excel(data: OrdersMaterialsIn, current_user: dict = Depends(get_current_user)):
+    """Генерирует и скачивает сводную ведомость потребности в материалах (XLSX)."""
+    if not data.order_ids:
+        raise HTTPException(status_code=400, detail="Выберите хотя бы один заказ")
+    summary = ms.aggregate_materials_for_orders(data.order_ids)
+    filepath = ms.generate_materials_summary_excel(summary)
+    filename = os.path.basename(filepath)
+    return FileResponse(
+        filepath,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=filename,
+    )
 
 
 @router.get("")

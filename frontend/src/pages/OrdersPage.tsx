@@ -38,6 +38,9 @@ import {
   AppstoreOutlined,
 } from '@ant-design/icons'
 import LabelPrintModal from '../components/LabelPrintModal'
+import MaterialsSummaryModal from '../components/MaterialsSummaryModal'
+import ClonePositionModal from '../components/ClonePositionModal'
+import { CopyOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 
@@ -96,6 +99,11 @@ export default function OrdersPage() {
     item?: any
     isBatch?: boolean
   }>({ open: false })
+
+  const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([])
+  const [isMaterialsModalOpen, setIsMaterialsModalOpen] = useState(false)
+  const [materialsModalOrderIds, setMaterialsModalOrderIds] = useState<number[]>([])
+  const [cloneModalData, setCloneModalData] = useState<{ open: boolean; item: any | null }>({ open: false, item: null })
 
   const [createForm] = Form.useForm()
   const [approveForm] = Form.useForm()
@@ -492,9 +500,45 @@ export default function OrdersPage() {
         ]}
       />
 
+      {/* Панель массовых действий со снабжением */}
+      {selectedOrderIds.length > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12, borderRadius: 8 }}
+          message={
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>
+                Отмечено заказов: <b>{selectedOrderIds.length}</b>
+              </span>
+              <Space>
+                <Button
+                  type="primary"
+                  icon={<CalculatorOutlined />}
+                  onClick={() => {
+                    setMaterialsModalOrderIds(selectedOrderIds)
+                    setIsMaterialsModalOpen(true)
+                  }}
+                  style={{ background: '#7c3aed', borderColor: '#7c3aed' }}
+                >
+                  📊 Сводная ведомость материалов (Снабжение)
+                </Button>
+                <Button size="small" onClick={() => setSelectedOrderIds([])}>
+                  Снять выбор
+                </Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
+
       {/* Таблица заказов */}
       <div style={{ flex: 1, minHeight: 0, background: '#fff', borderRadius: 8, overflow: 'hidden' }}>
         <Table
+          rowSelection={{
+            selectedRowKeys: selectedOrderIds,
+            onChange: (keys) => setSelectedOrderIds(keys as number[]),
+          }}
           dataSource={orders}
           columns={columns}
           rowKey="id"
@@ -578,6 +622,18 @@ export default function OrdersPage() {
               disabled={orderItems.length === 0}
             >
               Сводное КП (.xlsx)
+            </Button>
+            <Button
+              icon={<CalculatorOutlined style={{ color: '#7c3aed' }} />}
+              onClick={() => {
+                if (selectedOrder) {
+                  setMaterialsModalOrderIds([selectedOrder.id])
+                  setIsMaterialsModalOpen(true)
+                }
+              }}
+              disabled={orderItems.length === 0}
+            >
+              📊 Ведомость материалов
             </Button>
             <Button
               icon={<AppstoreOutlined style={{ color: '#0ea5e9' }} />}
@@ -760,6 +816,14 @@ export default function OrdersPage() {
                         >
                           Пересчитать
                         </Button>
+                      </Tooltip>
+                      <Tooltip title="Быстро клонировать позицию (сменить размер/сторону)">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<CopyOutlined style={{ color: '#1890ff' }} />}
+                          onClick={() => setCloneModalData({ open: true, item: r })}
+                        />
                       </Tooltip>
                       <Tooltip title="Интерактивная схема полотна (сдвиг окна / решеток мышью)">
                         <Button
@@ -1012,6 +1076,24 @@ export default function OrdersPage() {
         orderId={selectedOrder?.id}
         isBatch={labelModalData.isBatch}
         totalDoors={totalDoors}
+      />
+
+      {/* Модальное окно сводной ведомости потребности в материалах */}
+      <MaterialsSummaryModal
+        open={isMaterialsModalOpen}
+        onClose={() => setIsMaterialsModalOpen(false)}
+        orderIds={materialsModalOrderIds}
+      />
+
+      {/* Модальное окно быстрого клонирования позиции */}
+      <ClonePositionModal
+        open={cloneModalData.open}
+        onClose={() => setCloneModalData({ open: false, item: null })}
+        item={cloneModalData.item}
+        orderId={selectedOrder?.id}
+        onSuccess={() => {
+          if (selectedOrder) openOrderDrawer(selectedOrder.id)
+        }}
       />
 
     </div>
