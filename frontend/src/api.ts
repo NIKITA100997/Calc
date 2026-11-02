@@ -11,8 +11,10 @@ import axios from 'axios'
 // покрывает - без этой подмены ошибка могла вернуться, даже если backend
 // исправно работает (проверено curl с этой же машины - сервер отвечает,
 // а страница на "localhost" всё равно не достучится до него).
-const pageHost = window.location.hostname
-export const API_BASE = `http://${pageHost === 'localhost' ? '127.0.0.1' : pageHost}:8010`
+const pageHost = window.location.hostname || '127.0.0.1'
+const targetHost = pageHost === 'localhost' ? '127.0.0.1' : pageHost
+// При открытии через порт 8010 используем относительный путь '' — это защищает от проблем с IP/VPN
+export const API_BASE = window.location.port === '8010' ? '' : `http://${targetHost}:8010`
 
 export const api = axios.create({ baseURL: API_BASE })
 
