@@ -1,7 +1,12 @@
 fastapi
-uvicorn
+uvicorn[standard]
 python-jose[cryptography]
 passlib[bcrypt]
 python-multipart
 bcrypt
 openpyxl
+python-docx
+Pillow
+pandas
+requests
+xlrd
