@@ -1,11 +1,21 @@
 import { Navigate, Route, Routes, Link, useLocation } from 'react-router-dom'
 import { Space, Typography } from 'antd'
-import { FireOutlined, FileExcelOutlined, EditOutlined, LogoutOutlined, ShoppingOutlined } from '@ant-design/icons'
+import {
+  FireOutlined,
+  FileExcelOutlined,
+  EditOutlined,
+  LogoutOutlined,
+  ShoppingOutlined,
+  AppstoreOutlined,
+  DollarOutlined,
+} from '@ant-design/icons'
 import DoorSchemeEditorPage from './pages/DoorSchemeEditorPage'
 import LoginPage from './pages/LoginPage'
 import NaryadEditorPage from './pages/NaryadEditorPage'
 import PPCalculatorPage from './pages/PPCalculatorPage'
 import OrdersPage from './pages/OrdersPage'
+import StekloPage from './pages/StekloPage'
+import DoorPricesPage from './pages/DoorPricesPage'
 
 function isAuthed() {
   return !!localStorage.getItem('calc_dev_token')
@@ -18,8 +28,10 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const navItems = [
     { path: '/orders', label: 'Заказы и партии', icon: <ShoppingOutlined /> },
     { path: '/calculator', label: 'Калькулятор ПП', icon: <FireOutlined /> },
+    { path: '/steklo', label: '🪟 Стеклопакеты', icon: <AppstoreOutlined /> },
+    { path: '/prices', label: '💰 Цены и прайсы', icon: <DollarOutlined /> },
     { path: '/naryad', label: 'Макеты (Наряд / КП)', icon: <FileExcelOutlined /> },
-    { path: '/door-scheme', label: 'Редактор схемы полотна', icon: <EditOutlined /> },
+    { path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> },
   ]
 
   const handleLogout = () => {
@@ -96,6 +108,8 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/orders" element={<ProtectedLayout><OrdersPage /></ProtectedLayout>} />
       <Route path="/calculator" element={<ProtectedLayout><PPCalculatorPage /></ProtectedLayout>} />
+      <Route path="/steklo" element={<ProtectedLayout><StekloPage /></ProtectedLayout>} />
+      <Route path="/prices" element={<ProtectedLayout><DoorPricesPage /></ProtectedLayout>} />
       <Route path="/naryad" element={<ProtectedLayout><NaryadEditorPage /></ProtectedLayout>} />
       <Route path="/door-scheme" element={<ProtectedLayout><DoorSchemeEditorPage /></ProtectedLayout>} />
       <Route path="*" element={<Navigate to={isAuthed() ? '/orders' : '/login'} replace />} />

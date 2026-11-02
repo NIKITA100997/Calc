@@ -160,3 +160,202 @@ export async function getPasportPreview(params?: Record<string, any>) {
   return data
 }
 
+// --- API Стеклопакетов ---
+export interface StekloCatalog {
+  packet_types: string[]
+  fire_glasses: string[]
+  fire_spacers: string[]
+  simple_glass_groups: Record<string, string[]>
+  simple_glasses: string[]
+  simple_spacers: string[]
+  temper_kinds: string[]
+  temper_labels: Record<string, string>
+  temper_price_options: Record<string, [string, number][]>
+  triplex_film_types: Record<string, string>
+  triplex_film_default: string
+  glass_sheet_mm: [number, number]
+  triplex_table_mm: [number, number]
+  triplex_roll_mm: number
+}
+
+export interface StekloRowItem {
+  poz?: number
+  order_no?: string
+  filling: string
+  width_mm: number
+  height_mm: number
+  qty: number
+  packet_type?: string
+  glasses?: string[]
+  spacers?: string[]
+  tempers?: string[]
+  temper_prices?: (number | null)[]
+  temper_prices2?: (number | null)[]
+  film_types?: string[]
+  nonstd?: boolean
+  markup_pct?: number
+  note?: string
+  door_id?: number
+  position_number?: number
+  cost_bd?: any
+  cost_price?: number
+}
+
+export interface SheetPlacement {
+  x: number
+  y: number
+  w: number
+  h: number
+  rotated: boolean
+  label: string
+  mark: string
+  poz: number
+}
+
+export interface SheetPacking {
+  sheet_index: number
+  sheet_w: number
+  sheet_h: number
+  total_area: number
+  used_area: number
+  waste_area: number
+  efficiency_pct: number
+  placements: SheetPlacement[]
+}
+
+export interface TriplexBatch {
+  batch_index: number
+  table_w: number
+  table_h: number
+  table_1: SheetPlacement[]
+  table_1_efficiency: number
+  table_2: SheetPlacement[]
+  table_2_efficiency: number
+  total_items: number
+}
+
+export interface CalculateStekloResponse {
+  rows: StekloRowItem[]
+  cost_total: number
+  price_total: number
+  total_area_m2: number
+  total_qty: number
+  sheets_packing: SheetPacking[]
+  triplex_batches: TriplexBatch[]
+  film_summary: {
+    roll_width_mm: number
+    total_run_m: number
+    total_sqm: number
+  }
+  missing: { poz: number; filling: string; cost_note: string }[]
+}
+
+export const stekloApi = {
+  getCatalog: async () => {
+    const { data } = await api.get<StekloCatalog>('/api/steklo/catalog')
+    return data
+  },
+  buildFilling: async (payload: { packet_type: string; glasses: string[]; spacers: string[]; tempers?: string[] }) => {
+    const { data } = await api.post('/api/steklo/build-filling', payload)
+    return data
+  },
+  calculate: async (rows: StekloRowItem[], markupPct: number = 0) => {
+    const { data } = await api.post<CalculateStekloResponse>('/api/steklo/calculate', { rows, markup_pct: markupPct })
+    return data
+  },
+  getPendingOrders: async () => {
+    const { data } = await api.get('/api/steklo/orders/pending')
+    return data
+  },
+  getHistoryOrders: async () => {
+    const { data } = await api.get('/api/steklo/orders/history')
+    return data
+  },
+  createSalesOrder: async (orderNo: string, items: any[], note?: string) => {
+    const { data } = await api.post('/api/steklo/orders', { order_no: orderNo, items, note })
+    return data
+  },
+  markOrderImported: async (orderId: number) => {
+    const { data } = await api.post(`/api/steklo/orders/${orderId}/import`)
+    return data
+  },
+  extractFromDoorOrder: async (orderId: number) => {
+    const { data } = await api.get(`/api/steklo/extract-from-door-order/${orderId}`)
+    return data
+  },
+  getSettings: async () => {
+    const { data } = await api.get('/api/steklo/settings')
+    return data
+  },
+  saveSettings: async (overrides: Record<string, any>) => {
+    const { data } = await api.post('/api/steklo/settings', { overrides })
+    return data
+  },
+  downloadReportXlsx: async (rows: StekloRowItem[], markupPct: number = 0) => {
+    const response = await api.post('/api/steklo/export/report-xlsx', { rows, markup_pct: markupPct }, { responseType: 'blob' })
+    return response.data
+  },
+  downloadMaterialsXlsx: async (rows: StekloRowItem[], markupPct: number = 0) => {
+    const response = await api.post('/api/steklo/export/materials-xlsx', { rows, markup_pct: markupPct }, { responseType: 'blob' })
+    return response.data
+  },
+  downloadCostCheckXlsx: async (rows: StekloRowItem[], markupPct: number = 0) => {
+    const response = await api.post('/api/steklo/export/cost-check-xlsx', { rows, markup_pct: markupPct }, { responseType: 'blob' })
+    return response.data
+  },
+}
+
+// --- API Цен на двери ---
+export interface DoorPriceItem {
+  key: string
+  name: string
+  price: number
+  unit: string
+  desc?: string
+  overridden?: boolean
+}
+
+export interface DoorPriceCategory {
+  id: string
+  title: string
+  items: DoorPriceItem[]
+}
+
+export interface CustomDoorItem {
+  category: string
+  key: string
+  name: string
+  price: number
+  unit: string
+  description?: string
+}
+
+export interface DoorPricesCatalog {
+  categories: DoorPriceCategory[]
+  custom_items: CustomDoorItem[]
+}
+
+export const doorPricesApi = {
+  getAll: async () => {
+    const { data } = await api.get<DoorPricesCatalog>('/api/door-prices')
+    return data
+  },
+  updateCategory: async (category: string, prices: Record<string, number>) => {
+    const { data } = await api.post('/api/door-prices', { category, prices })
+    return data
+  },
+  addCustomItem: async (item: { category: string; key: string; name: string; price: number; unit?: string; description?: string }) => {
+    const { data } = await api.post('/api/door-prices/custom-item', item)
+    return data
+  },
+  deleteCustomItem: async (key: string) => {
+    const { data } = await api.delete(`/api/door-prices/custom-item/${key}`)
+    return data
+  },
+  reset: async () => {
+    const { data } = await api.post('/api/door-prices/reset')
+    return data
+  },
+}
+
+

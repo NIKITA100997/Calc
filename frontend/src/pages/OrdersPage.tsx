@@ -35,6 +35,7 @@ import {
   CalculatorOutlined,
   FileWordOutlined,
   TagOutlined,
+  AppstoreOutlined,
 } from '@ant-design/icons'
 import LabelPrintModal from '../components/LabelPrintModal'
 import { useNavigate } from 'react-router-dom'
@@ -577,6 +578,12 @@ export default function OrdersPage() {
               disabled={orderItems.length === 0}
             >
               Сводное КП (.xlsx)
+            </Button>
+            <Button
+              icon={<AppstoreOutlined style={{ color: '#0ea5e9' }} />}
+              onClick={() => navigate('/steklo')}
+            >
+              🪟 Стеклопакеты
             </Button>
           </Space>
         }

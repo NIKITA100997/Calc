@@ -27,9 +27,19 @@ if os.path.exists(_env_path):
 
 import database as db
 from backend.auth import authenticate, create_access_token, get_current_user
-from backend.routers import calculator_pp, door_scheme, kp, labels, naryad, orders, pasport
+from backend.routers import (
+    calculator_pp,
+    door_prices,
+    door_scheme,
+    kp,
+    labels,
+    naryad,
+    orders,
+    pasport,
+    steklo,
+)
 
-app = FastAPI(title="Calc_dev API", version="0.0.5")
+app = FastAPI(title="Calc_dev API", version="0.0.6")
 
 db.init_db()
 
@@ -48,6 +58,8 @@ app.include_router(kp.router)
 app.include_router(pasport.router)
 app.include_router(door_scheme.router)
 app.include_router(labels.router)
+app.include_router(steklo.router)
+app.include_router(door_prices.router)
 
 
 class LoginResponse(BaseModel):

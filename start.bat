@@ -29,3 +29,4 @@ echo Сервер обслуживает API и собранный интерф�
 echo Для остановки нажмите Ctrl+C
 %PYTHON_BIN% -m uvicorn backend.main:app --host 0.0.0.0 --port 8010
 pause
+
