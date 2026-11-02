@@ -404,7 +404,7 @@ export default function DoorPricesPage() {
         open={isAddModalOpen}
         onCancel={() => setIsAddModalOpen(false)}
         footer={null}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form
           form={addForm}

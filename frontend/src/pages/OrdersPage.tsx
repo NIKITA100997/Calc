@@ -510,7 +510,7 @@ export default function OrdersPage() {
         open={isCreateOpen}
         onCancel={() => setIsCreateOpen(false)}
         footer={null}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={createForm} layout="vertical" onFinish={handleCreateOrder}>
           <Form.Item
@@ -828,7 +828,7 @@ export default function OrdersPage() {
         open={isApproveOpen}
         onCancel={() => setIsApproveOpen(false)}
         footer={null}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={approveForm} layout="vertical" onFinish={handleApproveSubmit}>
           <Row gutter={12}>
