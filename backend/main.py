@@ -26,7 +26,7 @@ if os.path.exists(_env_path):
                 os.environ.setdefault(k.strip(), v.strip().strip("'").strip('"'))
 
 import database as db
-from backend.auth import authenticate, create_access_token, get_current_user
+from backend.auth import authenticate, create_access_token, get_current_user, require_admin
 from backend.routers import (
     calculator_pp,
     door_prices,
@@ -68,23 +68,68 @@ class LoginResponse(BaseModel):
     user: dict
 
 
+class UpdateRoleIn(BaseModel):
+    role: str
+
+
+class SavePermissionsIn(BaseModel):
+    permissions: dict
+
+
 @app.post("/api/auth/login", response_model=LoginResponse)
 def login(form_data: OAuth2PasswordRequestForm = Depends()):
     user = authenticate(form_data.username, form_data.password)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный логин или пароль")
     token = create_access_token(user)
+    role = user.get("role", "manager")
+    from backend.auth import get_user_permissions
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {"id": user["id"], "username": user["username"],
-                 "full_name": user["full_name"], "role": user["role"]},
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "full_name": user["full_name"],
+            "role": role,
+            "permissions": get_user_permissions(role),
+        },
     }
 
 
 @app.get("/api/auth/me")
 def me(user: dict = Depends(get_current_user)):
     return user
+
+
+@app.get("/api/auth/users")
+def list_users(current_user: dict = Depends(require_admin)):
+    """Список пользователей системы с ролями (только для администраторов)."""
+    return db.get_all_users()
+
+
+@app.post("/api/auth/users/{user_id}/role")
+def change_user_role(user_id: int, data: UpdateRoleIn, current_user: dict = Depends(require_admin)):
+    """Изменение роли пользователя (admin, manager, production, director)."""
+    if data.role not in ("admin", "manager", "production", "director"):
+        raise HTTPException(status_code=400, detail="Недопустимая роль")
+    db.update_user_role(user_id, data.role)
+    return {"ok": True, "user_id": user_id, "role": data.role}
+
+
+@app.get("/api/auth/permissions")
+def get_permissions(current_user: dict = Depends(get_current_user)):
+    """Получение карты прав доступа по ролям."""
+    from backend.auth import load_role_permissions
+    return load_role_permissions()
+
+
+@app.post("/api/auth/permissions")
+def update_permissions(data: SavePermissionsIn, current_user: dict = Depends(require_admin)):
+    """Сохранение прав доступа по ролям (только для администраторов)."""
+    from backend.auth import save_role_permissions
+    save_role_permissions(data.permissions)
+    return {"ok": True}
 
 
 @app.get("/api/health")

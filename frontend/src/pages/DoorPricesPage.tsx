@@ -16,6 +16,7 @@ import {
   Divider,
   Popconfirm,
   Alert,
+  Checkbox,
 } from 'antd'
 import {
   SaveOutlined,
@@ -24,8 +25,17 @@ import {
   DeleteOutlined,
   DollarOutlined,
   CheckCircleOutlined,
+  TeamOutlined,
 } from '@ant-design/icons'
-import { doorPricesApi, type DoorPriceCategory, type DoorPriceItem, type CustomDoorItem } from '../api'
+import {
+  doorPricesApi,
+  authApi,
+  type DoorPriceCategory,
+  type DoorPriceItem,
+  type CustomDoorItem,
+  type User,
+  type UserPermissions,
+} from '../api'
 
 const { Title, Text, Paragraph } = Typography
 
@@ -35,6 +45,12 @@ export default function DoorPricesPage() {
   const [customItems, setCustomItems] = useState<CustomDoorItem[]>([])
   const [editedPrices, setEditedPrices] = useState<Record<string, Record<string, number>>>({})
   const [savingCategory, setSavingCategory] = useState<string | null>(null)
+
+  // Состояние вкладки «Роли и права доступа»
+  const [usersList, setUsersList] = useState<User[]>([])
+  const [loadingUsers, setLoadingUsers] = useState(false)
+  const [permissionsMap, setPermissionsMap] = useState<Record<string, UserPermissions>>({})
+  const [savingPermissions, setSavingPermissions] = useState(false)
 
   // Модалка добавления кастомной позиции
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
@@ -62,8 +78,44 @@ export default function DoorPricesPage() {
     }
   }
 
+  const loadUsersAndPermissions = async () => {
+    setLoadingUsers(true)
+    try {
+      const [u, p] = await Promise.all([authApi.getUsers(), authApi.getPermissions()])
+      setUsersList(u || [])
+      setPermissionsMap(p || {})
+    } catch (e: any) {
+      console.error(e)
+    } finally {
+      setLoadingUsers(false)
+    }
+  }
+
+  const handleRoleChange = async (userId: number, newRole: string) => {
+    try {
+      await authApi.updateUserRole(userId, newRole)
+      message.success('Роль пользователя успешно обновлена!')
+      await loadUsersAndPermissions()
+    } catch (err: any) {
+      message.error('Ошибка обновления роли: ' + (err.response?.data?.detail || err.message))
+    }
+  }
+
+  const handleSavePermissions = async () => {
+    setSavingPermissions(true)
+    try {
+      await authApi.savePermissions(permissionsMap)
+      message.success('Права ролей успешно сохранены!')
+    } catch (err: any) {
+      message.error('Ошибка сохранения прав: ' + (err.response?.data?.detail || err.message))
+    } finally {
+      setSavingPermissions(false)
+    }
+  }
+
   useEffect(() => {
     loadPrices()
+    loadUsersAndPermissions()
   }, [])
 
   const handlePriceChange = (categoryId: string, key: string, value: number | null) => {
@@ -345,6 +397,246 @@ export default function DoorPricesPage() {
     )
   }
 
+  const renderRolesTab = () => {
+    const userColumns = [
+      {
+        title: 'ID',
+        dataIndex: 'id',
+        key: 'id',
+        width: 60,
+      },
+      {
+        title: 'Логин',
+        dataIndex: 'username',
+        key: 'username',
+        width: 140,
+        render: (u: string) => <Text strong>{u}</Text>,
+      },
+      {
+        title: 'ФИО пользователя',
+        dataIndex: 'full_name',
+        key: 'full_name',
+        render: (fn: string) => fn || '—',
+      },
+      {
+        title: 'Текущая роль',
+        dataIndex: 'role',
+        key: 'role',
+        width: 260,
+        render: (role: string, user: User) => (
+          <Select
+            value={role}
+            style={{ width: '100%' }}
+            onChange={(val) => handleRoleChange(user.id, val)}
+          >
+            <Select.Option value="admin">👑 Администратор</Select.Option>
+            <Select.Option value="production">🏭 Начальник производства</Select.Option>
+            <Select.Option value="director">👔 Руководство / Директор</Select.Option>
+            <Select.Option value="manager">💼 Менеджер по продажам</Select.Option>
+          </Select>
+        ),
+      },
+      {
+        title: 'Контакты',
+        key: 'contacts',
+        render: (_: any, r: any) => (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {r.phone || ''} {r.email ? `(${r.email})` : ''}
+          </Text>
+        ),
+      },
+    ]
+
+    const rolesList = [
+      { key: 'manager', title: '💼 Менеджер по продажам' },
+      { key: 'production', title: '🏭 Начальник производства / Цех' },
+      { key: 'admin', title: '👑 Администратор' },
+      { key: 'director', title: '👔 Директор' },
+    ]
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+        <Card
+          title={
+            <Space>
+              <TeamOutlined style={{ color: '#1677ff' }} />
+              <span>Пользователи системы и назначение ролей</span>
+              <Tag color="blue">{usersList.length} сотрудников</Tag>
+            </Space>
+          }
+          extra={
+            <Button icon={<ReloadOutlined />} onClick={loadUsersAndPermissions} loading={loadingUsers}>
+              Обновить
+            </Button>
+          }
+        >
+          <Paragraph type="secondary">
+            Назначьте роли сотрудникам компании. Менеджеры по продажам имеют доступ к приёму заказов и отправке заявок на остекление, но закрыты от внутренних цен, цеховой себестоимости стеклопакетов и прайсов.
+          </Paragraph>
+          <Table
+            dataSource={usersList}
+            columns={userColumns}
+            rowKey="id"
+            loading={loadingUsers}
+            pagination={false}
+          />
+        </Card>
+
+        <Card
+          title={
+            <Space>
+              <CheckCircleOutlined style={{ color: '#52c41a' }} />
+              <span>Матрица прав доступа для ролей</span>
+            </Space>
+          }
+          extra={
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              onClick={handleSavePermissions}
+              loading={savingPermissions}
+            >
+              Сохранить права ролей
+            </Button>
+          }
+        >
+          <Paragraph type="secondary">
+            Настройте, какие модули и разделы видны каждой роли в системе.
+          </Paragraph>
+          <Table
+            pagination={false}
+            dataSource={rolesList}
+            rowKey="key"
+            columns={[
+              {
+                title: 'Роль',
+                dataIndex: 'title',
+                key: 'title',
+                width: 250,
+                render: (t: string) => <Text strong>{t}</Text>,
+              },
+              {
+                title: 'Цеховой калькулятор стеклопакетов',
+                key: 'view_prod_calc',
+                render: (_: any, r: any) => {
+                  const val = permissionsMap[r.key]?.view_prod_calc ?? (r.key !== 'manager')
+                  return (
+                    <Checkbox
+                      checked={val}
+                      onChange={(e) => {
+                        setPermissionsMap({
+                          ...permissionsMap,
+                          [r.key]: {
+                            ...permissionsMap[r.key],
+                            view_prod_calc: e.target.checked,
+                          },
+                        })
+                      }}
+                    >
+                      Калькулятор цеха
+                    </Checkbox>
+                  )
+                },
+              },
+              {
+                title: '2D-раскрой и столы триплекса',
+                key: 'view_cutting_layout',
+                render: (_: any, r: any) => {
+                  const val = permissionsMap[r.key]?.view_cutting_layout ?? (r.key !== 'manager')
+                  return (
+                    <Checkbox
+                      checked={val}
+                      onChange={(e) => {
+                        setPermissionsMap({
+                          ...permissionsMap,
+                          [r.key]: {
+                            ...permissionsMap[r.key],
+                            view_cutting_layout: e.target.checked,
+                          },
+                        })
+                      }}
+                    >
+                      Раскрой и КИМ
+                    </Checkbox>
+                  )
+                },
+              },
+              {
+                title: 'Объединение заказов в партии',
+                key: 'merge_orders',
+                render: (_: any, r: any) => {
+                  const val = permissionsMap[r.key]?.merge_orders ?? (r.key !== 'manager')
+                  return (
+                    <Checkbox
+                      checked={val}
+                      onChange={(e) => {
+                        setPermissionsMap({
+                          ...permissionsMap,
+                          [r.key]: {
+                            ...permissionsMap[r.key],
+                            merge_orders: e.target.checked,
+                          },
+                        })
+                      }}
+                    >
+                      Сводные партии
+                    </Checkbox>
+                  )
+                },
+              },
+              {
+                title: 'Архив и выгрузки Excel',
+                key: 'view_history_archive',
+                render: (_: any, r: any) => {
+                  const val = permissionsMap[r.key]?.view_history_archive ?? (r.key !== 'manager')
+                  return (
+                    <Checkbox
+                      checked={val}
+                      onChange={(e) => {
+                        setPermissionsMap({
+                          ...permissionsMap,
+                          [r.key]: {
+                            ...permissionsMap[r.key],
+                            view_history_archive: e.target.checked,
+                          },
+                        })
+                      }}
+                    >
+                      История и архив
+                    </Checkbox>
+                  )
+                },
+              },
+              {
+                title: 'Редактирование прайсов дверей',
+                key: 'edit_prices',
+                render: (_: any, r: any) => {
+                  const val = permissionsMap[r.key]?.edit_prices ?? (r.key === 'admin' || r.key === 'director')
+                  return (
+                    <Checkbox
+                      checked={val}
+                      onChange={(e) => {
+                        setPermissionsMap({
+                          ...permissionsMap,
+                          [r.key]: {
+                            ...permissionsMap[r.key],
+                            edit_prices: e.target.checked,
+                          },
+                        })
+                      }}
+                    >
+                      Прайсы и цены
+                    </Checkbox>
+                  )
+                },
+              },
+            ]}
+          />
+        </Card>
+      </div>
+    )
+  }
+
   const tabItems = [
     ...categories.map((cat) => ({
       key: cat.id,
@@ -355,6 +647,15 @@ export default function DoorPricesPage() {
       key: 'custom_items',
       label: '⭐ Пользовательские опции',
       children: renderCustomItemsTable(),
+    },
+    {
+      key: 'roles',
+      label: (
+        <span>
+          <TeamOutlined /> 👥 Роли и права доступа
+        </span>
+      ),
+      children: renderRolesTab(),
     },
   ]
 

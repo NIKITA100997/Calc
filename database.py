@@ -452,6 +452,22 @@ def get_all_users():
         cursor.execute('SELECT id, username, full_name, role, phone, email, created_at FROM users')
         return [dict(row) for row in cursor.fetchall()]
 
+def get_user_by_id(user_id):
+    """Получить пользователя по ID"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT id, username, full_name, role, phone, email, created_at FROM users WHERE id = ?', (user_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+def update_user_role(user_id, role):
+    """Обновить роль пользователя (admin, manager, production, director)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE users SET role = ? WHERE id = ?', (role, user_id))
+        conn.commit()
+        return True
+
 def update_user_contact(user_id, phone, email, full_name=None):
     """Обновить телефон/email (и опционально ФИО) пользователя (для подстановки в КП)"""
     with get_db_connection() as conn:

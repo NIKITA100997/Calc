@@ -25,11 +25,22 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+export interface UserPermissions {
+  view_prod_calc?: boolean
+  view_cutting_layout?: boolean
+  view_history_archive?: boolean
+  edit_prices?: boolean
+  merge_orders?: boolean
+  manage_users?: boolean
+  label?: string
+}
+
 export interface User {
   id: number
   username: string
   full_name: string
   role: string
+  permissions?: UserPermissions
 }
 
 export interface VariableEntry {
@@ -317,6 +328,42 @@ export const stekloApi = {
   },
   getOrdersArchive: async (query?: string) => {
     const { data } = await api.get<any[]>('/api/steklo/orders/archive', { params: { query } })
+    return data
+  },
+  mergeSalesOrdersBatch: async (orderIds: number[], batchName: string) => {
+    const { data } = await api.post<{
+      ok: boolean
+      batch_name: string
+      items: StekloRowItem[]
+      orders_count: number
+      items_count: number
+    }>('/api/steklo/orders/merge-batch', {
+      order_ids: orderIds,
+      batch_name: batchName,
+    })
+    return data
+  },
+}
+
+export const authApi = {
+  getMe: async () => {
+    const { data } = await api.get<User>('/api/auth/me')
+    return data
+  },
+  getUsers: async () => {
+    const { data } = await api.get<User[]>('/api/auth/users')
+    return data
+  },
+  updateUserRole: async (userId: number, role: string) => {
+    const { data } = await api.post(`/api/auth/users/${userId}/role`, { role })
+    return data
+  },
+  getPermissions: async () => {
+    const { data } = await api.get<Record<string, UserPermissions>>('/api/auth/permissions')
+    return data
+  },
+  savePermissions: async (permissions: Record<string, UserPermissions>) => {
+    const { data } = await api.post('/api/auth/permissions', { permissions })
     return data
   },
 }

@@ -1,5 +1,6 @@
+import { useState, useEffect } from 'react'
 import { Navigate, Route, Routes, Link, useLocation } from 'react-router-dom'
-import { Space, Typography } from 'antd'
+import { Space, Typography, Tag } from 'antd'
 import {
   FireOutlined,
   FileExcelOutlined,
@@ -16,36 +17,79 @@ import PPCalculatorPage from './pages/PPCalculatorPage'
 import OrdersPage from './pages/OrdersPage'
 import StekloPage from './pages/StekloPage'
 import DoorPricesPage from './pages/DoorPricesPage'
+import { authApi, type User } from './api'
 
 function isAuthed() {
   return !!localStorage.getItem('calc_dev_token')
 }
 
+export function getCurrentUser(): User | null {
+  const str = localStorage.getItem('calc_dev_user')
+  if (!str) return null
+  try {
+    return JSON.parse(str)
+  } catch {
+    return null
+  }
+}
+
 function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation()
+  const [currentUser, setCurrentUser] = useState<User | null>(getCurrentUser())
+
+  useEffect(() => {
+    if (!isAuthed()) return
+    authApi
+      .getMe()
+      .then((u) => {
+        setCurrentUser(u)
+        localStorage.setItem('calc_dev_user', JSON.stringify(u))
+      })
+      .catch((e) => console.error(e))
+  }, [])
+
   if (!isAuthed()) return <Navigate to="/login" replace />
 
-  const navItems = [
-    { path: '/orders', label: 'Заказы и партии', icon: <ShoppingOutlined /> },
-    { path: '/calculator', label: 'Калькулятор ПП', icon: <FireOutlined /> },
-    { path: '/steklo', label: '🪟 Стеклопакеты', icon: <AppstoreOutlined /> },
-    { path: '/prices', label: '💰 Цены и прайсы', icon: <DollarOutlined /> },
-    { path: '/naryad', label: 'Макеты (Наряд / КП)', icon: <FileExcelOutlined /> },
-    { path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> },
+  const userRole = currentUser?.role || 'manager'
+  const isManager = userRole === 'manager'
+  const canEditPrices = currentUser?.permissions?.edit_prices ?? !isManager
+
+  const allNavItems = [
+    { path: '/orders', label: 'Заказы и партии', icon: <ShoppingOutlined />, visible: true },
+    { path: '/calculator', label: 'Калькулятор ПП', icon: <FireOutlined />, visible: true },
+    {
+      path: '/steklo',
+      label: isManager ? '🪟 Заказ стеклопакетов' : '🪟 Стеклопакеты',
+      icon: <AppstoreOutlined />,
+      visible: true,
+    },
+    { path: '/prices', label: '💰 Цены и прайсы', icon: <DollarOutlined />, visible: canEditPrices },
+    { path: '/naryad', label: 'Макеты (Наряд / КП)', icon: <FileExcelOutlined />, visible: true },
+    { path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined />, visible: true },
   ]
+  const navItems = allNavItems.filter((i) => i.visible)
 
   const handleLogout = () => {
     localStorage.removeItem('calc_dev_token')
+    localStorage.removeItem('calc_dev_user')
     window.location.href = '/login'
   }
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
       {/* Верхняя панель навигации */}
-      <div style={{
-        background: '#001529', color: '#fff', padding: '0 20px', height: 48,
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0,
-      }}>
+      <div
+        style={{
+          background: '#001529',
+          color: '#fff',
+          padding: '0 20px',
+          height: 48,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexShrink: 0,
+        }}
+      >
         <Space size={24} align="center">
           <Typography.Text strong style={{ color: '#fff', fontSize: 16 }}>
             🚪 Doors CRM (FastAPI + React)
@@ -77,7 +121,13 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
           </Space>
         </Space>
 
-        <Space size={16}>
+        <Space size={16} align="center">
+          {currentUser && (
+            <Tag color={isManager ? 'blue' : userRole === 'production' ? 'purple' : 'gold'}>
+              👤 {currentUser.full_name || currentUser.username} (
+              {currentUser.permissions?.label || (isManager ? 'Менеджер' : 'Администратор')})
+            </Tag>
+          )}
           <a
             href="http://localhost:8502"
             target="_blank"
@@ -95,21 +145,29 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
         </Space>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-        {children}
-      </div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>{children}</div>
     </div>
   )
 }
 
 export default function App() {
+  const currentUser = getCurrentUser()
+  const isManager = currentUser?.role === 'manager' && !currentUser?.permissions?.edit_prices
+
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/orders" element={<ProtectedLayout><OrdersPage /></ProtectedLayout>} />
       <Route path="/calculator" element={<ProtectedLayout><PPCalculatorPage /></ProtectedLayout>} />
       <Route path="/steklo" element={<ProtectedLayout><StekloPage /></ProtectedLayout>} />
-      <Route path="/prices" element={<ProtectedLayout><DoorPricesPage /></ProtectedLayout>} />
+      <Route
+        path="/prices"
+        element={
+          <ProtectedLayout>
+            {isManager ? <Navigate to="/orders" replace /> : <DoorPricesPage />}
+          </ProtectedLayout>
+        }
+      />
       <Route path="/naryad" element={<ProtectedLayout><NaryadEditorPage /></ProtectedLayout>} />
       <Route path="/door-scheme" element={<ProtectedLayout><DoorSchemeEditorPage /></ProtectedLayout>} />
       <Route path="*" element={<Navigate to={isAuthed() ? '/orders' : '/login'} replace />} />

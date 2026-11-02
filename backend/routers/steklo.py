@@ -329,6 +329,11 @@ class CreateSalesOrderIn(BaseModel):
     note: Optional[str] = ""
 
 
+class MergeBatchIn(BaseModel):
+    order_ids: List[int]
+    batch_name: str
+
+
 class SaveSettingsIn(BaseModel):
     overrides: Dict[str, Any]
 
@@ -521,6 +526,43 @@ def mark_order_imported(order_id: int, user: dict = Depends(get_optional_user)):
     user_id = user["id"] if user else 1
     db.mark_steklo_sales_order_imported(order_id, user_id)
     return {"ok": True, "id": order_id}
+
+
+@router.post("/orders/merge-batch")
+def merge_sales_orders_batch(data: MergeBatchIn, user: dict = Depends(get_optional_user)):
+    """Объединяет несколько заказов стеклопакетов в единую сводную производственную партию."""
+    user_id = user["id"] if user else 1
+    if not data.order_ids:
+        raise HTTPException(status_code=400, detail="Не выбраны заказы для объединения")
+
+    orders = db.get_recent_steklo_sales_orders(limit=200)
+    selected_orders = [o for o in orders if o.get("id") in data.order_ids]
+
+    if not selected_orders:
+        raise HTTPException(status_code=404, detail="Выбранные заказы не найдены")
+
+    merged_items = []
+    poz_counter = 1
+    for ord in selected_orders:
+        o_no = ord.get("order_no") or f"Заказ-{ord.get('id')}"
+        items = ord.get("items") or []
+        for it in items:
+            item_copy = dict(it)
+            item_copy["poz"] = poz_counter
+            item_copy["order_no"] = o_no
+            item_copy["batch_name"] = data.batch_name
+            merged_items.append(item_copy)
+            poz_counter += 1
+
+        db.mark_steklo_sales_order_imported(ord["id"], user_id)
+
+    return {
+        "ok": True,
+        "batch_name": data.batch_name,
+        "orders_count": len(selected_orders),
+        "items_count": len(merged_items),
+        "items": merged_items,
+    }
 
 
 # --- Интеграция с подтверждённым заказом дверей ---

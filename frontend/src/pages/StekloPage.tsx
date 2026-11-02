@@ -20,6 +20,9 @@ import {
   Badge,
   Descriptions,
   Popconfirm,
+  Checkbox,
+  Radio,
+  Tooltip,
 } from 'antd'
 import {
   FileExcelOutlined,
@@ -36,7 +39,10 @@ import {
   FolderOpenOutlined,
   EyeOutlined,
   ReloadOutlined,
+  CopyOutlined,
+  BranchesOutlined,
 } from '@ant-design/icons'
+import { getCurrentUser } from '../App'
 import {
   stekloApi,
   type StekloCatalog,
@@ -75,12 +81,35 @@ export default function StekloPage() {
   const [cQty, setCQty] = useState<number>(1)
   const [currentFormula, setCurrentFormula] = useState('4М1-16-4М1')
 
+  // Текущий пользователь и права доступа
+  const [currentUser] = useState<any>(getCurrentUser())
+  const isManager = currentUser?.role === 'manager'
+  const canViewProdCalc = currentUser?.permissions?.view_prod_calc ?? !isManager
+
   // --- Состояние вкладки «Калькулятор (Производство)» ---
   const [pendingOrders, setPendingOrders] = useState<any[]>([])
   const [prodRows, setProdRows] = useState<StekloRowItem[]>([])
   const [prodMarkupPct, setProdMarkupPct] = useState<number>(0)
   const [calcResult, setCalcResult] = useState<CalculateStekloResponse | null>(null)
   const [calculating, setCalculating] = useState(false)
+
+  // Модалка добавления доп. позиции прямо в рабочий расчёт производства
+  const [isAddProdRowModalOpen, setIsAddProdRowModalOpen] = useState(false)
+  const [newProdFormula, setNewProdFormula] = useState('4М1-16-4М1')
+  const [newProdPacketType, setNewProdPacketType] = useState('Противопожарный')
+  const [newProdWidth, setNewProdWidth] = useState<number>(330)
+  const [newProdHeight, setNewProdHeight] = useState<number>(1430)
+  const [newProdQty, setNewProdQty] = useState<number>(1)
+  const [newProdOrderNo, setNewProdOrderNo] = useState('')
+  const [newProdNote, setNewProdNote] = useState('Доп. позиция цеха')
+  const [newProdNonstd, setNewProdNonstd] = useState(false)
+
+  // Мультиселект и объединение заказов в сводную партию
+  const [selectedPendingOrderIds, setSelectedPendingOrderIds] = useState<number[]>([])
+  const [isMergeBatchModalOpen, setIsMergeBatchModalOpen] = useState(false)
+  const [mergeBatchName, setMergeBatchName] = useState('')
+  const [mergeMode, setMergeMode] = useState<'replace' | 'append'>('replace')
+  const [mergingBatch, setMergingBatch] = useState(false)
 
   // --- Состояние вкладки «Справочник цен и нормативов» ---
   const [settingsCatalog, setSettingsCatalog] = useState<any[]>([])
@@ -485,6 +514,102 @@ export default function StekloPage() {
     message.info('Рабочий расчёт стеклопакетов очищен')
   }
 
+  // Добавление произвольной позиции прямо в рабочий расчёт производства
+  const handleAddProdRow = () => {
+    if (newProdWidth <= 0 || newProdHeight <= 0 || newProdQty <= 0) {
+      message.warning('Укажите корректные размеры и количество')
+      return
+    }
+
+    const newRow: StekloRowItem = {
+      poz: prodRows.length + 1,
+      order_no: newProdOrderNo.trim() || 'Доп. позиция',
+      filling: newProdFormula.trim() || '4М1-16-4М1',
+      width_mm: newProdWidth,
+      height_mm: newProdHeight,
+      qty: newProdQty,
+      packet_type: newProdPacketType,
+      nonstd: newProdNonstd,
+      note: newProdNote.trim(),
+    }
+
+    const updated = [...prodRows, newRow]
+    setProdRows(updated)
+    try {
+      localStorage.setItem('steklo_prod_rows', JSON.stringify(updated))
+    } catch (e) {
+      console.error(e)
+    }
+    runCalculation(updated, prodMarkupPct)
+    setIsAddProdRowModalOpen(false)
+    message.success(`Позиция «${newRow.filling}» (${newRow.width_mm}×${newRow.height_mm} мм) добавлена в расчёт партии!`)
+  }
+
+  // Дублирование выбранной позиции в расчёте
+  const handleDuplicateProdRow = (idx: number) => {
+    const target = prodRows[idx]
+    if (!target) return
+    const cloned: StekloRowItem = {
+      ...target,
+      poz: prodRows.length + 1,
+      note: target.note ? `${target.note} (копия)` : 'Копия позиции',
+    }
+    const updated = [...prodRows, cloned]
+    setProdRows(updated)
+    try {
+      localStorage.setItem('steklo_prod_rows', JSON.stringify(updated))
+    } catch (e) {
+      console.error(e)
+    }
+    runCalculation(updated, prodMarkupPct)
+    message.success(`Позиция № ${target.poz || idx + 1} скопирована!`)
+  }
+
+  // Открытие модалки объединения заказов в сводную партию
+  const handleOpenMergeModal = () => {
+    if (!selectedPendingOrderIds.length) {
+      message.warning('Выберите чекбоксами хотя бы один заказ для объединения')
+      return
+    }
+    const selectedOrders = pendingOrders.filter((o) => selectedPendingOrderIds.includes(o.id))
+    const orderNos = selectedOrders.map((o) => o.order_no).filter(Boolean).join(', ')
+    const dateStr = new Date().toLocaleDateString('ru-RU')
+    setMergeBatchName(`Партия от ${dateStr} (${orderNos || 'сводная'})`)
+    setIsMergeBatchModalOpen(true)
+  }
+
+  // Подтверждение объединения заказов в сводную партию
+  const handleConfirmMergeBatch = async () => {
+    if (!selectedPendingOrderIds.length) return
+    setMergingBatch(true)
+    try {
+      const res = await stekloApi.mergeSalesOrdersBatch(
+        selectedPendingOrderIds,
+        mergeBatchName.trim() || 'Сводная партия'
+      )
+      const newItems = res.items || []
+      const merged = mergeMode === 'replace' ? newItems : [...prodRows, ...newItems]
+      merged.forEach((it, i) => {
+        it.poz = i + 1
+      })
+      setProdRows(merged)
+      try {
+        localStorage.setItem('steklo_prod_rows', JSON.stringify(merged))
+      } catch (e) {
+        console.error(e)
+      }
+      setSelectedPendingOrderIds([])
+      setIsMergeBatchModalOpen(false)
+      message.success(`Сводная партия «${res.batch_name}» создана! Объединено заказов: ${res.orders_count}, стеклопакетов: ${res.items_count} шт.`)
+      await loadPendingOrders()
+      runCalculation(merged, prodMarkupPct)
+    } catch (err: any) {
+      message.error('Ошибка объединения партии: ' + (err.response?.data?.detail || err.message))
+    } finally {
+      setMergingBatch(false)
+    }
+  }
+
   // Сохранение настроек справочника цен
   const handleSaveSettings = async () => {
     setSavingSettings(true)
@@ -581,6 +706,14 @@ export default function StekloPage() {
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        {!canViewProdCalc && (
+          <Alert
+            message="💼 Режим менеджера по продажам"
+            description="Здесь вы формируете заказ на изготовление стеклопакетов: вручную из конструктора или автоматической загрузкой остекления из подтверждённых заказов дверей (с прибавкой +30 мм техзазора под прижимную рамку). После отправки заказ поступает в очередь цеха."
+            type="info"
+            showIcon
+          />
+        )}
         {/* Верхняя плашка действий */}
         <Card
           style={{ background: '#fafafa' }}
@@ -896,18 +1029,34 @@ export default function StekloPage() {
       {
         title: '',
         key: 'del',
-        width: 50,
+        width: 80,
         render: (_: any, __: any, idx: number) => (
-          <Button
-            type="text"
-            danger
-            icon={<DeleteOutlined />}
-            onClick={() => {
-              const updated = prodRows.filter((_, i) => i !== idx)
-              setProdRows(updated)
-              runCalculation(updated, prodMarkupPct)
-            }}
-          />
+          <Space size={4}>
+            <Tooltip title="Дублировать позицию">
+              <Button
+                type="text"
+                icon={<CopyOutlined style={{ color: '#1677ff' }} />}
+                onClick={() => handleDuplicateProdRow(idx)}
+              />
+            </Tooltip>
+            <Tooltip title="Удалить позицию">
+              <Button
+                type="text"
+                danger
+                icon={<DeleteOutlined />}
+                onClick={() => {
+                  const updated = prodRows.filter((_, i) => i !== idx)
+                  setProdRows(updated)
+                  try {
+                    localStorage.setItem('steklo_prod_rows', JSON.stringify(updated))
+                  } catch (e) {
+                    console.error(e)
+                  }
+                  runCalculation(updated, prodMarkupPct)
+                }}
+              />
+            </Tooltip>
+          </Space>
         ),
       },
     ]
@@ -923,6 +1072,36 @@ export default function StekloPage() {
               </Badge>
             </Space>
           }
+          extra={
+            pendingOrders.length > 0 && (
+              <Space>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    if (selectedPendingOrderIds.length === pendingOrders.length) {
+                      setSelectedPendingOrderIds([])
+                    } else {
+                      setSelectedPendingOrderIds(pendingOrders.map((o) => o.id))
+                    }
+                  }}
+                >
+                  {selectedPendingOrderIds.length === pendingOrders.length
+                    ? 'Снять выбор'
+                    : 'Выбрать все'}
+                </Button>
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<BranchesOutlined />}
+                  disabled={selectedPendingOrderIds.length === 0}
+                  onClick={handleOpenMergeModal}
+                  style={{ background: '#722ed1', borderColor: '#722ed1' }}
+                >
+                  ⚡ Объединить выбранные в сводную партию ({selectedPendingOrderIds.length})
+                </Button>
+              </Space>
+            )
+          }
         >
           {pendingOrders.length === 0 ? (
             <Paragraph type="secondary" style={{ margin: 0 }}>
@@ -930,32 +1109,62 @@ export default function StekloPage() {
             </Paragraph>
           ) : (
             <Row gutter={[16, 16]}>
-              {pendingOrders.map((ord: any) => (
-                <Col key={ord.id} span={8}>
-                  <Card
-                    size="small"
-                    title={`Заказ № ${ord.order_no || '—'}`}
-                    extra={
-                      <Button
-                        type="primary"
-                        size="small"
-                        icon={<ImportOutlined />}
-                        onClick={() => handleImportPendingOrderToProd(ord)}
-                      >
-                        Импортировать
-                      </Button>
-                    }
-                  >
-                    <Text type="secondary">
-                      Дата: {ord.created_at?.slice(0, 16)} · Создал: {ord.created_by_name || 'Менеджер'}
-                    </Text>
-                    {ord.note && <div><Text italic>«{ord.note}»</Text></div>}
-                    <div style={{ marginTop: 8 }}>
-                      <Tag color="blue">{ord.items?.length || 0} позиций</Tag>
-                    </div>
-                  </Card>
-                </Col>
-              ))}
+              {pendingOrders.map((ord: any) => {
+                const isSelected = selectedPendingOrderIds.includes(ord.id)
+                return (
+                  <Col key={ord.id} span={8}>
+                    <Card
+                      size="small"
+                      style={{
+                        borderColor: isSelected ? '#722ed1' : undefined,
+                        background: isSelected ? '#f9f0ff' : '#fff',
+                      }}
+                      title={
+                        <Space>
+                          <Checkbox
+                            checked={isSelected}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedPendingOrderIds([...selectedPendingOrderIds, ord.id])
+                              } else {
+                                setSelectedPendingOrderIds(
+                                  selectedPendingOrderIds.filter((id) => id !== ord.id)
+                                )
+                              }
+                            }}
+                          />
+                          <Text strong>Заказ № {ord.order_no || '—'}</Text>
+                        </Space>
+                      }
+                      extra={
+                        <Button
+                          type="primary"
+                          size="small"
+                          icon={<ImportOutlined />}
+                          onClick={() => handleImportPendingOrderToProd(ord)}
+                        >
+                          Импортировать
+                        </Button>
+                      }
+                    >
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        Дата: {ord.created_at?.slice(0, 16)} · Создал: {ord.created_by_name || 'Менеджер'}
+                      </Text>
+                      {ord.note && (
+                        <div style={{ marginTop: 4 }}>
+                          <Text italic style={{ fontSize: 13 }}>«{ord.note}»</Text>
+                        </div>
+                      )}
+                      <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between' }}>
+                        <Tag color="blue">{ord.items?.length || 0} позиций</Tag>
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          {ord.items?.reduce((s: number, it: any) => s + (it.qty || 1), 0)} шт стеклопакетов
+                        </Text>
+                      </div>
+                    </Card>
+                  </Col>
+                )
+              })}
             </Row>
           )}
         </Card>
@@ -1044,6 +1253,13 @@ export default function StekloPage() {
           }
           extra={
             <Space>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => setIsAddProdRowModalOpen(true)}
+              >
+                Добавить позицию
+              </Button>
               <Button
                 icon={<HistoryOutlined />}
                 onClick={() => setActiveTab('history')}
@@ -1691,43 +1907,47 @@ export default function StekloPage() {
       ),
       children: renderSalesTab(),
     },
-    {
-      key: 'production',
-      label: (
-        <span>
-          <CalculatorOutlined /> Калькулятор стеклопакета (Производство)
-          {pendingOrders.length > 0 && <Badge count={pendingOrders.length} style={{ marginLeft: 6 }} />}
-        </span>
-      ),
-      children: renderProdTab(),
-    },
-    {
-      key: 'layout',
-      label: (
-        <span>
-          <AppstoreOutlined /> Интерактивный раскрой и площади
-        </span>
-      ),
-      children: renderLayoutTab(),
-    },
-    {
-      key: 'history',
-      label: (
-        <span>
-          <HistoryOutlined /> 🗂 История и архив
-        </span>
-      ),
-      children: renderHistoryTab(),
-    },
-    {
-      key: 'settings',
-      label: (
-        <span>
-          <SettingOutlined /> Справочник цен и нормативов
-        </span>
-      ),
-      children: renderSettingsTab(),
-    },
+    ...(canViewProdCalc
+      ? [
+          {
+            key: 'production',
+            label: (
+              <span>
+                <CalculatorOutlined /> Калькулятор стеклопакета (Производство)
+                {pendingOrders.length > 0 && <Badge count={pendingOrders.length} style={{ marginLeft: 6 }} />}
+              </span>
+            ),
+            children: renderProdTab(),
+          },
+          {
+            key: 'layout',
+            label: (
+              <span>
+                <AppstoreOutlined /> Интерактивный раскрой и площади
+              </span>
+            ),
+            children: renderLayoutTab(),
+          },
+          {
+            key: 'history',
+            label: (
+              <span>
+                <HistoryOutlined /> 🗂 История и архив
+              </span>
+            ),
+            children: renderHistoryTab(),
+          },
+          {
+            key: 'settings',
+            label: (
+              <span>
+                <SettingOutlined /> Справочник цен и нормативов
+              </span>
+            ),
+            children: renderSettingsTab(),
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -1737,7 +1957,9 @@ export default function StekloPage() {
           🪟 Модуль стеклопакетов (НГ-Групп → БДК)
         </Title>
         <Text type="secondary">
-          Сквозной процесс: Заявка от менеджера (в т.ч. авто-импорт из заказа дверей +30 мм) → Покомпонентная себестоимость в цехе → 2D-раскрой стекла и триплекса → Выгрузка бланков «Отчёт по заполнениям».
+          {canViewProdCalc
+            ? 'Сквозной процесс: Заявка от менеджера (в т.ч. авто-импорт из заказа дверей +30 мм) → Объединение заказов в партии → Покомпонентная себестоимость в цехе → 2D-раскрой стекла и триплекса → Выгрузка бланков «Отчёт по заполнениям».'
+            : 'Формирование заявок на изготовление противопожарных и технических стеклопакетов для заказов дверей.'}
         </Text>
       </div>
 
@@ -1821,6 +2043,198 @@ export default function StekloPage() {
             />
           </div>
         )}
+      </Modal>
+
+      {/* Модальное окно добавления дополнительной позиции в расчёт цеха */}
+      <Modal
+        title="➕ Добавление позиции в рабочий расчёт производства"
+        open={isAddProdRowModalOpen}
+        onCancel={() => setIsAddProdRowModalOpen(false)}
+        destroyOnHidden
+        width={650}
+        footer={[
+          <Button key="cancel" onClick={() => setIsAddProdRowModalOpen(false)}>
+            Отмена
+          </Button>,
+          <Button
+            key="submit"
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={handleAddProdRow}
+          >
+            Добавить в партию
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div>
+            <Text strong>Тип стеклопакета:</Text>
+            <Select
+              value={newProdPacketType}
+              onChange={(val) => {
+                setNewProdPacketType(val)
+                if (val === 'Противопожарный') setNewProdFormula('4М1-16-4М1')
+                else if (val === 'Триплекс (отдельно)') setNewProdFormula('3.1.3')
+                else setNewProdFormula('4М1-16-4М1')
+              }}
+              style={{ width: '100%', marginTop: 4 }}
+            >
+              <Select.Option value="Противопожарный">🔥 Противопожарный (E/EI/EIS)</Select.Option>
+              <Select.Option value="Однокамерный (СПО)">🪟 Однокамерный (СПО, 2 стекла)</Select.Option>
+              <Select.Option value="Двухкамерный (СПД)">🪟 Двухкамерный (СПД, 3 стекла)</Select.Option>
+              <Select.Option value="Триплекс (отдельно)">🛡️ Триплекс (отдельно)</Select.Option>
+            </Select>
+          </div>
+
+          <div>
+            <Text strong>Формула заполнения:</Text>
+            <Input
+              value={newProdFormula}
+              onChange={(e) => setNewProdFormula(e.target.value)}
+              placeholder="Например: 4М1-16-4М1 или 6М1(зак)-14-6М1"
+              style={{ marginTop: 4 }}
+            />
+          </div>
+
+          <Row gutter={16}>
+            <Col span={8}>
+              <Text strong>Ширина, мм:</Text>
+              <InputNumber
+                min={100}
+                max={3200}
+                value={newProdWidth}
+                onChange={(v) => setNewProdWidth(v || 0)}
+                style={{ width: '100%', marginTop: 4 }}
+              />
+            </Col>
+            <Col span={8}>
+              <Text strong>Высота, мм:</Text>
+              <InputNumber
+                min={100}
+                max={3200}
+                value={newProdHeight}
+                onChange={(v) => setNewProdHeight(v || 0)}
+                style={{ width: '100%', marginTop: 4 }}
+              />
+            </Col>
+            <Col span={8}>
+              <Text strong>Количество, шт:</Text>
+              <InputNumber
+                min={1}
+                max={1000}
+                value={newProdQty}
+                onChange={(v) => setNewProdQty(v || 1)}
+                style={{ width: '100%', marginTop: 4 }}
+              />
+            </Col>
+          </Row>
+
+          <Row gutter={16}>
+            <Col span={12}>
+              <Text strong>Привязка к заказу / номер:</Text>
+              <Input
+                value={newProdOrderNo}
+                onChange={(e) => setNewProdOrderNo(e.target.value)}
+                placeholder="Например: Заказ № 15 или Доп. створка"
+                style={{ marginTop: 4 }}
+              />
+            </Col>
+            <Col span={12}>
+              <Text strong>Примечание / Назначение:</Text>
+              <Input
+                value={newProdNote}
+                onChange={(e) => setNewProdNote(e.target.value)}
+                placeholder="Замена брака, резерв, спецзаказ"
+                style={{ marginTop: 4 }}
+              />
+            </Col>
+          </Row>
+
+          <div style={{ marginTop: 4 }}>
+            <Checkbox
+              checked={newProdNonstd}
+              onChange={(e) => setNewProdNonstd(e.target.checked)}
+            >
+              Нестандартное изделие (увеличенная надбавка на сложность)
+            </Checkbox>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Модальное окно объединения заказов в сводную партию */}
+      <Modal
+        title="⚡ Объединение заказов в сводную производственную партию"
+        open={isMergeBatchModalOpen}
+        onCancel={() => setIsMergeBatchModalOpen(false)}
+        destroyOnHidden
+        width={720}
+        footer={[
+          <Button key="cancel" onClick={() => setIsMergeBatchModalOpen(false)}>
+            Отмена
+          </Button>,
+          <Button
+            key="submit"
+            type="primary"
+            icon={<BranchesOutlined />}
+            loading={mergingBatch}
+            onClick={handleConfirmMergeBatch}
+            style={{ background: '#722ed1', borderColor: '#722ed1' }}
+          >
+            ⚡ Объединить и рассчитать партию
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Alert
+            message={`Выбрано заказов для объединения в цеховую партию: ${selectedPendingOrderIds.length} шт.`}
+            description="Все стеклопакеты из выбранных заказов будут скомпонованы на общие листы раскроя 3210×2250 мм и столы триплекса для минимизации отходов и экономии пленки."
+            type="success"
+            showIcon
+          />
+
+          <div>
+            <Text strong>Выбранные заказы:</Text>
+            <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {pendingOrders
+                .filter((o) => selectedPendingOrderIds.includes(o.id))
+                .map((ord) => (
+                  <Tag key={ord.id} color="purple" style={{ padding: '4px 10px', fontSize: 13 }}>
+                    № {ord.order_no || '—'} ({ord.items?.length || 0} поз. /{' '}
+                    {ord.items?.reduce((s: number, it: any) => s + (it.qty || 1), 0)} шт)
+                  </Tag>
+                ))}
+            </div>
+          </div>
+
+          <div>
+            <Text strong>Название / Номер сводной производственной партии:</Text>
+            <Input
+              value={mergeBatchName}
+              onChange={(e) => setMergeBatchName(e.target.value)}
+              placeholder="Например: Партия от 02.11.2026 (Заказы 110+112)"
+              style={{ marginTop: 6 }}
+            />
+          </div>
+
+          <div>
+            <Text strong>Режим загрузки в калькулятор цеха:</Text>
+            <div style={{ marginTop: 6 }}>
+              <Radio.Group
+                value={mergeMode}
+                onChange={(e) => setMergeMode(e.target.value)}
+              >
+                <Space direction="vertical">
+                  <Radio value="replace">
+                    <b>Заменить текущий рабочий расчёт</b> (рекомендуется — формирует чистую партию)
+                  </Radio>
+                  <Radio value="append">
+                    <b>Добавить к уже набранным позициям</b> в калькуляторе
+                  </Radio>
+                </Space>
+              </Radio.Group>
+            </div>
+          </div>
+        </div>
       </Modal>
     </div>
   )
