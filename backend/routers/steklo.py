@@ -668,8 +668,8 @@ def save_steklo_settings(data: SaveSettingsIn):
 # --- Генерация Excel документов ---
 
 @router.post("/export/report-xlsx")
-def export_report_xlsx(req: CalculateRequest):
-    """Генерирует 'Отчёт по заполнениям' (.xlsx) по образцу IMG_0431.JPG."""
+def export_report_xlsx(req: CalculateRequest, user: dict = Depends(get_optional_user)):
+    """Генерирует 'Отчёт по заполнениям' (.xlsx) по образцу IMG_0431.JPG и логирует в историю."""
     raw_rows = [r.dict() for r in req.rows]
     if not raw_rows:
         raise HTTPException(status_code=400, detail="Список позиций пуст")
@@ -684,6 +684,11 @@ def export_report_xlsx(req: CalculateRequest):
             nonstd_by_filling=nonstd_by_filling,
             combined_batch=False,
         )
+        
+        # Логируем документ в историю SQLite
+        user_id = user["id"] if user else 1
+        db.log_document(None, None, "steklo_report", file_path, user_id)
+
         with open(file_path, "rb") as f:
             content = f.read()
 
@@ -699,6 +704,75 @@ def export_report_xlsx(req: CalculateRequest):
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации отчёта: {e}")
+
+
+@router.get("/reports/history")
+def get_reports_history():
+    """Возвращает историю всех ранее сформированных отчётов по заполнениям стеклопакетов."""
+    docs = db.get_documents_by_type("steklo_report")
+    result = []
+    for d in docs:
+        fp = d.get("file_path") or ""
+        exists = os.path.exists(fp)
+        filename = os.path.basename(fp)
+        result.append({
+            "id": d.get("id"),
+            "filename": filename,
+            "file_path": fp,
+            "created_at": d.get("created_at"),
+            "created_by_name": d.get("created_by_name") or "Пользователь",
+            "exists": exists,
+        })
+    return result
+
+
+@router.get("/reports/{doc_id}/download")
+def download_past_report(doc_id: int):
+    """Скачивание ранее сформированного Excel-отчёта по ID документа."""
+    docs = db.get_documents_by_type("steklo_report")
+    target = next((d for d in docs if d.get("id") == doc_id), None)
+    if not target or not target.get("file_path") or not os.path.exists(target["file_path"]):
+        raise HTTPException(status_code=404, detail="Файл отчёта не найден на диске")
+    with open(target["file_path"], "rb") as f:
+        content = f.read()
+    filename = os.path.basename(target["file_path"])
+    filename_encoded = quote(filename)
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{filename_encoded}"
+        },
+    )
+
+
+@router.post("/reports/{doc_id}/restore")
+def restore_past_report(doc_id: int):
+    """Восстанавливает позиции стеклопакетов из ранее сформированного файла отчёта."""
+    docs = db.get_documents_by_type("steklo_report")
+    target = next((d for d in docs if d.get("id") == doc_id), None)
+    if not target or not target.get("file_path") or not os.path.exists(target["file_path"]):
+        raise HTTPException(status_code=404, detail="Файл отчёта не найден")
+    with open(target["file_path"], "rb") as f:
+        bytes_data = f.read()
+    try:
+        items, unresolved = sog.import_report_xlsx(bytes_data)
+        return {
+            "ok": True,
+            "filename": os.path.basename(target["file_path"]),
+            "items": items,
+            "unresolved": unresolved,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Не удалось разобрать отчёт: {e}")
+
+
+@router.get("/orders/archive")
+def get_orders_archive(query: Optional[str] = None, limit: int = 100):
+    """Возвращает архив заказов продажников (как в очереди, так и уже переданных в производство)."""
+    if query and query.strip():
+        return db.search_steklo_sales_orders(query.strip(), limit=limit)
+    return db.get_recent_steklo_sales_orders(limit=limit)
 
 
 @router.post("/export/materials-xlsx")

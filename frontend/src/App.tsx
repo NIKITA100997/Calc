@@ -95,7 +95,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
         </Space>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0 }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         {children}
       </div>
     </div>

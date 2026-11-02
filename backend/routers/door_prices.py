@@ -329,3 +329,4 @@ def reset_door_prices():
     importlib.reload(calc)
 
     return {"ok": True, "message": "Цены сброшены к исходным значениям"}
+

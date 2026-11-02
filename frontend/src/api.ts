@@ -303,6 +303,22 @@ export const stekloApi = {
     const response = await api.post('/api/steklo/export/cost-check-xlsx', { rows, markup_pct: markupPct }, { responseType: 'blob' })
     return response.data
   },
+  getReportsHistory: async () => {
+    const { data } = await api.get<{ id: number; filename: string; file_path: string; created_at: string; created_by_name: string; exists: boolean }[]>('/api/steklo/reports/history')
+    return data
+  },
+  downloadPastReport: async (docId: number) => {
+    const response = await api.get(`/api/steklo/reports/${docId}/download`, { responseType: 'blob' })
+    return response.data
+  },
+  restorePastReport: async (docId: number) => {
+    const { data } = await api.post<{ ok: boolean; filename: string; items: StekloRowItem[]; unresolved: any[] }>(`/api/steklo/reports/${docId}/restore`)
+    return data
+  },
+  getOrdersArchive: async (query?: string) => {
+    const { data } = await api.get<any[]>('/api/steklo/orders/archive', { params: { query } })
+    return data
+  },
 }
 
 // --- API Цен на двери ---

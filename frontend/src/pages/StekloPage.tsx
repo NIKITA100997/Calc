@@ -19,6 +19,7 @@ import {
   Statistic,
   Badge,
   Descriptions,
+  Popconfirm,
 } from 'antd'
 import {
   FileExcelOutlined,
@@ -31,6 +32,10 @@ import {
   SettingOutlined,
   CalculatorOutlined,
   ShoppingCartOutlined,
+  HistoryOutlined,
+  FolderOpenOutlined,
+  EyeOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons'
 import {
   stekloApi,
@@ -85,6 +90,14 @@ export default function StekloPage() {
   // --- Состояние вкладки «Раскрой» ---
   const [selectedSheetIndex, setSelectedSheetIndex] = useState(0)
 
+  // --- Состояние вкладки «История и архив» ---
+  const [reportsHistory, setReportsHistory] = useState<any[]>([])
+  const [loadingReportsHistory, setLoadingReportsHistory] = useState(false)
+  const [ordersArchive, setOrdersArchive] = useState<any[]>([])
+  const [loadingOrdersArchive, setLoadingOrdersArchive] = useState(false)
+  const [archiveSearchQuery, setArchiveSearchQuery] = useState('')
+  const [viewOrderModal, setViewOrderModal] = useState<any | null>(null)
+
   // Загрузка начальных данных
   const loadInitialData = async () => {
     setLoading(true)
@@ -93,10 +106,36 @@ export default function StekloPage() {
       setCatalog(cat)
       await loadPendingOrders()
       await loadSettings()
+      await loadReportsHistory()
+      await loadOrdersArchive()
     } catch (err: any) {
       message.error('Ошибка загрузки данных стеклопакетов: ' + (err.response?.data?.detail || err.message))
     } finally {
       setLoading(false)
+    }
+  }
+
+  const loadReportsHistory = async () => {
+    setLoadingReportsHistory(true)
+    try {
+      const data = await stekloApi.getReportsHistory()
+      setReportsHistory(data || [])
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setLoadingReportsHistory(false)
+    }
+  }
+
+  const loadOrdersArchive = async (query?: string) => {
+    setLoadingOrdersArchive(true)
+    try {
+      const data = await stekloApi.getOrdersArchive(query)
+      setOrdersArchive(data || [])
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setLoadingOrdersArchive(false)
     }
   }
 
@@ -121,7 +160,28 @@ export default function StekloPage() {
 
   useEffect(() => {
     loadInitialData()
+    // Восстановление рабочего расчёта при перезагрузке страницы
+    const saved = localStorage.getItem('steklo_prod_rows')
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setProdRows(parsed)
+          runCalculation(parsed, prodMarkupPct)
+        }
+      } catch (e) {
+        console.error(e)
+      }
+    }
   }, [])
+
+  // При переключении на вкладку истории подгружаем свежие данные
+  useEffect(() => {
+    if (activeTab === 'history') {
+      loadReportsHistory()
+      loadOrdersArchive(archiveSearchQuery)
+    }
+  }, [activeTab])
 
   // Обновление формулы при изменении параметров конструктора
   useEffect(() => {
@@ -300,6 +360,11 @@ export default function StekloPage() {
     }
     setCalculating(true)
     try {
+      try {
+        localStorage.setItem('steklo_prod_rows', JSON.stringify(rows))
+      } catch (e) {
+        console.error(e)
+      }
       const res = await stekloApi.calculate(rows, markupPct)
       setCalcResult(res)
     } catch (err: any) {
@@ -322,6 +387,8 @@ export default function StekloPage() {
       if (type === 'report') {
         blob = await stekloApi.downloadReportXlsx(prodRows, prodMarkupPct)
         filename = `Отчёт_по_заполнениям_${prodRows[0]?.order_no || 'пакеты'}.xlsx`
+        // Фоново обновляем историю сформированных документов
+        loadReportsHistory()
       } else if (type === 'materials') {
         blob = await stekloApi.downloadMaterialsXlsx(prodRows, prodMarkupPct)
         filename = `Ведомость_материалов_${prodRows[0]?.order_no || 'пакеты'}.xlsx`
@@ -337,12 +404,85 @@ export default function StekloPage() {
       document.body.appendChild(a)
       a.click()
       a.remove()
-      message.success(`Файл «${filename}» успешно сформирован и скачан!`)
+      message.success(`Файл «${filename}» успешно сформирован, скачан и сохранён в архиве!`)
     } catch (err: any) {
       message.error('Ошибка выгрузки: ' + (err.response?.data?.detail || err.message))
     } finally {
       setLoading(false)
     }
+  }
+
+  // Скачивание ранее сформированного отчёта из архива
+  const handleDownloadPastReport = async (doc: any) => {
+    try {
+      const blob = await stekloApi.downloadPastReport(doc.id)
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = doc.filename || 'Отчёт.xlsx'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      message.success(`Файл «${doc.filename}» скачан!`)
+    } catch (err: any) {
+      message.error('Не удалось скачать файл: ' + (err.response?.data?.detail || err.message))
+    }
+  }
+
+  // Восстановление позиций из отчёта Excel обратно в рабочий калькулятор
+  const handleRestorePastReport = async (doc: any) => {
+    setLoading(true)
+    try {
+      const res = await stekloApi.restorePastReport(doc.id)
+      if (res.items && res.items.length > 0) {
+        setProdRows(res.items)
+        try {
+          localStorage.setItem('steklo_prod_rows', JSON.stringify(res.items))
+        } catch (e) {
+          console.error(e)
+        }
+        setActiveTab('production')
+        runCalculation(res.items, prodMarkupPct)
+        message.success(`Из отчёта «${doc.filename}» успешно восстановлено ${res.items.length} позиций в рабочий расчёт!`)
+      } else {
+        message.warning('В отчёте не найдено позиций')
+      }
+    } catch (err: any) {
+      message.error('Ошибка восстановления отчёта: ' + (err.response?.data?.detail || err.message))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Перенос заказа из архива в рабочий расчёт производства
+  const handleImportArchiveOrderToProd = (ord: any) => {
+    const items = (ord.items || []).map((it: any, idx: number) => ({
+      ...it,
+      poz: prodRows.length + idx + 1,
+      order_no: ord.order_no || 'Заказ',
+    }))
+    const updated = [...prodRows, ...items]
+    setProdRows(updated)
+    try {
+      localStorage.setItem('steklo_prod_rows', JSON.stringify(updated))
+    } catch (e) {
+      console.error(e)
+    }
+    setActiveTab('production')
+    runCalculation(updated, prodMarkupPct)
+    message.success(`Позиции заказа № ${ord.order_no} (${items.length} шт.) добавлены в расчёт производства!`)
+  }
+
+  // Очистка рабочего расчёта производства
+  const handleClearProdRows = () => {
+    setProdRows([])
+    setCalcResult(null)
+    try {
+      localStorage.removeItem('steklo_prod_rows')
+    } catch (e) {
+      console.error(e)
+    }
+    message.info('Рабочий расчёт стеклопакетов очищен')
   }
 
   // Сохранение настроек справочника цен
@@ -658,6 +798,7 @@ export default function StekloPage() {
             columns={columns}
             rowKey="poz"
             pagination={false}
+            scroll={{ x: 'max-content' }}
             locale={{ emptyText: 'Заказ пуст. Добавьте позиции из конструктора или загрузите из заказа дверей.' }}
           />
         </Card>
@@ -901,12 +1042,36 @@ export default function StekloPage() {
               {calculating && <Text type="secondary">(пересчёт себестоимости...)</Text>}
             </Space>
           }
+          extra={
+            <Space>
+              <Button
+                icon={<HistoryOutlined />}
+                onClick={() => setActiveTab('history')}
+              >
+                Открыть архив и историю
+              </Button>
+              {prodRows.length > 0 && (
+                <Popconfirm
+                  title="Очистить рабочий расчёт?"
+                  description="Текущие позиции будут удалены из рабочей таблицы. Все ранее сформированные отчёты сохранены в архиве."
+                  onConfirm={handleClearProdRows}
+                  okText="Очистить"
+                  cancelText="Отмена"
+                >
+                  <Button danger icon={<DeleteOutlined />}>
+                    Очистить список
+                  </Button>
+                </Popconfirm>
+              )}
+            </Space>
+          }
         >
           <Table
             dataSource={calcResult?.rows || prodRows}
             columns={columns}
             rowKey="poz"
             pagination={false}
+            scroll={{ x: 'max-content' }}
             expandable={{
               expandedRowRender: (record: StekloRowItem) => {
                 const bd = record.cost_bd || {}
@@ -1230,6 +1395,292 @@ export default function StekloPage() {
     )
   }
 
+  // --- Рендер Вкладки 4: История и архив ---
+  const renderHistoryTab = () => {
+    const reportColumns = [
+      {
+        title: 'ID',
+        dataIndex: 'id',
+        key: 'id',
+        width: 60,
+      },
+      {
+        title: 'Файл отчёта',
+        dataIndex: 'filename',
+        key: 'filename',
+        render: (fn: string) => (
+          <Space>
+            <FileExcelOutlined style={{ color: '#52c41a', fontSize: 16 }} />
+            <Text strong>{fn}</Text>
+          </Space>
+        ),
+      },
+      {
+        title: 'Дата выгрузки',
+        dataIndex: 'created_at',
+        key: 'created_at',
+        width: 170,
+        render: (dt: string) => (dt ? new Date(dt).toLocaleString('ru-RU') : '—'),
+      },
+      {
+        title: 'Кто выгрузил',
+        dataIndex: 'created_by_name',
+        key: 'created_by_name',
+        width: 150,
+        render: (n: string) => <Tag color="blue">{n || 'Пользователь'}</Tag>,
+      },
+      {
+        title: 'Статус',
+        dataIndex: 'exists',
+        key: 'exists',
+        width: 110,
+        render: (ex: boolean) =>
+          ex ? <Tag color="success">В архиве</Tag> : <Tag color="error">Не найден</Tag>,
+      },
+      {
+        title: 'Действия',
+        key: 'actions',
+        width: 280,
+        render: (_: any, record: any) => (
+          <Space>
+            <Button
+              type="primary"
+              size="small"
+              icon={<DownloadOutlined />}
+              disabled={!record.exists}
+              onClick={() => handleDownloadPastReport(record)}
+            >
+              Скачать
+            </Button>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              disabled={!record.exists}
+              onClick={() => handleRestorePastReport(record)}
+            >
+              Восстановить в расчёт
+            </Button>
+          </Space>
+        ),
+      },
+    ]
+
+    const orderArchiveColumns = [
+      {
+        title: 'ID',
+        dataIndex: 'id',
+        key: 'id',
+        width: 60,
+      },
+      {
+        title: '№ Заказа',
+        dataIndex: 'order_no',
+        key: 'order_no',
+        width: 150,
+        render: (no: string) => <Text strong>{no || '—'}</Text>,
+      },
+      {
+        title: 'Дата создания',
+        dataIndex: 'created_at',
+        key: 'created_at',
+        width: 160,
+        render: (dt: string) => (dt ? new Date(dt).toLocaleString('ru-RU') : '—'),
+      },
+      {
+        title: 'Менеджер',
+        dataIndex: 'created_by_name',
+        key: 'created_by_name',
+        width: 140,
+        render: (n: string) => <Tag>{n || 'Менеджер'}</Tag>,
+      },
+      {
+        title: 'Позиций',
+        key: 'items_count',
+        width: 90,
+        render: (_: any, r: any) => <Tag color="purple">{(r.items || []).length} шт</Tag>,
+      },
+      {
+        title: 'Статус',
+        dataIndex: 'status',
+        key: 'status',
+        width: 160,
+        render: (st: string) => {
+          if (st === 'imported') {
+            return <Tag color="green">✅ В производстве</Tag>
+          }
+          return <Tag color="gold">🟢 В очереди</Tag>
+        },
+      },
+      {
+        title: 'Примечание',
+        dataIndex: 'note',
+        key: 'note',
+        render: (note: string) => <Text italic type="secondary">{note || '—'}</Text>,
+      },
+      {
+        title: 'Действия',
+        key: 'actions',
+        width: 260,
+        render: (_: any, record: any) => (
+          <Space>
+            <Button
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => setViewOrderModal(record)}
+            >
+              Состав
+            </Button>
+            <Button
+              type="dashed"
+              size="small"
+              icon={<ImportOutlined />}
+              onClick={() => handleImportArchiveOrderToProd(record)}
+            >
+              Загрузить в цех
+            </Button>
+          </Space>
+        ),
+      },
+    ]
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+        {/* Карточка 1: Сформированные отчёты (Excel) */}
+        <Card
+          title={
+            <Space>
+              <FileExcelOutlined style={{ color: '#52c41a' }} />
+              <span>Сформированные файлы отчётов по заполнениям (Excel)</span>
+              <Tag color="green">{reportsHistory.length} файлов</Tag>
+            </Space>
+          }
+          extra={
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={loadReportsHistory}
+              loading={loadingReportsHistory}
+            >
+              Обновить
+            </Button>
+          }
+        >
+          <Paragraph type="secondary">
+            Здесь хранятся все когда-либо сформированные и выгруженные ведомости по стеклопакетам. Вы можете в любой момент скачать ранее выгруженный файл Excel или нажать <b>«Восстановить в расчёт»</b>, чтобы автоматически вернуть все позиции в калькулятор производства.
+          </Paragraph>
+          <Table
+            dataSource={reportsHistory}
+            columns={reportColumns}
+            rowKey="id"
+            loading={loadingReportsHistory}
+            pagination={{ pageSize: 10, showSizeChanger: true }}
+            scroll={{ x: 'max-content' }}
+            locale={{ emptyText: 'Нет сформированных отчётов' }}
+          />
+        </Card>
+
+        {/* Карточка 2: Архив заказов от менеджеров */}
+        <Card
+          title={
+            <Space>
+              <FolderOpenOutlined style={{ color: '#1677ff' }} />
+              <span>Архив заказов на стеклопакеты от продажников</span>
+              <Tag color="blue">{ordersArchive.length} заказов</Tag>
+            </Space>
+          }
+          extra={
+            <Space>
+              <Input.Search
+                placeholder="Поиск по номеру заказа..."
+                allowClear
+                style={{ width: 260 }}
+                value={archiveSearchQuery}
+                onChange={(e) => setArchiveSearchQuery(e.target.value)}
+                onSearch={(v) => loadOrdersArchive(v)}
+              />
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={() => loadOrdersArchive(archiveSearchQuery)}
+                loading={loadingOrdersArchive}
+              >
+                Обновить
+              </Button>
+            </Space>
+          }
+        >
+          <Paragraph type="secondary">
+            История всех заявок, созданных менеджерами или импортированных из заказов противопожарных дверей. Позволяет отследить статус каждого заказа, открыть его состав или повторно передать в калькулятор.
+          </Paragraph>
+          <Table
+            dataSource={ordersArchive}
+            columns={orderArchiveColumns}
+            rowKey="id"
+            loading={loadingOrdersArchive}
+            pagination={{ pageSize: 10, showSizeChanger: true }}
+            scroll={{ x: 'max-content' }}
+            locale={{ emptyText: 'Заказов не найдено' }}
+          />
+        </Card>
+
+        {/* Модальное окно просмотра состава архивного заказа */}
+        <Modal
+          title={`📋 Состав заказа № ${viewOrderModal?.order_no || '—'}`}
+          open={!!viewOrderModal}
+          onCancel={() => setViewOrderModal(null)}
+          destroyOnHidden
+          width={800}
+          footer={[
+            <Button key="close" onClick={() => setViewOrderModal(null)}>
+              Закрыть
+            </Button>,
+            <Button
+              key="load"
+              type="primary"
+              icon={<ImportOutlined />}
+              onClick={() => {
+                if (viewOrderModal) {
+                  handleImportArchiveOrderToProd(viewOrderModal)
+                  setViewOrderModal(null)
+                }
+              }}
+            >
+              Загрузить в рабочий расчёт
+            </Button>,
+          ]}
+        >
+          {viewOrderModal && (
+            <div>
+              <div style={{ marginBottom: 12 }}>
+                <Text type="secondary">
+                  Создан: {viewOrderModal.created_at?.slice(0, 16)} · Менеджер: {viewOrderModal.created_by_name || 'Менеджер'}
+                </Text>
+                {viewOrderModal.note && (
+                  <div style={{ marginTop: 4 }}>
+                    <Text italic>«{viewOrderModal.note}»</Text>
+                  </div>
+                )}
+              </div>
+              <Table
+                dataSource={viewOrderModal.items || []}
+                rowKey="poz"
+                size="small"
+                pagination={false}
+                scroll={{ x: 'max-content' }}
+                columns={[
+                  { title: '№', dataIndex: 'poz', key: 'poz', width: 50 },
+                  { title: 'Формула / Заполнение', dataIndex: 'filling', key: 'filling', render: (f: string) => <Text strong>{f}</Text> },
+                  { title: 'Ш×В, мм', key: 'dims', render: (_: any, r: any) => `${r.width_mm} × ${r.height_mm}` },
+                  { title: 'Кол-во', dataIndex: 'qty', key: 'qty', width: 80, render: (q: number) => <Tag color="cyan">{q} шт</Tag> },
+                  { title: 'Тип', dataIndex: 'packet_type', key: 'type', render: (t: string) => <Tag>{t || 'Противопожарный'}</Tag> },
+                  { title: 'Примечание', dataIndex: 'note', key: 'note' },
+                ]}
+              />
+            </div>
+          )}
+        </Modal>
+      </div>
+    )
+  }
+
   const tabItems = [
     {
       key: 'sales',
@@ -1258,6 +1709,15 @@ export default function StekloPage() {
         </span>
       ),
       children: renderLayoutTab(),
+    },
+    {
+      key: 'history',
+      label: (
+        <span>
+          <HistoryOutlined /> 🗂 История и архив
+        </span>
+      ),
+      children: renderHistoryTab(),
     },
     {
       key: 'settings',
