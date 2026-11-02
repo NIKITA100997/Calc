@@ -25,6 +25,20 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      localStorage.removeItem('calc_dev_token')
+      localStorage.removeItem('calc_dev_user')
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login'
+      }
+    }
+    return Promise.reject(error)
+  }
+)
+
 export interface UserPermissions {
   view_prod_calc?: boolean
   view_cutting_layout?: boolean

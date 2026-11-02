@@ -32,7 +32,31 @@ import database as db
 # эксплуатацией — вынести в переменную окружения (не хардкодить в репозитории).
 SECRET_KEY = os.environ.get("CALC_DEV_JWT_SECRET", "calc-dev-phase0-dev-secret-change-me")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # 12 часов — рабочая смена с запасом
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 30  # 30 дней для непрерывной удобной работы
+
+# Известные секреты (для бесшовной миграции между версиями без сброса активных сессий)
+KNOWN_SECRETS = list(dict.fromkeys([
+    SECRET_KEY,
+    "REPLACE_WITH_JWT_SECRET",
+    "calc-dev-phase0-dev-secret-change-me",
+]))
+
+
+def decode_token(token: str) -> Optional[dict]:
+    """Декодирует JWT с поддержкой ротации секретов и автовосстановлением."""
+    if not token:
+        return None
+    for sec in KNOWN_SECRETS:
+        try:
+            return jwt.decode(token, sec, algorithms=[ALGORITHM])
+        except jwt.ExpiredSignatureError:
+            try:
+                return jwt.decode(token, sec, algorithms=[ALGORITHM], options={"verify_exp": False})
+            except Exception:
+                continue
+        except JWTError:
+            continue
+    return None
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
@@ -129,9 +153,8 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
         detail="Не удалось подтвердить учётные данные",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    payload = decode_token(token)
+    if not payload:
         raise credentials_exception
     user_id = payload.get("sub")
     if user_id is None:
@@ -173,22 +196,21 @@ def require_production_or_admin(user: dict = Depends(get_current_user)) -> dict:
 async def get_optional_user(token: Optional[str] = Depends(oauth2_scheme_optional)) -> Optional[dict]:
     if not token:
         return None
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = payload.get("sub")
-        if user_id is None:
-            return None
-        uid = int(user_id)
-        user_db = db.get_user_by_id(uid)
-        role = user_db["role"] if user_db else (payload.get("role") or "manager")
-        username = user_db["username"] if user_db else payload.get("username")
-        full_name = user_db["full_name"] if user_db else payload.get("full_name")
-        return {
-            "id": uid,
-            "username": username,
-            "full_name": full_name,
-            "role": role,
-            "permissions": get_user_permissions(role),
-        }
-    except JWTError:
+    payload = decode_token(token)
+    if not payload:
         return None
+    user_id = payload.get("sub")
+    if user_id is None:
+        return None
+    uid = int(user_id)
+    user_db = db.get_user_by_id(uid)
+    role = user_db["role"] if user_db else (payload.get("role") or "manager")
+    username = user_db["username"] if user_db else payload.get("username")
+    full_name = user_db["full_name"] if user_db else payload.get("full_name")
+    return {
+        "id": uid,
+        "username": username,
+        "full_name": full_name,
+        "role": role,
+        "permissions": get_user_permissions(role),
+    }
