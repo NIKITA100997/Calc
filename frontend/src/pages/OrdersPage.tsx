@@ -594,22 +594,22 @@ export default function OrdersPage() {
             <Row gutter={12}>
               <Col span={6}>
                 <Card size="small">
-                  <Statistic title="Контрагент" value={selectedOrder.client_display_name || 'Не указан'} valueStyle={{ fontSize: 14 }} />
+                  <Statistic title="Контрагент" value={selectedOrder.client_display_name || 'Не указан'} styles={{ content: { fontSize: 14 } }} />
                 </Card>
               </Col>
               <Col span={6}>
                 <Card size="small">
-                  <Statistic title="Всего дверей" value={totalDoors} suffix="шт" valueStyle={{ color: '#2563eb' }} />
+                  <Statistic title="Всего дверей" value={totalDoors} suffix="шт" styles={{ content: { color: '#2563eb' } }} />
                 </Card>
               </Col>
               <Col span={6}>
                 <Card size="small">
-                  <Statistic title="Сумма КП" value={totalAmount} suffix="₽" valueStyle={{ color: '#16a34a' }} />
+                  <Statistic title="Сумма КП" value={totalAmount} suffix="₽" styles={{ content: { color: '#16a34a' } }} />
                 </Card>
               </Col>
               <Col span={6}>
                 <Card size="small">
-                  <Statistic title="Номер счёта" value={selectedOrder.invoice_num || 'Не присвоен'} valueStyle={{ fontSize: 15 }} />
+                  <Statistic title="Номер счёта" value={selectedOrder.invoice_num || 'Не присвоен'} styles={{ content: { fontSize: 15 } }} />
                 </Card>
               </Col>
             </Row>

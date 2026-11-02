@@ -633,13 +633,13 @@ export default function StekloPage() {
                 title="Всего площадь"
                 value={totalArea.toFixed(3)}
                 suffix="м²"
-                valueStyle={{ fontSize: 16 }}
+                styles={{ content: { fontSize: 16 } }}
               />
               <Statistic
                 title="Всего изделий"
                 value={totalQty}
                 suffix="шт"
-                valueStyle={{ fontSize: 16 }}
+                styles={{ content: { fontSize: 16 } }}
               />
               <Button
                 type="primary"
@@ -828,7 +828,7 @@ export default function StekloPage() {
                 value={calcResult?.cost_total || 0}
                 precision={0}
                 suffix="₽"
-                valueStyle={{ color: '#cf1322', fontWeight: 'bold' }}
+                styles={{ content: { color: '#cf1322', fontWeight: 'bold' } }}
               />
             </Col>
             <Col span={6}>
@@ -837,29 +837,31 @@ export default function StekloPage() {
                 value={calcResult?.price_total || 0}
                 precision={0}
                 suffix="₽"
-                valueStyle={{ color: '#389e0d', fontWeight: 'bold' }}
+                styles={{ content: { color: '#389e0d', fontWeight: 'bold' } }}
               />
             </Col>
             <Col span={6}>
               <Text strong>Наценка на партию, %:</Text>
               <div style={{ marginTop: 4 }}>
-                <InputNumber
-                  value={prodMarkupPct}
-                  min={0}
-                  max={200}
-                  step={5}
-                  addonAfter="%"
-                  onChange={(v) => {
-                    const val = v || 0
-                    setProdMarkupPct(val)
-                    runCalculation(prodRows, val)
-                  }}
-                  style={{ width: '100%' }}
-                />
+                <Space.Compact style={{ width: '100%' }}>
+                  <InputNumber
+                    value={prodMarkupPct}
+                    min={0}
+                    max={200}
+                    step={5}
+                    onChange={(v) => {
+                      const val = v || 0
+                      setProdMarkupPct(val)
+                      runCalculation(prodRows, val)
+                    }}
+                    style={{ width: 'calc(100% - 36px)' }}
+                  />
+                  <Button disabled style={{ width: 36, padding: 0 }}>%</Button>
+                </Space.Compact>
               </div>
             </Col>
             <Col span={6} style={{ textAlign: 'right' }}>
-              <Space direction="vertical" style={{ width: '100%' }}>
+              <Space style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
                 <Button
                   type="primary"
                   icon={<FileExcelOutlined />}
