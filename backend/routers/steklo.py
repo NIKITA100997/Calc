@@ -392,8 +392,12 @@ def calculate_steklo(req: CalculateRequest):
         }
 
     # Рассчитываем позиции через sog.compute_rows
+    for r in raw_rows:
+        if req.markup_pct is not None and not r.get("markup_pct"):
+            r["markup_pct"] = req.markup_pct
+
     try:
-        computed_rows = sog.compute_rows(raw_rows, markup_pct=req.markup_pct or 0.0)
+        computed_rows, by_filling = sog.compute_rows(raw_rows)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Ошибка расчёта стеклопакетов: {e}")
 
@@ -414,7 +418,9 @@ def calculate_steklo(req: CalculateRequest):
 
         bd = r.get("cost_bd") or {}
         unit_cost = bd.get("unit_cost")
-        unit_price = r.get("cost_price")
+        pwm = r.get("price_with_markup")
+        unit_price = round(pwm / qty) if (pwm and qty) else unit_cost
+        r["cost_price"] = unit_price
 
         if unit_cost is not None:
             cost_total += unit_cost * qty
@@ -425,8 +431,10 @@ def calculate_steklo(req: CalculateRequest):
                 "cost_note": bd.get("missing_note") or "нет цены на отдельные составляющие",
             })
 
-        if unit_price is not None:
-            price_total += unit_price * qty
+        if pwm is not None:
+            price_total += pwm
+        elif unit_cost is not None:
+            price_total += unit_cost * qty
 
         # Подготовка стёкол для раскроя
         glasses = r.get("glasses") or []
@@ -701,7 +709,10 @@ def export_materials_xlsx(req: CalculateRequest):
         raise HTTPException(status_code=400, detail="Список позиций пуст")
 
     try:
-        computed_rows = sog.compute_rows(raw_rows, markup_pct=req.markup_pct or 0.0)
+        for r in raw_rows:
+            if req.markup_pct is not None and not r.get("markup_pct"):
+                r["markup_pct"] = req.markup_pct
+        computed_rows, by_filling = sog.compute_rows(raw_rows)
         file_path = sog.generate_materials_summary_excel(computed_rows, raw_rows)
         with open(file_path, "rb") as f:
             content = f.read()
@@ -746,3 +757,4 @@ def export_cost_check_xlsx(req: CalculateRequest):
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации проверки формул: {e}")
+
