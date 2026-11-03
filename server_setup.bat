@@ -1,6 +1,12 @@
 @echo off
 setlocal
 echo ========================================================
+echo [0/5] Stopping CalcDevServer to unlock files...
+echo ========================================================
+C:\nssm\nssm.exe stop CalcDevServer >nul 2>&1
+timeout /t 2 /nobreak >nul
+
+echo ========================================================
 echo [1/5] Unpacking calc_deploy.zip into C:\BDK\Calc_dev...
 echo ========================================================
 powershell -Command "Expand-Archive -Path 'C:\BDK\calc_deploy.zip' -DestinationPath 'C:\BDK\Calc_dev' -Force"

@@ -100,71 +100,25 @@ def main():
     print(f"  -> Архив {LOCAL_ZIP} создан: {files_count} файлов, {zip_size_mb:.2f} МБ")
 
     # 4. Копирование на сервер по SCP
-    print("\n[4/6] Отправка архива на сервер по SCP...")
+    print("\n[4/6] Отправка архива и скрипта на сервер по SCP...")
     scp_cmd = [
         "scp",
         "-i", SSH_KEY,
         "-o", "ConnectTimeout=15",
         "-o", "StrictHostKeyChecking=no",
         LOCAL_ZIP,
-        f"{SERVER_USER}@{SERVER_HOST}:{REMOTE_ZIP}",
+        "server_setup.bat",
+        f"{SERVER_USER}@{SERVER_HOST}:C:/BDK/",
     ]
     scp_res = subprocess.run(scp_cmd, capture_output=True, text=True)
     if scp_res.returncode != 0:
         print(f"❌ Ошибка передачи по SCP: {scp_res.stderr}")
         sys.exit(1)
-    print("  -> Архив успешно передан на сервер!")
+    print("  -> Архив и скрипт успешно переданы на сервер!")
 
-    # 5. Развёртывание на сервере (распаковка, pip, брандмауэр, служба Windows)
+    # 5. Развёртывание на сервере (запуск server_setup.bat)
     print("\n[5/6] Развёртывание на сервере...")
-    remote_script = f"""
-    powershell -Command "
-        $ErrorActionPreference = 'Continue'
-        New-Item -ItemType Directory -Force -Path 'C:\\BDK\\Calc_dev' | Out-Null
-        
-        # Останавливаем службу, если уже работает, чтобы разблокировать файлы
-        Write-Host 'Остановка службы (если запущена)...'
-        & C:\\nssm\\nssm.exe stop CalcDevServer 2>$null
-        Start-Sleep -Seconds 2
-        
-        # Распаковываем архив
-        Write-Host 'Распаковка архива...'
-        Expand-Archive -Path 'C:\\BDK\\calc_deploy.zip' -DestinationPath 'C:\\BDK\\Calc_dev' -Force
-        
-        Set-Location 'C:\\BDK\\Calc_dev'
-        
-        # Виртуальное окружение Python
-        if (-not (Test-Path '.venv')) {{
-            Write-Host 'Создание Python venv...'
-            python -m venv .venv
-        }}
-        
-        Write-Host 'Установка и обновление зависимостей Python...'
-        & .venv\\Scripts\\python.exe -m pip install --upgrade pip --quiet
-        & .venv\\Scripts\\pip install -r backend/requirements.txt --quiet
-        
-        # Открытие порта в брандмауэре Windows
-        Write-Host 'Настройка брандмауэра Windows (порт 8010)...'
-        netsh advfirewall firewall delete rule name='Calc_dev 8010' > $null 2>&1
-        netsh advfirewall firewall add rule name='Calc_dev 8010' dir=in action=allow protocol=TCP localport=8010 > $null 2>&1
-        
-        # Настройка и перезапуск службы NSSM
-        Write-Host 'Настройка службы Windows CalcDevServer...'
-        & C:\\nssm\\nssm.exe install CalcDevServer 'C:\\BDK\\Calc_dev\\.venv\\Scripts\\python.exe' '-m uvicorn backend.main:app --host 0.0.0.0 --port 8010' 2>$null
-        & C:\\nssm\\nssm.exe set CalcDevServer Application 'C:\\BDK\\Calc_dev\\.venv\\Scripts\\python.exe'
-        & C:\\nssm\\nssm.exe set CalcDevServer AppParameters '-m uvicorn backend.main:app --host 0.0.0.0 --port 8010'
-        & C:\\nssm\\nssm.exe set CalcDevServer AppDirectory 'C:\\BDK\\Calc_dev'
-        & C:\\nssm\\nssm.exe set CalcDevServer AppStdout 'C:\\BDK\\Calc_dev\\service_stdout.log'
-        & C:\\nssm\\nssm.exe set CalcDevServer AppStderr 'C:\\BDK\\Calc_dev\\service_stderr.log'
-        & C:\\nssm\\nssm.exe set CalcDevServer Start SERVICE_AUTO_START
-        & C:\\nssm\\nssm.exe start CalcDevServer
-        
-        Start-Sleep -Seconds 3
-        & C:\\nssm\\nssm.exe status CalcDevServer
-    "
-    """
-
-    deploy_exec = run_ssh(remote_script)
+    deploy_exec = run_ssh("cmd /c C:\\BDK\\server_setup.bat")
     print(deploy_exec.stdout)
     if deploy_exec.returncode != 0:
         print(f"⚠️ Предупреждение/вывод: {deploy_exec.stderr}")
