@@ -407,7 +407,7 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
         extra = items_count - 12
         ws.insert_rows(27, amount=extra)
         side_cols = ("K", "L") if has_client_marking else ("J", "K")
-        max_c = 24 if has_client_marking else 23
+        max_c = 23 if has_client_marking else 22
         for i in range(extra):
             r = 27 + i
             for c in range(2, max_c + 1):
@@ -519,7 +519,6 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
             ws[f"U{row}"] = qty
             ws[f"V{row}"] = sp
             ws[f"W{row}"] = f"=U{row}*V{row}"
-            ws[f"X{row}"] = glass_desc
         else:
             ws[f"B{row}"] = idx + 1
             ws[f"C{row}"] = our_title
@@ -541,10 +540,9 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
             ws[f"T{row}"] = qty
             ws[f"U{row}"] = sp
             ws[f"V{row}"] = f"=T{row}*U{row}"
-            ws[f"W{row}"] = glass_desc
 
     # Очищаем неиспользованные встроенные шаблонные строки (от 15 + items_count до total_row - 1)
-    max_c = 24 if has_client_marking else 23
+    max_c = 23 if has_client_marking else 22
     for empty_r in range(start_row + items_count, total_row):
         for c in range(2, max_c + 1):
             cl = openpyxl.utils.get_column_letter(c)
