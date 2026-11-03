@@ -584,21 +584,29 @@ def extract_glazing_from_door_order(order_id: int):
     extracted_rows = []
     poz_counter = 1
 
+    order_title = order.get("invoice_num") or order.get("title") or f"Заказ-{order_id}"
+    customer_title = order.get("client_name") or order.get("client_display_name") or order.get("customer_name") or ""
+
     for door in door_items:
         params = door.get("params") or {}
-        if isinstance(params, str):
+        if not params and door.get("params_json"):
+            try:
+                params = json.loads(door.get("params_json"))
+            except Exception:
+                params = {}
+        elif isinstance(params, str):
             try:
                 params = json.loads(params)
             except Exception:
                 params = {}
 
-        door_pos = door.get("position_number", 1)
+        door_pos = door.get("item_number") or door.get("position_number", 1)
         door_title = door.get("door_description") or f"Позиция {door_pos}"
         door_qty = int(door.get("quantity", 1) or 1)
 
         # 1. Основная створка
         g1_type = params.get("glazing_type")
-        if g1_type and g1_type != "none":
+        if g1_type and str(g1_type).lower() not in ("none", "null", "false", "0", ""):
             cfg = DOOR_GLAZING_MAP.get(g1_type, {
                 'packet_type': 'Противопожарный',
                 'glasses': ['5М1', '5М1'],
@@ -620,7 +628,7 @@ def extract_glazing_from_door_order(order_id: int):
 
             extracted_rows.append({
                 "poz": poz_counter,
-                "order_no": order.get("order_number") or f"Заказ-{order_id}",
+                "order_no": order_title,
                 "door_id": door.get("id"),
                 "position_number": door_pos,
                 "filling": cfg.get("formula", "4М1-16-4М1"),
@@ -639,7 +647,7 @@ def extract_glazing_from_door_order(order_id: int):
 
         # 2. Дополнительная створка (двупольная дверь)
         g2_type = params.get("glazing2_type")
-        if g2_type and g2_type != "none":
+        if g2_type and str(g2_type).lower() not in ("none", "null", "false", "0", ""):
             cfg2 = DOOR_GLAZING_MAP.get(g2_type, {
                 'packet_type': 'Противопожарный',
                 'glasses': ['5М1', '5М1'],
@@ -658,7 +666,7 @@ def extract_glazing_from_door_order(order_id: int):
 
             extracted_rows.append({
                 "poz": poz_counter,
-                "order_no": order.get("order_number") or f"Заказ-{order_id}",
+                "order_no": order_title,
                 "door_id": door.get("id"),
                 "position_number": door_pos,
                 "filling": cfg2.get("formula", "4М1-16-4М1"),
@@ -677,8 +685,8 @@ def extract_glazing_from_door_order(order_id: int):
 
     return {
         "order_id": order_id,
-        "order_number": order.get("order_number"),
-        "customer_name": order.get("customer_name"),
+        "order_number": order_title,
+        "customer_name": customer_title,
         "items": extracted_rows,
         "total_extracted": len(extracted_rows),
     }

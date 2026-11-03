@@ -723,6 +723,139 @@ def download_order_documents_package(order_id: int):
         headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(zip_filename)}"}
     )
 
+
+@router.get("/{order_id}/naryads-zip")
+def download_order_naryads_zip(order_id: int):
+    """Скачивает ZIP-архив со всеми нарядами на производство заказа."""
+    order = db.get_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    raw_items = db.get_order_items(order_id)
+    if not raw_items:
+        raise HTTPException(status_code=400, detail="В заказе нет позиций")
+
+    items = []
+    for it in raw_items:
+        it_dict = dict(it)
+        try:
+            it_dict["params"] = json.loads(it_dict.get("params_json") or "{}")
+        except Exception:
+            it_dict["params"] = {}
+        items.append(it_dict)
+
+    total_doors = sum(it.get("quantity", 1) for it in items)
+    inv_num = order.get("invoice_num") or f"З-{order['id']}"
+    ship_date_str = order.get("ship_date") or datetime.now().strftime("%d.%m.%Y")
+    start_shield_raw = (order.get("starting_shield_num") or "0001").strip()
+    try:
+        start_shield_num = int(start_shield_raw)
+        has_num = True
+    except ValueError:
+        has_num = False
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        door_counter = 0
+        for pos_idx, it in enumerate(items, 1):
+            qty = it.get("quantity", 1)
+            params = it.get("params") or {}
+            for q in range(1, qty + 1):
+                door_counter += 1
+                curr_shield = f"{start_shield_num + door_counter - 1:04d}" if has_num else f"{start_shield_raw}_{door_counter}"
+                naryad_payload = {
+                    "params": params,
+                    "invoice": inv_num,
+                    "ship_date": ship_date_str,
+                    "order_qty": f"{door_counter}/{total_doors}",
+                    "item_qty": f"{q}/{qty}",
+                    "shilda_num": curr_shield,
+                    "notes": it.get("notes") or order.get("notes") or "",
+                    "editable": {
+                        "door_type_text": it.get("door_description") or pg.get_door_designation(params, include_dims=False),
+                    },
+                }
+                try:
+                    path = ng.generate_naryad_excel(naryad_payload)
+                    if os.path.exists(path):
+                        with open(path, "rb") as f:
+                            zf.writestr(f"Наряд_Поз{pos_idx}_Дверь{door_counter}_Шильда_{curr_shield}.xlsx", f.read())
+                except Exception as e:
+                    print(f"Ошибка формирования наряда {door_counter}: {e}")
+
+    zip_buf.seek(0)
+    zip_name = f"Наряды_Заказ_{inv_num}.zip"
+    return Response(
+        content=zip_buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(zip_name)}"}
+    )
+
+
+@router.get("/{order_id}/pasports-zip")
+def download_order_pasports_zip(order_id: int):
+    """Скачивает ZIP-архив со всеми паспортами качества (.docx) заказа."""
+    order = db.get_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    raw_items = db.get_order_items(order_id)
+    if not raw_items:
+        raise HTTPException(status_code=400, detail="В заказе нет позиций")
+
+    items = []
+    for it in raw_items:
+        it_dict = dict(it)
+        try:
+            it_dict["params"] = json.loads(it_dict.get("params_json") or "{}")
+        except Exception:
+            it_dict["params"] = {}
+        items.append(it_dict)
+
+    inv_num = order.get("invoice_num") or f"З-{order['id']}"
+    ship_date_str = order.get("ship_date") or datetime.now().strftime("%d.%m.%Y")
+    pas_date = datetime.now()
+    if ship_date_str:
+        try:
+            pas_date = datetime.strptime(ship_date_str, "%d.%m.%Y")
+        except Exception:
+            pass
+
+    start_shield_raw = (order.get("starting_shield_num") or "0001").strip()
+    try:
+        start_shield_num = int(start_shield_raw)
+        has_num = True
+    except ValueError:
+        has_num = False
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        door_counter = 0
+        for pos_idx, it in enumerate(items, 1):
+            qty = it.get("quantity", 1)
+            params = it.get("params") or {}
+            for q in range(1, qty + 1):
+                door_counter += 1
+                curr_shield = f"{start_shield_num + door_counter - 1:04d}" if has_num else f"{start_shield_raw}_{door_counter}"
+                try:
+                    path = pg.generate_pasport_word({
+                        "params": params,
+                        "factory_number": curr_shield,
+                        "manufacture_date": pas_date,
+                        "packaging_date": pas_date,
+                    })
+                    if os.path.exists(path):
+                        with open(path, "rb") as f:
+                            zf.writestr(f"Паспорт_Поз{pos_idx}_Дверь{door_counter}_Шильда_{curr_shield}.docx", f.read())
+                except Exception as e:
+                    print(f"Ошибка формирования паспорта {door_counter}: {e}")
+
+    zip_buf.seek(0)
+    zip_name = f"Паспорта_Заказ_{inv_num}.zip"
+    return Response(
+        content=zip_buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(zip_name)}"}
+    )
+
 @router.get("/{order_id}/items/{item_id}/naryad-excel")
 def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Query(1, ge=1)):
     """Скачивает Excel-наряд для конкретной двери позиции заказа."""

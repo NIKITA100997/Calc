@@ -90,6 +90,8 @@ export default function OrdersPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [isApproveOpen, setIsApproveOpen] = useState(false)
   const [packageDownloading, setPackageDownloading] = useState(false)
+  const [naryadsDownloading, setNaryadsDownloading] = useState(false)
+  const [pasportsDownloading, setPasportsDownloading] = useState(false)
   const [kpDownloading, setKpDownloading] = useState(false)
   const [isKpModalOpen, setIsKpModalOpen] = useState(false)
   const [kpItemsData, setKpItemsData] = useState<any[]>([])
@@ -356,6 +358,46 @@ export default function OrdersPage() {
     }
   }
 
+  // Скачивание единого ZIP-архива со всеми нарядами в цех (.xlsx)
+  const handleDownloadNaryadsZip = async () => {
+    if (!selectedOrder) return
+    setNaryadsDownloading(true)
+    try {
+      const response = await api.get(`/api/orders/${selectedOrder.id}/naryads-zip`, { responseType: 'blob' })
+      const blob = new Blob([response.data], { type: 'application/zip' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = `Наряды_Заказ_${selectedOrder.invoice_num || selectedOrder.id}.zip`
+      link.click()
+      URL.revokeObjectURL(link.href)
+      message.success('Архив нарядов в цех (.zip) успешно скачан!')
+    } catch (e: any) {
+      message.error(`Ошибка скачивания нарядов: ${e?.message || e}`)
+    } finally {
+      setNaryadsDownloading(false)
+    }
+  }
+
+  // Скачивание единого ZIP-архива со всеми паспортами качества (.docx)
+  const handleDownloadPasportsZip = async () => {
+    if (!selectedOrder) return
+    setPasportsDownloading(true)
+    try {
+      const response = await api.get(`/api/orders/${selectedOrder.id}/pasports-zip`, { responseType: 'blob' })
+      const blob = new Blob([response.data], { type: 'application/zip' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = `Паспорта_Заказ_${selectedOrder.invoice_num || selectedOrder.id}.zip`
+      link.click()
+      URL.revokeObjectURL(link.href)
+      message.success('Архив паспортов качества (.zip) успешно скачан!')
+    } catch (e: any) {
+      message.error(`Ошибка скачивания паспортов: ${e?.message || e}`)
+    } finally {
+      setPasportsDownloading(false)
+    }
+  }
+
   const columns = [
     {
       title: '№',
@@ -595,33 +637,47 @@ export default function OrdersPage() {
         open={!!selectedOrder}
         onClose={() => setSelectedOrder(null)}
         extra={
-          <Space>
-            {isApproved && (
-              <>
-                <Button
-                  icon={<TagOutlined style={{ color: '#d97706' }} />}
-                  onClick={() => setLabelModalData({ open: true, item: orderItems[0], isBatch: true })}
-                >
-                  🏷️ Этикетки Godex (100×40)
-                </Button>
-                <Button
-                  type="primary"
-                  icon={<DownloadOutlined />}
-                  loading={packageDownloading}
-                  onClick={handleDownloadPackageZip}
-                  style={{ background: '#10b981', borderColor: '#10b981' }}
-                >
-                  📦 Скачать пакет документов (ZIP)
-                </Button>
-              </>
-            )}
+          <Space wrap>
             <Button
               icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
               loading={kpDownloading}
               onClick={handleOpenKpModal}
               disabled={orderItems.length === 0}
             >
-              Сводное КП (.xlsx)
+              📄 Сводное КП (.xlsx)
+            </Button>
+            <Button
+              icon={<FileExcelOutlined style={{ color: '#2563eb' }} />}
+              loading={naryadsDownloading}
+              onClick={handleDownloadNaryadsZip}
+              disabled={orderItems.length === 0}
+            >
+              📋 Наряды в цех (.zip)
+            </Button>
+            <Button
+              icon={<FileWordOutlined style={{ color: '#2563eb' }} />}
+              loading={pasportsDownloading}
+              onClick={handleDownloadPasportsZip}
+              disabled={orderItems.length === 0}
+            >
+              📜 Паспорта (.zip)
+            </Button>
+            <Button
+              icon={<TagOutlined style={{ color: '#d97706' }} />}
+              onClick={() => setLabelModalData({ open: true, item: orderItems[0], isBatch: true })}
+              disabled={orderItems.length === 0}
+            >
+              🏷️ Этикетки Godex (100×40)
+            </Button>
+            <Button
+              type="primary"
+              icon={<DownloadOutlined />}
+              loading={packageDownloading}
+              onClick={handleDownloadPackageZip}
+              disabled={orderItems.length === 0}
+              style={{ background: '#10b981', borderColor: '#10b981' }}
+            >
+              📦 Полный пакет (ZIP)
             </Button>
             <Button
               icon={<CalculatorOutlined style={{ color: '#7c3aed' }} />}
@@ -637,7 +693,7 @@ export default function OrdersPage() {
             </Button>
             <Button
               icon={<AppstoreOutlined style={{ color: '#0ea5e9' }} />}
-              onClick={() => navigate('/steklo')}
+              onClick={() => navigate(`/steklo?order_id=${selectedOrder.id}`)}
             >
               🪟 Стеклопакеты
             </Button>
@@ -841,34 +897,30 @@ export default function OrdersPage() {
                           onClick={handleOpenKpModal}
                         />
                       </Tooltip>
-                      {isApproved && (
-                        <>
-                          <Tooltip title="Скачать наряд на производство этой двери (.xlsx)">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
-                              onClick={() => handleDownloadItemNaryad(r.id, r.item_number)}
-                            />
-                          </Tooltip>
-                          <Tooltip title="Скачать паспорт качества этой двери (.docx)">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<FileWordOutlined style={{ color: '#2563eb' }} />}
-                              onClick={() => handleDownloadItemPasport(r.id, r.item_number)}
-                            />
-                          </Tooltip>
-                          <Tooltip title="Термоэтикетка 100х40 (Godex 500)">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<TagOutlined style={{ color: '#d97706' }} />}
-                              onClick={() => setLabelModalData({ open: true, item: r, isBatch: false })}
-                            />
-                          </Tooltip>
-                        </>
-                      )}
+                      <Tooltip title="Скачать наряд на производство этой двери (.xlsx)">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
+                          onClick={() => handleDownloadItemNaryad(r.id, r.item_number)}
+                        />
+                      </Tooltip>
+                      <Tooltip title="Скачать паспорт качества этой двери (.docx)">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<FileWordOutlined style={{ color: '#2563eb' }} />}
+                          onClick={() => handleDownloadItemPasport(r.id, r.item_number)}
+                        />
+                      </Tooltip>
+                      <Tooltip title="Термоэтикетка 100х40 (Godex 500)">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<TagOutlined style={{ color: '#d97706' }} />}
+                          onClick={() => setLabelModalData({ open: true, item: r, isBatch: false })}
+                        />
+                      </Tooltip>
                       <Popconfirm
                         title="Удалить позицию?"
                         onConfirm={() => handleDeleteItem(r.id)}

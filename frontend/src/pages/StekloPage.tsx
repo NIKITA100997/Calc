@@ -51,10 +51,12 @@ import {
   type SheetPacking,
 } from '../api'
 import axios from 'axios'
+import { useSearchParams } from 'react-router-dom'
 
 const { Title, Text, Paragraph } = Typography
 
 export default function StekloPage() {
+  const [searchParams] = useSearchParams()
   const [activeTab, setActiveTab] = useState('sales')
   const [loading, setLoading] = useState(false)
   const [catalog, setCatalog] = useState<StekloCatalog | null>(null)
@@ -186,6 +188,20 @@ export default function StekloPage() {
       console.error(err)
     }
   }
+
+  useEffect(() => {
+    const doorOrderId = searchParams.get('order_id')
+    if (doorOrderId) {
+      const oid = Number(doorOrderId)
+      if (!isNaN(oid) && oid > 0) {
+        axios.get('/api/orders').then((res) => {
+          setDoorOrdersList(res.data?.orders || res.data || [])
+          handleSelectDoorOrder(oid)
+          setIsImportDoorModalOpen(true)
+        }).catch(console.error)
+      }
+    }
+  }, [searchParams])
 
   useEffect(() => {
     loadInitialData()
@@ -1999,7 +2015,7 @@ export default function StekloPage() {
           >
             {doorOrdersList.map((ord: any) => (
               <Select.Option key={ord.id} value={ord.id}>
-                № {ord.order_number || `Заказ-${ord.id}`} · Клиент: {ord.customer_name || '—'} · Дверей: {ord.items_count || ord.total_quantity || 0}
+                № {ord.invoice_num || ord.title || `Заказ-${ord.id}`} · Клиент: {ord.client_name || ord.client_display_name || '—'} · Дверей: {ord.total_doors_count || ord.positions_count || 0}
               </Select.Option>
             ))}
           </Select>
