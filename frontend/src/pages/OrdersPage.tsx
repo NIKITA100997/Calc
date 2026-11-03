@@ -625,83 +625,97 @@ export default function OrdersPage() {
       <Drawer
         title={
           selectedOrder ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span>Заказ #{selectedOrder.id}: {selectedOrder.title}</span>
-              <Tag color={STAGE_LABELS[selectedOrder.stage]?.color}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ fontSize: 16, fontWeight: 700 }}>Заказ #{selectedOrder.id}: {selectedOrder.title}</span>
+              <Tag color={STAGE_LABELS[selectedOrder.stage]?.color} style={{ fontSize: 12 }}>
                 {STAGE_LABELS[selectedOrder.stage]?.label}
               </Tag>
             </div>
           ) : 'Заказ'
         }
-        width={960}
+        width={1120}
         open={!!selectedOrder}
         onClose={() => setSelectedOrder(null)}
-        extra={
-          <Space wrap>
-            <Button
-              icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
-              loading={kpDownloading}
-              onClick={handleOpenKpModal}
-              disabled={orderItems.length === 0}
-            >
-              📄 Сводное КП (.xlsx)
-            </Button>
-            <Button
-              icon={<FileExcelOutlined style={{ color: '#2563eb' }} />}
-              loading={naryadsDownloading}
-              onClick={handleDownloadNaryadsZip}
-              disabled={orderItems.length === 0}
-            >
-              📋 Наряды в цех (.zip)
-            </Button>
-            <Button
-              icon={<FileWordOutlined style={{ color: '#2563eb' }} />}
-              loading={pasportsDownloading}
-              onClick={handleDownloadPasportsZip}
-              disabled={orderItems.length === 0}
-            >
-              📜 Паспорта (.zip)
-            </Button>
-            <Button
-              icon={<TagOutlined style={{ color: '#d97706' }} />}
-              onClick={() => setLabelModalData({ open: true, item: orderItems[0], isBatch: true })}
-              disabled={orderItems.length === 0}
-            >
-              🏷️ Этикетки Godex (100×40)
-            </Button>
-            <Button
-              type="primary"
-              icon={<DownloadOutlined />}
-              loading={packageDownloading}
-              onClick={handleDownloadPackageZip}
-              disabled={orderItems.length === 0}
-              style={{ background: '#10b981', borderColor: '#10b981' }}
-            >
-              📦 Полный пакет (ZIP)
-            </Button>
-            <Button
-              icon={<CalculatorOutlined style={{ color: '#7c3aed' }} />}
-              onClick={() => {
-                if (selectedOrder) {
-                  setMaterialsModalOrderIds([selectedOrder.id])
-                  setIsMaterialsModalOpen(true)
-                }
-              }}
-              disabled={orderItems.length === 0}
-            >
-              📊 Ведомость материалов
-            </Button>
-            <Button
-              icon={<AppstoreOutlined style={{ color: '#0ea5e9' }} />}
-              onClick={() => navigate(`/steklo?order_id=${selectedOrder.id}`)}
-            >
-              🪟 Стеклопакеты
-            </Button>
-          </Space>
-        }
       >
         {selectedOrder && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* Верхняя выделенная панель выгрузки документов и экспорта */}
+            <Card
+              size="small"
+              style={{ background: '#f8fafc', borderColor: '#cbd5e1', borderRadius: 8, boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}
+              styles={{ body: { padding: '10px 14px' } }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
+                <Space wrap size={8}>
+                  <Typography.Text strong style={{ fontSize: 13, color: '#334155', marginRight: 4 }}>
+                    📁 Документы заказа:
+                  </Typography.Text>
+                  <Button
+                    icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
+                    loading={kpDownloading}
+                    onClick={handleOpenKpModal}
+                    disabled={orderItems.length === 0}
+                  >
+                    📄 Сводное КП (.xlsx)
+                  </Button>
+                  <Button
+                    icon={<FileExcelOutlined style={{ color: '#2563eb' }} />}
+                    loading={naryadsDownloading}
+                    onClick={handleDownloadNaryadsZip}
+                    disabled={orderItems.length === 0}
+                  >
+                    📋 Наряды в цех (.zip)
+                  </Button>
+                  <Button
+                    icon={<FileWordOutlined style={{ color: '#2563eb' }} />}
+                    loading={pasportsDownloading}
+                    onClick={handleDownloadPasportsZip}
+                    disabled={orderItems.length === 0}
+                  >
+                    📜 Паспорта (.zip)
+                  </Button>
+                  <Button
+                    icon={<TagOutlined style={{ color: '#d97706' }} />}
+                    onClick={() => setLabelModalData({ open: true, item: orderItems[0], isBatch: true })}
+                    disabled={orderItems.length === 0}
+                  >
+                    🏷️ Этикетки Godex (100×40)
+                  </Button>
+                  <Button
+                    type="primary"
+                    icon={<DownloadOutlined />}
+                    loading={packageDownloading}
+                    onClick={handleDownloadPackageZip}
+                    disabled={orderItems.length === 0}
+                    style={{ background: '#10b981', borderColor: '#10b981' }}
+                  >
+                    📦 Полный пакет (ZIP)
+                  </Button>
+                </Space>
+
+                <Space size={8}>
+                  <Button
+                    icon={<CalculatorOutlined style={{ color: '#7c3aed' }} />}
+                    onClick={() => {
+                      if (selectedOrder) {
+                        setMaterialsModalOrderIds([selectedOrder.id])
+                        setIsMaterialsModalOpen(true)
+                      }
+                    }}
+                    disabled={orderItems.length === 0}
+                  >
+                    📊 Ведомость
+                  </Button>
+                  <Button
+                    icon={<AppstoreOutlined style={{ color: '#0ea5e9' }} />}
+                    onClick={() => navigate(`/steklo?order_id=${selectedOrder.id}`)}
+                  >
+                    🪟 Стеклопакеты
+                  </Button>
+                </Space>
+              </div>
+            </Card>
+
             {/* Панель сводки */}
             <Row gutter={12}>
               <Col span={6}>
@@ -799,6 +813,7 @@ export default function OrdersPage() {
               loading={loadingItems}
               pagination={false}
               size="small"
+              scroll={{ x: 1020 }}
               columns={[
                 { title: '№', dataIndex: 'item_number', width: 45 },
                 {
@@ -858,25 +873,24 @@ export default function OrdersPage() {
                   ),
                 },
                 {
-                  title: '',
-                  width: 190,
+                  title: 'Действия',
+                  key: 'actions',
+                  width: 270,
+                  fixed: 'right',
                   render: (_: any, r: any) => (
-                    <Space size={4}>
-                      <Tooltip title="Пересчитать и скорректировать дверь в калькуляторе">
+                    <Space size={3}>
+                      <Tooltip title="Пересчитать дверь в калькуляторе">
                         <Button
                           size="small"
                           type="primary"
                           ghost
-                          icon={<CalculatorOutlined />}
+                          icon={<CalculatorOutlined style={{ color: '#2563eb' }} />}
                           onClick={() => navigate(`/calculator?order_id=${selectedOrder.id}&item_id=${r.id}`)}
-                        >
-                          Пересчитать
-                        </Button>
+                        />
                       </Tooltip>
                       <Tooltip title="Быстро клонировать позицию (сменить размер/сторону)">
                         <Button
                           size="small"
-                          type="text"
                           icon={<CopyOutlined style={{ color: '#1890ff' }} />}
                           onClick={() => setCloneModalData({ open: true, item: r })}
                         />
@@ -884,7 +898,6 @@ export default function OrdersPage() {
                       <Tooltip title="Интерактивная схема полотна (сдвиг окна / решеток мышью)">
                         <Button
                           size="small"
-                          type="text"
                           icon={<PictureOutlined style={{ color: '#10b981' }} />}
                           onClick={() => navigate(`/door-scheme?context=order_item:${r.id}&params=${encodeURIComponent(JSON.stringify(r.params))}&order_id=${selectedOrder.id}`)}
                         />
@@ -892,15 +905,13 @@ export default function OrdersPage() {
                       <Tooltip title="Изменить наименование / маркировку клиента">
                         <Button
                           size="small"
-                          type="text"
-                          icon={<EditOutlined style={{ color: '#2563eb' }} />}
+                          icon={<EditOutlined style={{ color: '#475569' }} />}
                           onClick={handleOpenKpModal}
                         />
                       </Tooltip>
                       <Tooltip title="Скачать наряд на производство этой двери (.xlsx)">
                         <Button
                           size="small"
-                          type="text"
                           icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
                           onClick={() => handleDownloadItemNaryad(r.id, r.item_number)}
                         />
@@ -908,7 +919,6 @@ export default function OrdersPage() {
                       <Tooltip title="Скачать паспорт качества этой двери (.docx)">
                         <Button
                           size="small"
-                          type="text"
                           icon={<FileWordOutlined style={{ color: '#2563eb' }} />}
                           onClick={() => handleDownloadItemPasport(r.id, r.item_number)}
                         />
@@ -916,7 +926,6 @@ export default function OrdersPage() {
                       <Tooltip title="Термоэтикетка 100х40 (Godex 500)">
                         <Button
                           size="small"
-                          type="text"
                           icon={<TagOutlined style={{ color: '#d97706' }} />}
                           onClick={() => setLabelModalData({ open: true, item: r, isBatch: false })}
                         />
@@ -927,7 +936,7 @@ export default function OrdersPage() {
                         okText="Да"
                         cancelText="Нет"
                       >
-                        <Button size="small" danger type="text" icon={<DeleteOutlined />} />
+                        <Button size="small" danger icon={<DeleteOutlined />} />
                       </Popconfirm>
                     </Space>
                   ),
