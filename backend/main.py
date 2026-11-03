@@ -28,6 +28,7 @@ if os.path.exists(_env_path):
 import database as db
 from backend.auth import authenticate, create_access_token, get_current_user, require_admin
 from backend.routers import (
+    bitrix,
     calculator_pp,
     door_prices,
     door_scheme,
@@ -60,6 +61,7 @@ app.include_router(door_scheme.router)
 app.include_router(labels.router)
 app.include_router(steklo.router)
 app.include_router(door_prices.router)
+app.include_router(bitrix.router)
 
 
 class LoginResponse(BaseModel):

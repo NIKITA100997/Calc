@@ -17,6 +17,7 @@ import {
   InputNumber,
   Row,
   Col,
+  Tooltip,
 } from 'antd'
 import {
   KeyOutlined,
@@ -28,7 +29,10 @@ import {
   SafetyCertificateOutlined,
   DollarOutlined,
   EyeOutlined,
+  ApiOutlined,
+  CheckCircleOutlined,
 } from '@ant-design/icons'
+import { api } from '../api' 
 import {
   authApi,
   doorPricesApi,
@@ -55,6 +59,17 @@ export default function AdminPage() {
   // --- Раздел 2: Права ролей ---
   const [permissionsMap, setPermissionsMap] = useState<Record<string, UserPermissions>>({})
   const [savingPermissions, setSavingPermissions] = useState(false)
+
+  // --- Раздел 4: Интеграция Bitrix24 ---
+  const [bxWebhook, setBxWebhook] = useState('')
+  const [bxStage, setBxStage] = useState('')
+  const [bxNotifyUser, setBxNotifyUser] = useState('')
+  const [bxLastSync, setBxLastSync] = useState('')
+  const [bxTesting, setBxTesting] = useState(false)
+  const [bxSaving, setBxSaving] = useState(false)
+  const [bxProfile, setBxProfile] = useState<any>(null)
+  const [bxRecentDeals, setBxRecentDeals] = useState<any[]>([])
+  const [bxLoadingDeals, setBxLoadingDeals] = useState(false)
 
   // --- Раздел 3: Прайсы дверей ---
   const [categories, setCategories] = useState<DoorPriceCategory[]>([])
@@ -85,6 +100,12 @@ export default function AdminPage() {
         }
       }
       setEditedPrices(initial)
+      api.get('/api/bitrix/settings').then((res) => {
+        setBxWebhook(res.data?.webhook_url || '')
+        setBxStage(res.data?.stage_id_proschet || '')
+        setBxNotifyUser(res.data?.notify_user_id || '')
+        setBxLastSync(res.data?.last_sync_at || '')
+      }).catch(console.error)
     } catch (err: any) {
       message.error('Ошибка загрузки данных администратора: ' + (err.response?.data?.detail || err.message))
     } finally {
@@ -621,6 +642,176 @@ export default function AdminPage() {
     )
   }
 
+  const handleTestBitrixConnection = async () => {
+    setBxTesting(true)
+    try {
+      const res = await api.post('/api/bitrix/test-connection')
+      setBxProfile(res.data?.profile || {})
+      message.success('Соединение с Bitrix24 успешно подтверждено!')
+      loadRecentBitrixDeals()
+    } catch (e: any) {
+      message.error(`Ошибка проверки связи: ${e.response?.data?.detail || e.message || e}`)
+      setBxProfile(null)
+    } finally {
+      setBxTesting(false)
+    }
+  }
+
+  const loadRecentBitrixDeals = async () => {
+    setBxLoadingDeals(true)
+    try {
+      const res = await api.get('/api/bitrix/recent-deals?limit=15')
+      setBxRecentDeals(res.data?.deals || [])
+    } catch (e) {
+      console.error(e)
+    } finally {
+      setBxLoadingDeals(false)
+    }
+  }
+
+  const handleSaveBitrixSettings = async () => {
+    setBxSaving(true)
+    try {
+      await api.post('/api/bitrix/settings', {
+        webhook_url: bxWebhook,
+        stage_id_proschet: bxStage,
+        notify_user_id: bxNotifyUser,
+      })
+      message.success('Настройки интеграции с Bitrix24 сохранены')
+    } catch (e: any) {
+      message.error(`Ошибка сохранения: ${e.response?.data?.detail || e.message || e}`)
+    } finally {
+      setBxSaving(false)
+    }
+  }
+
+  const renderBitrixTab = () => {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <Card
+          title={
+            <Space>
+              <ApiOutlined style={{ color: '#ea580c' }} />
+              <span>Параметры входящего вебхука Bitrix24</span>
+            </Space>
+          }
+          extra={
+            <Space>
+              <Button icon={<CheckCircleOutlined />} onClick={handleTestBitrixConnection} loading={bxTesting}>
+                Проверить соединение
+              </Button>
+              <Button type="primary" icon={<SaveOutlined />} onClick={handleSaveBitrixSettings} loading={bxSaving}>
+                Сохранить настройки
+              </Button>
+            </Space>
+          }
+        >
+          <Paragraph type="secondary" style={{ fontSize: 13 }}>
+            Интеграция работает через защищенный входящий вебхук Bitrix24 (без необходимости платных тарифов и сложных приложений).
+            При нажатии «Загрузить из Bitrix24» система опрашивает сделки в стадии просчёта и создает заказы в калькуляторе.
+          </Paragraph>
+
+          <Row gutter={16}>
+            <Col span={14}>
+              <Form layout="vertical">
+                <Form.Item label="Входящий вебхук Bitrix24 (URL):" help="Формат: https://ваш-портал.bitrix24.ru/rest/1/ключ/">
+                  <Input.Password
+                    value={bxWebhook}
+                    onChange={(e) => setBxWebhook(e.target.value)}
+                    placeholder="https://bdk31.bitrix24.ru/rest/1/xxxxxxxxxxxx/"
+                  />
+                </Form.Item>
+                <Row gutter={12}>
+                  <Col span={12}>
+                    <Form.Item label="STAGE_ID стадии «Просчёт»:" help="ID стадии в Bitrix (например: PREPARATION или C6:NEW)">
+                      <Input
+                        value={bxStage}
+                        onChange={(e) => setBxStage(e.target.value)}
+                        placeholder="PREPARATION"
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={12}>
+                    <Form.Item label="ID пользователя для уведомлений:" help="ID сотрудника в Bitrix24 (например: 1)">
+                      <Input
+                        value={bxNotifyUser}
+                        onChange={(e) => setBxNotifyUser(e.target.value)}
+                        placeholder="1"
+                      />
+                    </Form.Item>
+                  </Col>
+                </Row>
+              </Form>
+            </Col>
+
+            <Col span={10}>
+              <Card size="small" style={{ background: '#f8fafc', height: '100%' }}>
+                <Title level={5} style={{ marginTop: 0 }}>Статус подключения</Title>
+                {bxProfile ? (
+                  <Space orientation="vertical" size={4}>
+                    <div><Tag color="green">Соединение активно</Tag></div>
+                    <div>Пользователь: <b>{bxProfile.NAME} {bxProfile.LAST_NAME}</b> (ID: {bxProfile.ID})</div>
+                    <div>Администратор: {bxProfile.ADMIN ? 'Да (полные права)' : 'Нет'}</div>
+                    {bxLastSync && <div style={{ fontSize: 12, color: '#64748b' }}>Посл. синхронизация: {bxLastSync}</div>}
+                  </Space>
+                ) : (
+                  <Text type="secondary">Нажмите «Проверить соединение», чтобы запросить профиль владельца вебхука из Bitrix24.</Text>
+                )}
+              </Card>
+            </Col>
+          </Row>
+        </Card>
+
+        {/* Таблица последних сделок из Bitrix24 для быстрой настройки стадии */}
+        <Card
+          size="small"
+          title={
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Последние сделки из CRM Bitrix24 (подсказка для выбора STAGE_ID)</span>
+              <Button size="small" icon={<ReloadOutlined />} onClick={loadRecentBitrixDeals} loading={bxLoadingDeals}>
+                Обновить список сделок
+              </Button>
+            </div>
+          }
+        >
+          <Table
+            dataSource={bxRecentDeals}
+            rowKey="ID"
+            size="small"
+            pagination={{ pageSize: 8 }}
+            loading={bxLoadingDeals}
+            columns={[
+              { title: 'ID', dataIndex: 'ID', width: 80, render: (id: string) => <Tag color="orange">#{id}</Tag> },
+              { title: 'Название сделки', dataIndex: 'TITLE', render: (t: string) => <b>{t}</b> },
+              {
+                title: 'Стадия (STAGE_ID)',
+                dataIndex: 'STAGE_ID',
+                width: 170,
+                render: (st: string) => (
+                  <Tooltip title="Нажмите, чтобы подставить этот STAGE_ID в настройку выше">
+                    <Tag
+                      color="blue"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => {
+                        setBxStage(st)
+                        message.info(`Подставлен STAGE_ID: ${st}`)
+                      }}
+                    >
+                      {st}
+                    </Tag>
+                  </Tooltip>
+                ),
+              },
+              { title: 'Воронка (CATEGORY_ID)', dataIndex: 'CATEGORY_ID', width: 140, render: (c: string) => c ? `Воронка №${c}` : 'Основная' },
+              { title: 'ID Компании', dataIndex: 'COMPANY_ID', width: 110, render: (cid: string) => cid ? `Комп. #${cid}` : <span style={{ color: '#cbd5e1' }}>—</span> },
+              { title: 'Изменена', dataIndex: 'DATE_MODIFY', width: 150, render: (d: string) => d ? d.replace('T', ' ').substring(0, 16) : '—' },
+            ]}
+          />
+        </Card>
+      </div>
+    )
+  }
+
   const mainTabs = [
     {
       key: 'users',
@@ -648,6 +839,15 @@ export default function AdminPage() {
         </span>
       ),
       children: renderPricesTab(),
+    },
+    {
+      key: 'bitrix',
+      label: (
+        <span>
+          <ApiOutlined /> 🔗 Интеграция с Bitrix24
+        </span>
+      ),
+      children: renderBitrixTab(),
     },
   ]
 

@@ -36,7 +36,10 @@ import {
   FileWordOutlined,
   TagOutlined,
   AppstoreOutlined,
-} from '@ant-design/icons'
+  SyncOutlined,
+  SendOutlined,
+  LinkOutlined,
+} from '@ant-design/icons' 
 import LabelPrintModal from '../components/LabelPrintModal'
 import MaterialsSummaryModal from '../components/MaterialsSummaryModal'
 import ClonePositionModal from '../components/ClonePositionModal'
@@ -93,6 +96,12 @@ export default function OrdersPage() {
   const [naryadsDownloading, setNaryadsDownloading] = useState(false)
   const [pasportsDownloading, setPasportsDownloading] = useState(false)
   const [kpDownloading, setKpDownloading] = useState(false)
+  const [bitrixSyncing, setBitrixSyncing] = useState(false)
+  const [pushingToBitrix, setPushingToBitrix] = useState(false)
+  const [isLinkDealModalOpen, setIsLinkDealModalOpen] = useState(false)
+  const [manualDealId, setManualDealId] = useState('')
+  const [recentDeals, setRecentDeals] = useState<any[]>([])
+  const [loadingRecentDeals, setLoadingRecentDeals] = useState(false)
   const [isKpModalOpen, setIsKpModalOpen] = useState(false)
   const [kpItemsData, setKpItemsData] = useState<any[]>([])
   const [kpSaving, setKpSaving] = useState(false)
@@ -358,6 +367,71 @@ export default function OrdersPage() {
     }
   }
 
+  // Синхронизация заказов из Bitrix24
+  const handleBitrixSync = async () => {
+    setBitrixSyncing(true)
+    try {
+      const res = await api.post('/api/bitrix/sync')
+      const data = res.data?.result || {}
+      const createdCount = data.created?.length || 0
+      if (createdCount > 0) {
+        message.success(`Успешно импортировано ${createdCount} новых сделок из Bitrix24!`)
+      } else {
+        message.info(`Сделок в стадии «Просчёт» найдено: ${data.found_total || 0}. Новых для импорта нет.`)
+      }
+      await loadOrders()
+    } catch (e: any) {
+      message.error(`Ошибка синхронизации с Bitrix24: ${e.response?.data?.detail || e.message || e}`)
+    } finally {
+      setBitrixSyncing(false)
+    }
+  }
+
+  const openLinkDealModal = async () => {
+    setManualDealId(selectedOrder?.bitrix_deal_id || '')
+    setIsLinkDealModalOpen(true)
+    setLoadingRecentDeals(true)
+    try {
+      const res = await api.get('/api/bitrix/recent-deals?limit=15')
+      setRecentDeals(res.data?.deals || [])
+    } catch (e) {
+      console.error(e)
+    } finally {
+      setLoadingRecentDeals(false)
+    }
+  }
+
+  const handleLinkDealSubmit = async () => {
+    if (!selectedOrder || !manualDealId.trim()) return
+    try {
+      await api.post(`/api/bitrix/orders/${selectedOrder.id}/link`, { deal_id: manualDealId.trim() })
+      message.success(`Заказ #${selectedOrder.id} успешно привязан к сделке Bitrix24 #${manualDealId}`)
+      setIsLinkDealModalOpen(false)
+      await openOrderDrawer(selectedOrder.id)
+      await loadOrders()
+    } catch (e: any) {
+      message.error(`Ошибка привязки сделки: ${e.response?.data?.detail || e.message || e}`)
+    }
+  }
+
+  // Отправка суммы и файла КП в сделку Bitrix24
+  const handlePushToBitrix = async () => {
+    if (!selectedOrder) return
+    if (!selectedOrder.bitrix_deal_id) {
+      openLinkDealModal()
+      return
+    }
+    setPushingToBitrix(true)
+    try {
+      const res = await api.post(`/api/bitrix/orders/${selectedOrder.id}/push`)
+      message.success(res.data?.message || 'Сумма и файл КП успешно переданы в Bitrix24!')
+    } catch (e: any) {
+      message.error(`Ошибка отправки в Bitrix24: ${e.response?.data?.detail || e.message || e}`)
+    } finally {
+      setPushingToBitrix(false)
+    }
+  }
+
   // Скачивание единого ZIP-архива со всеми нарядами в цех (.xlsx)
   const handleDownloadNaryadsZip = async () => {
     if (!selectedOrder) return
@@ -416,6 +490,22 @@ export default function OrdersPage() {
       key: 'invoice_num',
       width: 110,
       render: (v: string) => v ? <Tag color="blue">{v}</Tag> : <span style={{ color: '#94a3b8' }}>—</span>,
+    },
+    {
+      title: 'Сделка Bitrix',
+      dataIndex: 'bitrix_deal_id',
+      key: 'bitrix_deal_id',
+      width: 130,
+      render: (dealId: string) => dealId ? (
+        <a
+          href={`https://bdk31.bitrix24.ru/crm/deal/details/${dealId}/`}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Tag color="orange" style={{ cursor: 'pointer' }}>CRM #{dealId}</Tag>
+        </a>
+      ) : <span style={{ color: '#cbd5e1' }}>—</span>,
     },
     {
       title: 'Название заказа / Объект',
@@ -518,6 +608,14 @@ export default function OrdersPage() {
         </div>
 
         <Space>
+          <Button
+            icon={<SyncOutlined />}
+            onClick={handleBitrixSync}
+            loading={bitrixSyncing}
+            style={{ borderColor: '#f97316', color: '#c2410c' }}
+          >
+            🔄 Загрузить из Bitrix24
+          </Button>
           <Button icon={<ReloadOutlined />} onClick={loadOrders} loading={loading}>
             Обновить
           </Button>
@@ -625,11 +723,26 @@ export default function OrdersPage() {
       <Drawer
         title={
           selectedOrder ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 16, fontWeight: 700 }}>Заказ #{selectedOrder.id}: {selectedOrder.title}</span>
               <Tag color={STAGE_LABELS[selectedOrder.stage]?.color} style={{ fontSize: 12 }}>
                 {STAGE_LABELS[selectedOrder.stage]?.label}
               </Tag>
+              {selectedOrder.bitrix_deal_id ? (
+                <a
+                  href={`https://bdk31.bitrix24.ru/crm/deal/details/${selectedOrder.bitrix_deal_id}/`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Tag color="orange" icon={<LinkOutlined />} style={{ cursor: 'pointer' }}>
+                    Сделка Bitrix #{selectedOrder.bitrix_deal_id}
+                  </Tag>
+                </a>
+              ) : (
+                <Button size="small" type="dashed" icon={<LinkOutlined />} onClick={openLinkDealModal}>
+                  Привязать к сделке Bitrix
+                </Button>
+              )}
             </div>
           ) : 'Заказ'
         }
@@ -690,6 +803,15 @@ export default function OrdersPage() {
                     style={{ background: '#10b981', borderColor: '#10b981' }}
                   >
                     📦 Полный пакет (ZIP)
+                  </Button>
+                  <Button
+                    icon={<SendOutlined style={{ color: '#ea580c' }} />}
+                    loading={pushingToBitrix}
+                    onClick={handlePushToBitrix}
+                    disabled={orderItems.length === 0}
+                    style={{ borderColor: '#fdba74' }}
+                  >
+                    📤 Отправить КП в Bitrix
                   </Button>
                 </Space>
 
@@ -946,6 +1068,58 @@ export default function OrdersPage() {
           </div>
         )}
       </Drawer>
+
+      {/* Модальное окно привязки заказа к сделке Bitrix24 */}
+      <Modal
+        title="🔗 Привязка заказа к сделке Bitrix24"
+        open={isLinkDealModalOpen}
+        onCancel={() => setIsLinkDealModalOpen(false)}
+        onOk={handleLinkDealSubmit}
+        okText="Сохранить привязку"
+        cancelText="Отмена"
+      >
+        <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
+          Укажите ID сделки из CRM Bitrix24 (например, <b>1720</b>). После привязки вы сможете в 1 клик выгружать сумму и коммерческое предложение прямо в таймлайн сделки.
+        </Typography.Paragraph>
+        <Form.Item label="ID сделки Bitrix24:">
+          <Input
+            placeholder="Например: 1720"
+            value={manualDealId}
+            onChange={(e) => setManualDealId(e.target.value)}
+          />
+        </Form.Item>
+        {loadingRecentDeals ? (
+          <Typography.Text type="secondary">Загрузка последних сделок из Bitrix...</Typography.Text>
+        ) : recentDeals.length > 0 ? (
+          <div>
+            <Typography.Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+              Последние сделки из воронки Bitrix:
+            </Typography.Text>
+            <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid #f1f5f9', borderRadius: 6 }}>
+              {recentDeals.map((d: any) => (
+                <div
+                  key={d.ID}
+                  onClick={() => setManualDealId(String(d.ID))}
+                  style={{
+                    padding: '6px 10px',
+                    borderBottom: '1px solid #f1f5f9',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    background: manualDealId === String(d.ID) ? '#eff6ff' : 'transparent',
+                  }}
+                >
+                  <span style={{ fontSize: 13, fontWeight: manualDealId === String(d.ID) ? 600 : 400 }}>
+                    #{d.ID} · {d.TITLE}
+                  </span>
+                  <Tag color="blue">{d.STAGE_ID}</Tag>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </Modal>
 
       {/* Модальное окно утверждения КП и дат производства */}
       <Modal
