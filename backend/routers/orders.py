@@ -9,6 +9,7 @@ from urllib.parse import quote
 import copy
 import io
 import json
+import re
 import os
 import sys
 import zipfile
@@ -432,12 +433,15 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
         sp = round(it.get("unit_price", 0))
 
         panels = door_params.get("panels", it.get("panels", 1))
-        cls_name = pg.get_door_designation(door_params, include_dims=True)
+        cls_name = pg.get_door_designation(door_params, include_dims=False)
         box_t = float(door_params.get("box_metal_thickness") or door_params.get("metal_thickness", 1.2))
         leaf_t = float(door_params.get("leaf_metal_thickness") or door_params.get("metal_thickness", 1.2))
         mt_str = f"{box_t:.1f}/{leaf_t:.1f}".replace(".", ",")
 
-        our_title = it.get("door_description") or cls_name
+        raw_desc = (it.get("door_description") or "").strip()
+        # Убираем габаритные размеры из названия, так как они вынесены в отдельные столбцы
+        clean_desc = re.sub(r'[-\s]?\d{3,4}\s*[xх✕×]\s*\d{3,4}(?:\s*\(.*?\))?$', '', raw_desc).strip()
+        our_title = clean_desc or cls_name
         client_mark = (it.get("client_marking") or "").strip()
 
         # Наличник
