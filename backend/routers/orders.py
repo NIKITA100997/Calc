@@ -32,11 +32,17 @@ from backend.services import materials_summary as ms
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
 
-KP_TEMPLATE_PATH = os.path.join(
+KP_TEMPLATE_BASE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "Шаблоны",
     "КП шаблон новый.xlsx",
 )
+KP_TEMPLATE_WITH_MARKING = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "Шаблоны",
+    "КП шаблон с маркировкой.xlsx",
+)
+KP_TEMPLATE_PATH = KP_TEMPLATE_BASE
 KP_SHEET_NAME = "КП"
 
 
@@ -365,49 +371,71 @@ def approve_order(order_id: int, data: ApproveOrderIn):
 
 
 def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
-    """Генерирует заполненную книгу Excel КП со всеми позициями заказа."""
-    wb = openpyxl.load_workbook(KP_TEMPLATE_PATH, data_only=False)
+    """
+    Генерирует заполненную книгу Excel КП со всеми позициями заказа.
+    Выбирает подходящий шаблон:
+      - 'КП шаблон с маркировкой.xlsx' (23 колонки), если хотя бы у одной позиции есть маркировка клиента.
+      - 'КП шаблон новый.xlsx' (22 колонки), если маркировок нет (базовый компактный вид).
+    """
+    has_client_marking = any(bool((it.get("client_marking") or "").strip()) for it in items)
+    template_path = KP_TEMPLATE_WITH_MARKING if has_client_marking else KP_TEMPLATE_BASE
+
+    wb = openpyxl.load_workbook(template_path, data_only=False)
     ws = wb[KP_SHEET_NAME] if KP_SHEET_NAME in wb.sheetnames else wb.active
 
-    # Заполняем реквизиты шапки
+    # Заполняем реквизиты шапки (строки 2-8)
     c_name = order.get("client_name") or order.get("client_display_name") or "Покупатель"
     inv_num = order.get("invoice_num") or f"З-{order['id']}"
     now_str = datetime.now().strftime("%d.%m.%Y")
-
     contract_info = f" (Договор: {order['contract_num']})" if order.get("contract_num") else ""
-    ws["B7"] = f"№ {inv_num}{contract_info} от {now_str} г."
-    ws["D9"] = c_name
-    ws["D10"] = order.get("notes") or "Поставка противопожарных и металлических конструкций"
 
-    # Проверяем: есть ли хотя бы у одной позиции пометка / маркировка клиента
-    has_client_marking = any(bool((it.get("client_marking") or "").strip()) for it in items)
+    # B2: Заголовок КП
+    ws["B2"] = f"Коммерческое предложение № {inv_num}{contract_info} от {now_str} г."
 
-    if has_client_marking:
-        ws.insert_cols(4)
-        ws.column_dimensions['D'].width = 24
-        ref_cell = ws['C11']
-        header_cell = ws['D11']
-        header_cell.value = "Маркировка / пометка\nклиента"
-        header_cell.font = copy.copy(ref_cell.font)
-        header_cell.fill = copy.copy(ref_cell.fill)
-        header_cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
-        header_cell.border = copy.copy(ref_cell.border)
-        ws.merge_cells('D11:D14')
+    # B6: Покупатель
+    ws["B6"] = f"Покупатель: {c_name}"
 
-    # Заполняем позиции (начиная со строки 15)
+    # B7: Примечание к заказу (если есть)
+    if order.get("notes"):
+        ws["B7"] = f"Основание / Примечание: {order['notes']}"
+
     start_row = 15
+    items_count = len(items)
+
+    # Если позиций больше 12 (встроенный лимит шаблона), добавляем строки перед ИТОГО (строка 27)
+    if items_count > 12:
+        extra = items_count - 12
+        ws.insert_rows(27, amount=extra)
+        side_cols = ("K", "L") if has_client_marking else ("J", "K")
+        max_c = 24 if has_client_marking else 23
+        for i in range(extra):
+            r = 27 + i
+            for c in range(2, max_c + 1):
+                cl = openpyxl.utils.get_column_letter(c)
+                src_cell = ws[f"{cl}26"]
+                dst_cell = ws[f"{cl}{r}"]
+                dst_cell.font = copy.copy(src_cell.font)
+                dst_cell.fill = copy.copy(src_cell.fill)
+                dst_cell.border = copy.copy(src_cell.border)
+                dst_cell.alignment = copy.copy(src_cell.alignment)
+                dst_cell.number_format = src_cell.number_format
+            ws.merge_cells(f"{side_cols[0]}{r}:{side_cols[1]}{r}")
+        total_row = 27 + extra
+    else:
+        total_row = 27
+
+    # Заполняем позиции
     for idx, it in enumerate(items):
         row = start_row + idx
         door_params = it.get("params") or {}
         qty = it.get("quantity", 1)
-        price = it.get("unit_price", 0)
-        sp = round(price)
-        total_p = sp * qty
+        sp = round(it.get("unit_price", 0))
 
         panels = door_params.get("panels", it.get("panels", 1))
         cls_name = pg.get_door_designation(door_params, include_dims=True)
-        box_t = door_params.get("box_metal_thickness") or door_params.get("metal_thickness", 1.2)
-        leaf_t = door_params.get("leaf_metal_thickness") or door_params.get("metal_thickness", 1.2)
+        box_t = float(door_params.get("box_metal_thickness") or door_params.get("metal_thickness", 1.2))
+        leaf_t = float(door_params.get("leaf_metal_thickness") or door_params.get("metal_thickness", 1.2))
+        mt_str = f"{box_t:.1f}/{leaf_t:.1f}".replace(".", ",")
 
         our_title = it.get("door_description") or cls_name
         client_mark = (it.get("client_marking") or "").strip()
@@ -417,30 +445,42 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
             w_z = door_params.get("nalichnik_width_zamkovaya", 60)
             w_v = door_params.get("nalichnik_width_verhniy", 60)
             w_p = door_params.get("nalichnik_width_petlevaya", 60)
-            nal_str = f"{w_z}/{w_v}/{w_p}"
+            nal_str = f"Сверху {w_v} Правый {w_z} Левый {w_p}"
             if door_params.get("has_nizhnik"):
-                nal_str += f"/{door_params.get('nalichnik_width_nizhniy', 60)}"
+                nal_str += f" Низ {door_params.get('nalichnik_width_nizhniy', 60)}"
             if door_params.get("nalichnik_zinc"):
                 nal_str += " (оцинк.)"
         else:
             nal_str = "Без наличника"
 
-        threshold_val = calc.THRESHOLD_LABELS.get(door_params.get("threshold"), "Стандартный")
+        threshold_val = calc.THRESHOLD_LABELS.get(door_params.get("threshold"), "стандартный").lower()
         color_val = f"RAL {door_params.get('color_ral', '7035')}"
 
-        has_glazing = door_params.get("glazing_type") and door_params.get("glazing_type") != "none"
-        if has_glazing:
-            glass_dim = f"{door_params.get('glass_width', 300)}×{door_params.get('glass_height', 500)}"
-            glass_desc = str(door_params.get("glazing_type"))
+        glazing_type = door_params.get("glazing_type", "none")
+        if glazing_type and glazing_type != "none":
+            gw = door_params.get("glass_width", 300)
+            gh = door_params.get("glass_height", 500)
+            glass_dim1 = f"{gw}×{gh}"
+            glass_desc = str(glazing_type)
         else:
-            glass_dim = "Глухая"
-            glass_desc = "—"
+            glass_dim1 = None
+            glass_desc = None
+
+        glazing2_type = door_params.get("glazing2_type", "none") if panels == 2 else "none"
+        if glazing2_type and glazing2_type != "none":
+            g2w = door_params.get("glass2_width", 300)
+            g2h = door_params.get("glass2_height", 500)
+            glass_dim2 = f"{g2w}×{g2h}"
+        else:
+            glass_dim2 = None
 
         lock_name = calc.LOCK_LABELS.get(door_params.get("lock"), str(door_params.get("lock", "Apecs 1900")))
         handle_name = calc.HANDLE_LABELS.get(door_params.get("handle"), str(door_params.get("handle", "Apecs H")))
         cyl_name = calc.CYLINDER_LABELS.get(door_params.get("cylinder"), str(door_params.get("cylinder", "к/к 40*40")))
         furn_str = f"{lock_name}, {handle_name}, {cyl_name}"
-        closer_str = calc.CLOSER_LABELS.get(door_params.get("closer"), "Без доводчика")
+
+        closer = door_params.get("closer", "none")
+        closer_str = "нет" if closer == "none" else calc.CLOSER_LABELS.get(closer, "навесной").lower()
 
         # Примечания
         notes_arr = []
@@ -448,74 +488,80 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
             notes_arr.append(f"Вент. решётка {door_params.get('vent_width_mm', 300)}×{door_params.get('vent_height_mm', 150)}")
         if it.get("notes"):
             notes_arr.append(it["notes"])
-        notes_str = "; ".join(notes_arr) if notes_arr else "—"
+        notes_str = "; ".join(notes_arr) if notes_arr else "монтажные уши в комплекте"
+
+        h_val = door_params.get("height", it.get("height", 2100))
+        w_val = door_params.get("width", it.get("width", 900))
+        w_leaf = door_params.get("working_leaf_width", "") if panels == 2 else None
+        pos_outer = "ДА" if door_params.get("opening") == "outer" else None
+        pos_inner = "ДА" if door_params.get("opening") == "inner" else None
+        side_val = "правая" if door_params.get("opening_side") == "right" else "левая"
 
         if has_client_marking:
             ws[f"B{row}"] = idx + 1
             ws[f"C{row}"] = our_title
             ws[f"D{row}"] = client_mark
-            ws[f"E{row}"] = f"{box_t}/{leaf_t}"
-            ws[f"F{row}"] = door_params.get("height", it.get("height", 2100))
-            ws[f"G{row}"] = door_params.get("width", it.get("width", 900))
-            ws[f"H{row}"] = door_params.get("working_leaf_width", "") if panels == 2 else ""
-            ws[f"I{row}"] = "ДА" if door_params.get("opening") == "outer" else ""
-            ws[f"J{row}"] = "ДА" if door_params.get("opening") == "inner" else ""
-            ws[f"K{row}"] = "Правая" if door_params.get("opening_side") == "right" else "Левая"
+            ws[f"E{row}"] = mt_str
+            ws[f"F{row}"] = h_val
+            ws[f"G{row}"] = w_val
+            ws[f"H{row}"] = w_leaf
+            ws[f"I{row}"] = pos_outer
+            ws[f"J{row}"] = pos_inner
+            ws[f"K{row}"] = side_val
             ws[f"M{row}"] = nal_str
             ws[f"N{row}"] = threshold_val
             ws[f"O{row}"] = color_val
-            ws[f"P{row}"] = glass_dim
-            ws[f"R{row}"] = glass_desc
-            ws[f"S{row}"] = furn_str
-            ws[f"T{row}"] = closer_str
-            ws[f"U{row}"] = notes_str
-            ws[f"V{row}"] = qty
-            ws[f"W{row}"] = sp
-            ws[f"X{row}"] = total_p
-        else:
-            ws[f"B{row}"] = idx + 1
-            ws[f"C{row}"] = our_title
-            ws[f"D{row}"] = f"{box_t}/{leaf_t}"
-            ws[f"E{row}"] = door_params.get("height", it.get("height", 2100))
-            ws[f"F{row}"] = door_params.get("width", it.get("width", 900))
-            ws[f"G{row}"] = door_params.get("working_leaf_width", "") if panels == 2 else ""
-            ws[f"H{row}"] = "ДА" if door_params.get("opening") == "outer" else ""
-            ws[f"I{row}"] = "ДА" if door_params.get("opening") == "inner" else ""
-            ws[f"J{row}"] = "Правая" if door_params.get("opening_side") == "right" else "Левая"
-            ws[f"L{row}"] = nal_str
-            ws[f"M{row}"] = threshold_val
-            ws[f"N{row}"] = color_val
-            ws[f"O{row}"] = glass_dim
-            ws[f"Q{row}"] = glass_desc
+            ws[f"P{row}"] = glass_dim1
+            ws[f"Q{row}"] = glass_dim2
             ws[f"R{row}"] = furn_str
             ws[f"S{row}"] = closer_str
             ws[f"T{row}"] = notes_str
             ws[f"U{row}"] = qty
             ws[f"V{row}"] = sp
-            ws[f"W{row}"] = total_p
+            ws[f"W{row}"] = f"=U{row}*V{row}"
+            ws[f"X{row}"] = glass_desc
+        else:
+            ws[f"B{row}"] = idx + 1
+            ws[f"C{row}"] = our_title
+            ws[f"D{row}"] = mt_str
+            ws[f"E{row}"] = h_val
+            ws[f"F{row}"] = w_val
+            ws[f"G{row}"] = w_leaf
+            ws[f"H{row}"] = pos_outer
+            ws[f"I{row}"] = pos_inner
+            ws[f"J{row}"] = side_val
+            ws[f"L{row}"] = nal_str
+            ws[f"M{row}"] = threshold_val
+            ws[f"N{row}"] = color_val
+            ws[f"O{row}"] = glass_dim1
+            ws[f"P{row}"] = glass_dim2
+            ws[f"Q{row}"] = furn_str
+            ws[f"R{row}"] = closer_str
+            ws[f"S{row}"] = notes_str
+            ws[f"T{row}"] = qty
+            ws[f"U{row}"] = sp
+            ws[f"V{row}"] = f"=T{row}*U{row}"
+            ws[f"W{row}"] = glass_desc
 
-    # Очищаем неиспользованные шаблонные строки между последней позицией и строкой 26
-    max_col_letter = "X" if has_client_marking else "W"
-    col_letters = [openpyxl.utils.get_column_letter(c) for c in range(2, openpyxl.utils.column_index_from_string(max_col_letter) + 1)]
-    for empty_r in range(start_row + len(items), 27):
-        for col_letter in col_letters:
-            cell = ws[f"{col_letter}{empty_r}"]
-            if type(cell).__name__ != 'MergedCell':
+    # Очищаем неиспользованные встроенные шаблонные строки (от 15 + items_count до total_row - 1)
+    max_c = 24 if has_client_marking else 23
+    for empty_r in range(start_row + items_count, total_row):
+        for c in range(2, max_c + 1):
+            cl = openpyxl.utils.get_column_letter(c)
+            cell = ws[f"{cl}{empty_r}"]
+            if type(cell).__name__ != "MergedCell":
                 cell.value = None
 
-    # Итог
-    total_doors = sum(it.get("quantity", 1) for it in items)
-    total_sum = sum(round(it.get("unit_price", 0)) * it.get("quantity", 1) for it in items)
+    # Формулы ИТОГО в total_row
+    last_r = max(start_row + items_count - 1, start_row)
     if has_client_marking:
-        ws["V27"] = total_doors
-        ws["X27"] = total_sum
+        ws[f"U{total_row}"] = f"=SUM(U15:U{last_r})"
+        ws[f"W{total_row}"] = f"=SUM(W15:W{last_r})"
     else:
-        ws["U27"] = total_doors
-        ws["W27"] = total_sum
+        ws[f"T{total_row}"] = f"=SUM(T15:T{last_r})"
+        ws[f"V{total_row}"] = f"=SUM(V15:V{last_r})"
 
     return wb
-
-
 @router.get("/{order_id}/kp-excel")
 def download_order_kp_excel(order_id: int):
     """Скачивает сводное коммерческое предложение (КП) в Excel на все позиции заказа."""
