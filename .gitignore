@@ -51,6 +51,7 @@ frontend/yarn-error.log*
 .vscode/
 .claude/
 .gigaide/
+.continue/
 *.swp
 *.swo
 

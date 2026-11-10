@@ -65,6 +65,7 @@ def list_available_door_items(user: Optional[dict] = Depends(get_optional_user))
                    oi.params_json, o.title as order_title, o.client_name
             FROM order_items oi
             JOIN orders o ON oi.order_id = o.id
+            WHERE oi.company_code = 'fire_doors' AND o.company_code = 'fire_doors'
             ORDER BY oi.id DESC
             LIMIT 50
         """)

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   Table,
   Button,
@@ -7,6 +7,7 @@ import {
   Modal,
   Form,
   Input,
+  Select,
   Space,
   Row,
   Col,
@@ -18,6 +19,10 @@ import {
   Alert,
   Statistic,
   Tooltip,
+  Dropdown,
+  DatePicker,
+  Timeline,
+  Empty,
 } from 'antd'
 import {
   PlusOutlined,
@@ -26,6 +31,9 @@ import {
   DownloadOutlined,
   CheckCircleOutlined,
   DeleteOutlined,
+  InboxOutlined,
+  StopOutlined,
+  RollbackOutlined,
   EyeOutlined,
   RocketOutlined,
   ReloadOutlined,
@@ -39,13 +47,99 @@ import {
   SyncOutlined,
   SendOutlined,
   LinkOutlined,
+  MoreOutlined,
 } from '@ant-design/icons' 
 import LabelPrintModal from '../components/LabelPrintModal'
 import MaterialsSummaryModal from '../components/MaterialsSummaryModal'
 import ClonePositionModal from '../components/ClonePositionModal'
 import { CopyOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
-import { api } from '../api'
+import { api, authApi } from '../api'
+
+type PositionColumnKey = 'item_number' | 'door_description' | 'client_marking' | 'size' | 'quantity' | 'unit_price' | 'total_price' | 'actions'
+type PositionColumnWidths = Record<PositionColumnKey, number>
+
+const POSITION_COLUMN_KEYS: PositionColumnKey[] = [
+  'item_number', 'door_description', 'client_marking', 'size', 'quantity', 'unit_price', 'total_price', 'actions',
+]
+const POSITION_COLUMN_DEFAULTS: PositionColumnWidths = {
+  item_number: 5,
+  door_description: 26,
+  client_marking: 13,
+  size: 8,
+  quantity: 6,
+  unit_price: 11,
+  total_price: 11,
+  actions: 20,
+}
+const POSITION_COLUMN_MIN_PX: PositionColumnWidths = {
+  item_number: 38,
+  door_description: 120,
+  client_marking: 72,
+  size: 58,
+  quantity: 48,
+  unit_price: 74,
+  total_price: 74,
+  actions: 112,
+}
+
+function loadPositionColumnWidths(): PositionColumnWidths {
+  try {
+    const saved = JSON.parse(localStorage.getItem('calc_order_position_column_widths_v1') || 'null')
+    const values = POSITION_COLUMN_KEYS.map((key) => Number(saved?.[key]))
+    const sum = values.reduce((total, value) => total + (Number.isFinite(value) && value > 0 ? value : 0), 0)
+    if (sum > 0 && values.every((value) => Number.isFinite(value) && value > 0)) {
+      return Object.fromEntries(POSITION_COLUMN_KEYS.map((key) => [key, Number(saved[key]) / sum * 100])) as PositionColumnWidths
+    }
+  } catch { /* use the default widths */ }
+  return POSITION_COLUMN_DEFAULTS
+}
+
+type ResizableHeaderCellProps = React.ThHTMLAttributes<HTMLTableCellElement> & {
+  columnKey?: PositionColumnKey
+  onResizeColumn?: (key: PositionColumnKey, deltaPx: number) => void
+}
+
+function ResizableHeaderCell({ columnKey, onResizeColumn, children, ...thProps }: ResizableHeaderCellProps) {
+  const drag = useRef<{ pointerId: number; clientX: number } | null>(null)
+
+  return (
+    <th {...thProps}>
+      <div className="resizable-position-header">
+        <span className="resizable-position-header-label">{children}</span>
+        {columnKey && onResizeColumn && columnKey !== 'actions' && (
+          <span
+            className="position-column-resize-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={`Изменить ширину столбца ${String(children)}`}
+            tabIndex={0}
+            onPointerDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              event.currentTarget.setPointerCapture(event.pointerId)
+              drag.current = { pointerId: event.pointerId, clientX: event.clientX }
+            }}
+            onPointerMove={(event) => {
+              if (!drag.current || drag.current.pointerId !== event.pointerId) return
+              const delta = event.clientX - drag.current.clientX
+              drag.current.clientX = event.clientX
+              onResizeColumn(columnKey, delta)
+            }}
+            onPointerUp={() => { drag.current = null }}
+            onPointerCancel={() => { drag.current = null }}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                event.preventDefault()
+                onResizeColumn(columnKey, event.key === 'ArrowRight' ? 10 : -10)
+              }
+            }}
+          />
+        )}
+      </div>
+    </th>
+  )
+}
 
 const STAGE_LABELS: Record<string, { label: string; color: string }> = {
   new: { label: 'Черновик', color: 'default' },
@@ -80,9 +174,21 @@ function getDoorDesignation(params: any): string {
 
 export default function OrdersPage() {
   const navigate = useNavigate()
+  const orderRequestId = useRef(0)
+  const positionTableRef = useRef<HTMLDivElement>(null)
+  const [positionTableWidth, setPositionTableWidth] = useState(0)
+  const [positionColumnWidths, setPositionColumnWidths] = useState<PositionColumnWidths>(loadPositionColumnWidths)
   const [orders, setOrders] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [activeTab, setActiveTab] = useState('all')
+  const [searchText, setSearchText] = useState('')
+  const [createdRange, setCreatedRange] = useState<any>(null)
+  const [stageHistory, setStageHistory] = useState<any[]>([])
+  const [managerUsers, setManagerUsers] = useState<any[]>([])
+  const [assignedFilter, setAssignedFilter] = useState<number | undefined>(undefined)
+  const [canManageAssignments, setCanManageAssignments] = useState(false)
+  const [currentRole, setCurrentRole] = useState('manager')
+  const [companyPermissions, setCompanyPermissions] = useState<Record<string, boolean>>({})
 
   // Карточка выбранного заказа
   const [selectedOrder, setSelectedOrder] = useState<any | null>(null)
@@ -119,12 +225,47 @@ export default function OrdersPage() {
   const [createForm] = Form.useForm()
   const [approveForm] = Form.useForm()
 
+  useEffect(() => {
+    const element = positionTableRef.current
+    if (!element) return
+    const updateWidth = () => setPositionTableWidth(element.getBoundingClientRect().width)
+    updateWidth()
+    const observer = new ResizeObserver(updateWidth)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [selectedOrder])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('calc_order_position_column_widths_v1', JSON.stringify(positionColumnWidths))
+    } catch { /* saving preferences is optional */ }
+  }, [positionColumnWidths])
+
+  const resizePositionColumn = useCallback((key: PositionColumnKey, deltaPx: number) => {
+    if (!positionTableWidth) return
+    const index = POSITION_COLUMN_KEYS.indexOf(key)
+    const nextKey = POSITION_COLUMN_KEYS[index + 1]
+    if (!nextKey) return
+    setPositionColumnWidths((current) => {
+      const currentWidthPx = current[key] / 100 * positionTableWidth
+      const nextWidthPx = current[nextKey] / 100 * positionTableWidth
+      const minDelta = POSITION_COLUMN_MIN_PX[key] - currentWidthPx
+      const maxDelta = nextWidthPx - POSITION_COLUMN_MIN_PX[nextKey]
+      const appliedDeltaPct = Math.max(minDelta, Math.min(maxDelta, deltaPx)) / positionTableWidth * 100
+      return {
+        ...current,
+        [key]: current[key] + appliedDeltaPct,
+        [nextKey]: current[nextKey] - appliedDeltaPct,
+      }
+    })
+  }, [positionTableWidth])
+
   // Загрузка списка заказов
   const loadOrders = useCallback(async () => {
     setLoading(true)
     try {
-      const stageParam = activeTab === 'all' ? undefined : activeTab
-      const { data } = await api.get('/api/orders', { params: { stage: stageParam } })
+      const stageParam = ['all', 'archived'].includes(activeTab) ? undefined : activeTab
+      const { data } = await api.get('/api/orders', { params: { stage: stageParam, archived: activeTab === 'archived' } })
       setOrders(data.orders || [])
     } catch (e: any) {
       message.error(`Ошибка загрузки заказов: ${e?.message || e}`)
@@ -137,18 +278,46 @@ export default function OrdersPage() {
     loadOrders()
   }, [loadOrders])
 
+  useEffect(() => {
+    try {
+      const current = JSON.parse(localStorage.getItem('calc_dev_user') || '{}')
+      const fireAccess = current.companies?.find((company: any) => company.code === 'fire_doors')
+      setCurrentRole(fireAccess?.role || current.role || 'manager')
+      setCompanyPermissions(fireAccess?.permissions || {})
+      setCanManageAssignments(!!fireAccess?.permissions?.['orders.manage'])
+      if (fireAccess?.permissions?.['orders.manage']) {
+        authApi.getCompanyMembers('fire_doors').then((users) => setManagerUsers(users || [])).catch(() => {})
+      }
+    } catch { /* некорректный кэш пользователя не мешает открыть страницу заказов */ }
+  }, [])
+
   // Загрузка деталей и позиций выбранного заказа
   const openOrderDrawer = async (orderId: number) => {
+    const requestId = ++orderRequestId.current
+    const orderSummary = orders.find((order) => order.id === orderId)
+    setSelectedOrder(orderSummary || { id: orderId, title: '' })
+    setOrderItems([])
+    setStageHistory([])
     setLoadingItems(true)
     try {
       const { data } = await api.get(`/api/orders/${orderId}`)
+      if (requestId !== orderRequestId.current) return
       setSelectedOrder(data.order)
       setOrderItems(data.items || [])
+      setStageHistory(data.history || [])
     } catch (e: any) {
+      if (requestId !== orderRequestId.current) return
       message.error(`Ошибка открытия заказа: ${e?.message || e}`)
+      setSelectedOrder(null)
     } finally {
-      setLoadingItems(false)
+      if (requestId === orderRequestId.current) setLoadingItems(false)
     }
+  }
+
+  const closeOrderWorkspace = () => {
+    orderRequestId.current += 1
+    setSelectedOrder(null)
+    setLoadingItems(false)
   }
 
   // Создание нового заказа
@@ -167,17 +336,68 @@ export default function OrdersPage() {
     }
   }
 
-  // Удаление заказа
-  const handleDeleteOrder = async (orderId: number) => {
+  // Отмена сохраняет заказ и его документы; архивирование лишь убирает его из активного списка.
+  const handleCancelOrder = async (orderId: number) => {
     try {
-      await api.delete(`/api/orders/${orderId}`)
-      message.success('Заказ удален')
-      if (selectedOrder?.id === orderId) {
-        setSelectedOrder(null)
-      }
-      loadOrders()
+      await api.put(`/api/orders/${orderId}`, { stage: 'cancelled' })
+      message.success('Заказ отменён; позиции и документы сохранены')
+      await loadOrders()
     } catch (e: any) {
-      message.error(`Ошибка удаления: ${e?.message || e}`)
+      message.error(`Не удалось отменить заказ: ${e?.message || e}`)
+    }
+  }
+
+  const handleRestoreCancelledOrder = async (orderId: number) => {
+    try {
+      await api.put(`/api/orders/${orderId}`, { stage: 'new' })
+      message.success('Заказ возвращён в черновики')
+      await loadOrders()
+    } catch (e: any) {
+      message.error(`Не удалось вернуть заказ: ${e?.message || e}`)
+    }
+  }
+
+  const handleStageTransition = async (orderId: number, stage: string) => {
+    try {
+      await api.put(`/api/orders/${orderId}`, { stage })
+      message.success(`Этап заказа обновлён: ${STAGE_LABELS[stage]?.label || stage}`)
+      await loadOrders()
+      if (selectedOrder?.id === orderId) await openOrderDrawer(orderId)
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || `Не удалось изменить этап: ${e?.message || e}`)
+    }
+  }
+
+  const handleAssignOrder = async (assignedTo: number | undefined) => {
+    if (!selectedOrder) return
+    try {
+      await api.put(`/api/orders/${selectedOrder.id}/assignee`, { assigned_to: assignedTo ?? null })
+      message.success('Ответственный менеджер обновлён')
+      await openOrderDrawer(selectedOrder.id)
+      await loadOrders()
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || `Не удалось назначить ответственного: ${e?.message || e}`)
+    }
+  }
+
+  const handleArchiveOrder = async (orderId: number) => {
+    try {
+      await api.post(`/api/orders/${orderId}/archive`)
+      message.success('Заказ перемещён в архив; его можно восстановить')
+      if (selectedOrder?.id === orderId) setSelectedOrder(null)
+      await loadOrders()
+    } catch (e: any) {
+      message.error(`Не удалось архивировать заказ: ${e?.message || e}`)
+    }
+  }
+
+  const handleRestoreArchivedOrder = async (orderId: number) => {
+    try {
+      await api.post(`/api/orders/${orderId}/restore`)
+      message.success('Заказ восстановлен из архива')
+      await loadOrders()
+    } catch (e: any) {
+      message.error(`Не удалось восстановить заказ: ${e?.message || e}`)
     }
   }
 
@@ -512,7 +732,7 @@ export default function OrdersPage() {
       dataIndex: 'title',
       key: 'title',
       render: (text: string, r: any) => (
-        <a onClick={() => openOrderDrawer(r.id)} style={{ fontWeight: 600, color: '#1e293b' }}>
+        <a onClick={(event) => { event.stopPropagation(); openOrderDrawer(r.id) }} style={{ fontWeight: 600, color: '#1e293b' }}>
           {text}
         </a>
       ),
@@ -522,6 +742,10 @@ export default function OrdersPage() {
       dataIndex: 'client_display_name',
       key: 'client_display_name',
       width: 170,
+    },
+    {
+      title: 'Ответственный', dataIndex: 'assigned_to_name', key: 'assigned_to_name', width: 150,
+      render: (v: string) => v || <span style={{ color: '#94a3b8' }}>Не назначен</span>,
     },
     {
       title: 'Статус',
@@ -536,7 +760,7 @@ export default function OrdersPage() {
     {
       title: 'Позиции',
       key: 'positions',
-      width: 120,
+      width: 170,
       render: (_: any, r: any) => (
         <span>
           <b>{r.total_doors_count || 0}</b> шт ({r.positions_count || 0} поз.)
@@ -569,21 +793,34 @@ export default function OrdersPage() {
     {
       title: 'Действия',
       key: 'actions',
-      width: 120,
+      width: 170,
       render: (_: any, r: any) => (
         <Space size={6}>
-          <Tooltip title="Открыть карточку заказа">
-            <Button size="small" icon={<EyeOutlined />} onClick={() => openOrderDrawer(r.id)} />
-          </Tooltip>
-          <Popconfirm
-            title="Удалить заказ?"
-            description="Все привязанные позиции будут удалены."
-            onConfirm={() => handleDeleteOrder(r.id)}
-            okText="Да"
-            cancelText="Нет"
-          >
-            <Button size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
+          <Button size="small" icon={<EyeOutlined />} onClick={() => openOrderDrawer(r.id)}>Открыть</Button>
+          {activeTab === 'archived' ? (
+            canManageAssignments ? (
+              <Popconfirm title="Восстановить заказ из архива?" onConfirm={() => handleRestoreArchivedOrder(r.id)} okText="Восстановить" cancelText="Отмена">
+                <Tooltip title="Восстановить из архива"><Button size="small" icon={<RollbackOutlined />} /></Tooltip>
+              </Popconfirm>
+            ) : null
+          ) : (
+            <>
+              {companyPermissions['orders.edit'] && (r.stage === 'cancelled' ? (
+                <Popconfirm title="Вернуть заказ в черновики?" onConfirm={() => handleRestoreCancelledOrder(r.id)} okText="Вернуть" cancelText="Отмена">
+                  <Tooltip title="Вернуть в черновики"><Button size="small" icon={<RollbackOutlined />} /></Tooltip>
+                </Popconfirm>
+              ) : r.stage !== 'shipped' ? (
+                <Popconfirm title="Отменить заказ?" description="Позиции и документы останутся доступными." onConfirm={() => handleCancelOrder(r.id)} okText="Отменить заказ" cancelText="Назад">
+                  <Tooltip title="Отменить заказ"><Button size="small" danger icon={<StopOutlined />} /></Tooltip>
+                </Popconfirm>
+              ) : null)}
+              {canManageAssignments && (
+                <Popconfirm title="Переместить заказ в архив?" description="Заказ останется в системе и будет доступен на вкладке «Архив»." onConfirm={() => handleArchiveOrder(r.id)} okText="В архив" cancelText="Назад">
+                  <Tooltip title="Архивировать"><Button size="small" icon={<InboxOutlined />} /></Tooltip>
+                </Popconfirm>
+              )}
+            </>
+          )}
         </Space>
       ),
     },
@@ -591,7 +828,41 @@ export default function OrdersPage() {
 
   const totalDoors = orderItems.reduce((acc, it) => acc + (it.quantity || 1), 0)
   const totalAmount = orderItems.reduce((acc, it) => acc + ((it.unit_price || 0) * (it.quantity || 1)), 0)
-  const isApproved = selectedOrder && ['approved', 'in_production', 'ready', 'shipped'].includes(selectedOrder.stage)
+  const isApproved = selectedOrder && ['in_production', 'ready', 'shipped'].includes(selectedOrder.stage)
+  const nextStage: Record<string, { stage: string; label: string }> = {
+    new: { stage: 'kp_sent', label: 'Отметить КП отправленным' },
+    kp_sent: { stage: 'approved', label: 'Подтвердить согласование' },
+    approved: { stage: 'in_production', label: 'Передать в производство' },
+    in_production: { stage: 'ready', label: 'Отметить готовность' },
+    ready: { stage: 'shipped', label: 'Отметить отгрузку' },
+  }
+  const stageAction = selectedOrder?.stage === 'kp_sent' && selectedOrder.kp_is_stale
+    ? { stage: 'kp_sent', label: 'Отметить повторную отправку КП' }
+    : selectedOrder?.stage === 'approved' && selectedOrder.kp_is_stale
+      ? { stage: 'kp_sent', label: 'Вернуть на повторную отправку КП' }
+      : (selectedOrder ? nextStage[selectedOrder.stage] : undefined)
+  const visibleOrders = useMemo(() => {
+    const q = searchText.trim().toLocaleLowerCase('ru-RU')
+    const start = createdRange?.[0]?.startOf('day')
+    const end = createdRange?.[1]?.endOf('day')
+    return orders.filter((order) => {
+      const textMatch = !q || [order.id, order.title, order.invoice_num, order.client_display_name, order.assigned_to_name, order.created_by_name, order.bitrix_deal_id]
+        .some((v) => String(v || '').toLocaleLowerCase('ru-RU').includes(q))
+      const assigneeMatch = assignedFilter === undefined || Number(order.assigned_to) === assignedFilter
+      const created = order.created_at ? new Date(String(order.created_at).replace(' ', 'T')) : null
+      const dateMatch = (!start || (created && created >= start.toDate())) && (!end || (created && created <= end.toDate()))
+      return textMatch && assigneeMatch && dateMatch
+    })
+  }, [orders, searchText, createdRange, assignedFilter])
+  const workspaceOrders = useMemo(() => {
+    if (!selectedOrder || visibleOrders.some((order) => order.id === selectedOrder.id)) return visibleOrders
+    return [selectedOrder, ...visibleOrders]
+  }, [visibleOrders, selectedOrder])
+  const positionColumnProps = (key: PositionColumnKey, label: string) => ({
+    width: `${positionColumnWidths[key]}%`,
+    onHeaderCell: () => ({ columnKey: key, onResizeColumn: resizePositionColumn } as any),
+    onCell: () => ({ 'data-label': label, 'data-column-key': key, className: `position-cell-${key}` }),
+  })
 
   return (
     <div style={{ padding: '16px 24px', height: '100%', display: 'flex', flexDirection: 'column' }}>
@@ -608,20 +879,20 @@ export default function OrdersPage() {
         </div>
 
         <Space>
-          <Button
+          {companyPermissions['orders.manage'] && <Button
             icon={<SyncOutlined />}
             onClick={handleBitrixSync}
             loading={bitrixSyncing}
             style={{ borderColor: '#f97316', color: '#c2410c' }}
           >
             🔄 Загрузить из Bitrix24
-          </Button>
+          </Button>}
           <Button icon={<ReloadOutlined />} onClick={loadOrders} loading={loading}>
             Обновить
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setIsCreateOpen(true)}>
+          {companyPermissions['orders.edit'] && <Button type="primary" icon={<PlusOutlined />} onClick={() => setIsCreateOpen(true)}>
             Новый заказ
-          </Button>
+          </Button>}
         </Space>
       </div>
 
@@ -634,14 +905,26 @@ export default function OrdersPage() {
           { key: 'all', label: `Все заказы (${orders.length})` },
           { key: 'new', label: 'Черновики' },
           { key: 'kp_sent', label: 'КП сформировано' },
+          { key: 'approved', label: 'Согласовано' },
           { key: 'in_production', label: 'В производстве' },
           { key: 'ready', label: 'Готовы к отгрузке' },
           { key: 'shipped', label: 'Отгружены' },
+          { key: 'cancelled', label: 'Отменены' },
+          { key: 'archived', label: 'Архив' },
         ]}
       />
 
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Input.Search allowClear placeholder="Поиск: заказ, клиент, счёт, ответственный, Bitrix"
+          value={searchText} onChange={(e) => setSearchText(e.target.value)} style={{ width: 360, maxWidth: '100%' }} />
+        <Select allowClear value={assignedFilter} placeholder="Все ответственные" style={{ width: 220 }} onChange={setAssignedFilter}
+          options={managerUsers.map((u) => ({ value: u.id, label: u.full_name || u.username }))} />
+        <DatePicker.RangePicker value={createdRange} onChange={(value) => setCreatedRange(value)} placeholder={['Создан с', 'Создан по']} />
+        {(searchText || createdRange) && <Typography.Text type="secondary">Найдено: {visibleOrders.length}</Typography.Text>}
+      </Space>
+
       {/* Панель массовых действий со снабжением */}
-      {selectedOrderIds.length > 0 && (
+      {companyPermissions['documents.export'] && selectedOrderIds.length > 0 && (
         <Alert
           type="info"
           showIcon
@@ -675,15 +958,32 @@ export default function OrdersPage() {
       {/* Таблица заказов */}
       <div style={{ flex: 1, minHeight: 0, background: '#fff', borderRadius: 8, overflow: 'hidden' }}>
         <Table
-          rowSelection={{
+          className="orders-table"
+          rowSelection={companyPermissions['documents.export'] ? {
             selectedRowKeys: selectedOrderIds,
             onChange: (keys) => setSelectedOrderIds(keys as number[]),
-          }}
-          dataSource={orders}
+          } : undefined}
+          dataSource={visibleOrders}
           columns={columns}
           rowKey="id"
+          onRow={(record) => ({
+            tabIndex: 0,
+            title: 'Открыть карточку заказа',
+            onClick: (event) => {
+              const target = event.target as HTMLElement
+              if (target.closest('button, a, input, label, [role="button"], .ant-table-selection-column, .ant-dropdown')) return
+              openOrderDrawer(record.id)
+            },
+            onKeyDown: (event) => {
+              if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) {
+                event.preventDefault()
+                openOrderDrawer(record.id)
+              }
+            },
+          })}
           loading={loading}
-          pagination={{ pageSize: 12 }}
+          pagination={{ pageSize: 12, showTotal: (total) => `Заказов: ${total}` }}
+          scroll={{ x: 1450 }}
           size="middle"
         />
       </div>
@@ -723,8 +1023,8 @@ export default function OrdersPage() {
       <Drawer
         title={
           selectedOrder ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 16, fontWeight: 700 }}>Заказ #{selectedOrder.id}: {selectedOrder.title}</span>
+            <div className="order-workspace-drawer-title">
+              <span className="order-workspace-title-text">Заказ #{selectedOrder.id}: {selectedOrder.title || 'Загрузка…'}</span>
               <Tag color={STAGE_LABELS[selectedOrder.stage]?.color} style={{ fontSize: 12 }}>
                 {STAGE_LABELS[selectedOrder.stage]?.label}
               </Tag>
@@ -746,12 +1046,42 @@ export default function OrdersPage() {
             </div>
           ) : 'Заказ'
         }
-        width={1120}
+        width="100vw"
         open={!!selectedOrder}
-        onClose={() => setSelectedOrder(null)}
+        rootClassName="order-workspace-drawer"
+        styles={{ body: { padding: 0, overflow: 'hidden' } }}
+        onClose={closeOrderWorkspace}
       >
         {selectedOrder && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="order-workspace">
+            <aside className="order-workspace-sidebar" aria-label="Переключение заказов">
+              <div className="order-workspace-sidebar-heading">
+                <div>
+                  <Typography.Text strong>Заказы</Typography.Text>
+                  <Typography.Text type="secondary" className="order-workspace-count">{workspaceOrders.length}</Typography.Text>
+                </div>
+                <Button size="small" type="text" onClick={closeOrderWorkspace}>Закрыть</Button>
+              </div>
+              <div className="order-workspace-order-list">
+                {workspaceOrders.map((order) => (
+                  <button
+                    type="button"
+                    key={order.id}
+                    className={`order-workspace-order${selectedOrder.id === order.id ? ' is-selected' : ''}`}
+                    onClick={() => order.id !== selectedOrder.id && openOrderDrawer(order.id)}
+                    aria-current={selectedOrder.id === order.id ? 'page' : undefined}
+                  >
+                    <span className="order-workspace-order-title">#{order.id} · {order.title || 'Без названия'}</span>
+                    <span className="order-workspace-order-client">{order.client_display_name || 'Клиент не указан'}</span>
+                    <Tag color={STAGE_LABELS[order.stage]?.color}>{STAGE_LABELS[order.stage]?.label || order.stage || 'Загрузка'}</Tag>
+                  </button>
+                ))}
+                {workspaceOrders.length === 0 && <Empty description="Нет заказов для переключения" />}
+              </div>
+            </aside>
+            <main className="order-workspace-main">
+              <div className="order-workspace-content">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {/* Верхняя выделенная панель выгрузки документов и экспорта */}
             <Card
               size="small"
@@ -759,7 +1089,7 @@ export default function OrdersPage() {
               styles={{ body: { padding: '10px 14px' } }}
             >
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
-                <Space wrap size={8}>
+                {companyPermissions['documents.export'] && <Space wrap size={8}>
                   <Typography.Text strong style={{ fontSize: 13, color: '#334155', marginRight: 4 }}>
                     📁 Документы заказа:
                   </Typography.Text>
@@ -804,7 +1134,7 @@ export default function OrdersPage() {
                   >
                     📦 Полный пакет (ZIP)
                   </Button>
-                  <Button
+                  {companyPermissions['orders.edit'] && <Button
                     icon={<SendOutlined style={{ color: '#ea580c' }} />}
                     loading={pushingToBitrix}
                     onClick={handlePushToBitrix}
@@ -812,8 +1142,8 @@ export default function OrdersPage() {
                     style={{ borderColor: '#fdba74' }}
                   >
                     📤 Отправить КП в Bitrix
-                  </Button>
-                </Space>
+                  </Button>}
+                </Space>}
 
                 <Space size={8}>
                   <Button
@@ -862,6 +1192,48 @@ export default function OrdersPage() {
               </Col>
             </Row>
 
+            {selectedOrder.archived_at && (
+              <Alert type="warning" showIcon message="Заказ находится в архиве" description={`Архивирован: ${selectedOrder.archived_at}${selectedOrder.archived_by_name ? ` · ${selectedOrder.archived_by_name}` : ''}`} />
+            )}
+
+            <Card size="small" title="Ответственный менеджер">
+              {canManageAssignments ? (
+                <Select
+                  allowClear
+                  showSearch
+                  optionFilterProp="label"
+                  value={selectedOrder.assigned_to ?? undefined}
+                  placeholder="Назначить ответственного"
+                  style={{ width: 320, maxWidth: '100%' }}
+                  onChange={(value) => handleAssignOrder(value)}
+                  options={managerUsers.map((u) => ({ value: u.id, label: `${u.full_name || u.username} · ${u.role}` }))}
+                />
+              ) : (
+                <Typography.Text>{selectedOrder.assigned_to_name || 'Не назначен'}</Typography.Text>
+              )}
+              {selectedOrder.created_by_name && <Typography.Text type="secondary" style={{ marginLeft: 12 }}>Создал: {selectedOrder.created_by_name}</Typography.Text>}
+            </Card>
+
+            {(selectedOrder.kp_generation_stale || selectedOrder.kp_is_stale) && (
+              <Alert
+                type="warning"
+                showIcon
+                message={selectedOrder.kp_generation_stale ? 'После изменений требуется новое КП' : 'Новое КП ещё не отмечено как отправленное'}
+                description={selectedOrder.kp_generation_stale ? 'Сформируйте актуальную версию, затем отправьте её клиенту или в Bitrix24.' : 'После отправки актуальной версии подтвердите повторную отправку, чтобы продолжить маршрут заказа.'}
+              />
+            )}
+            {selectedOrder.stage === 'new' && !selectedOrder.kp_generated && (
+              <Alert type="info" showIcon message="Для передачи заказа дальше сформируйте КП" description="После скачивания свежего КП появится действие для отметки его отправки клиенту." />
+            )}
+            {stageHistory.length > 0 && (
+              <Card size="small" title="История этапов заказа">
+                <Timeline items={stageHistory.slice().reverse().map((entry) => ({
+                  color: STAGE_LABELS[entry.stage]?.color === 'success' ? 'green' : 'blue',
+                  children: <span><b>{STAGE_LABELS[entry.stage]?.label || entry.stage}</b> · {entry.changed_at}{entry.changed_by_name ? ` · ${entry.changed_by_name}` : ''}</span>,
+                }))} />
+              </Card>
+            )}
+
             {/* Блок производственного планирования */}
             {isApproved ? (
               <Alert
@@ -898,16 +1270,16 @@ export default function OrdersPage() {
                     <span>Согласование и запуск в производство</span>
                   </Space>
                 }
-                extra={
+                extra={selectedOrder.stage === 'approved' && ['manager', 'admin', 'director'].includes(currentRole) && companyPermissions['orders.edit'] ? (
                   <Button
                     type="primary"
                     icon={<CalendarOutlined />}
-                    disabled={orderItems.length === 0}
+                    disabled={orderItems.length === 0 || selectedOrder.kp_is_stale || selectedOrder.kp_generation_stale}
                     onClick={openApproveModal}
                   >
-                    🚀 Утвердить КП и передать в цех
+                    🚀 Указать сроки и передать в цех
                   </Button>
-                }
+                ) : null}
               >
                 <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                   После согласования КП клиентом укажите номер счёта, номер договора, начальный номер шильды и даты производства. Система автоматически присвоит серийные шильды на каждую дверь и откроет пакетную генерацию нарядов и паспортов.
@@ -915,32 +1287,61 @@ export default function OrdersPage() {
               </Card>
             )}
 
+            {stageAction && companyPermissions['orders.edit'] && (selectedOrder.stage !== 'approved' || selectedOrder.kp_is_stale) &&
+              (['ready', 'shipped'].includes(stageAction.stage) ? ['production', 'admin', 'director'].includes(currentRole) : ['manager', 'admin', 'director'].includes(currentRole)) && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <Popconfirm
+                  title={`${stageAction.label}?`}
+                  description={selectedOrder.stage === 'new' ? 'Подтвердите, что актуальное КП отправлено клиенту.' : undefined}
+                  onConfirm={() => handleStageTransition(selectedOrder.id, stageAction.stage)}
+                  okText="Подтвердить"
+                  cancelText="Назад"
+                >
+                  <Button type="primary" disabled={stageAction.stage === 'kp_sent' && (!selectedOrder.kp_generated || selectedOrder.kp_generation_stale)}>
+                    {stageAction.label}
+                  </Button>
+                </Popconfirm>
+              </div>
+            )}
+
             {/* Таблица дверей (позиций заказа) */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Typography.Title level={5} style={{ margin: 0 }}>
-                Двери в заказе ({orderItems.length} поз.)
-              </Typography.Title>
-              <Button
-                type="dashed"
-                icon={<PlusOutlined />}
-                onClick={() => navigate(`/calculator?order_id=${selectedOrder.id}`)}
-              >
-                ➕ Рассчитать и добавить дверь
-              </Button>
+            <div className="position-table-heading">
+              <div>
+                <Typography.Title level={5} style={{ margin: 0 }}>
+                  Двери в заказе ({orderItems.length} поз.)
+                </Typography.Title>
+                <Typography.Text type="secondary" className="position-table-hint">
+                  Перетяните границу заголовка, чтобы изменить ширину столбца
+                </Typography.Text>
+              </div>
+              <Space wrap>
+                <Button size="small" onClick={() => setPositionColumnWidths(POSITION_COLUMN_DEFAULTS)}>Сбросить ширину</Button>
+                {companyPermissions['orders.edit'] && companyPermissions['calculator.pp.calculate'] && <Button
+                  type="dashed"
+                  icon={<PlusOutlined />}
+                  onClick={() => navigate(`/calculator?order_id=${selectedOrder.id}`)}
+                >
+                  Рассчитать и добавить дверь
+                </Button>}
+              </Space>
             </div>
 
-            <Table
-              dataSource={orderItems}
-              rowKey="id"
-              loading={loadingItems}
-              pagination={false}
-              size="small"
-              scroll={{ x: 1020 }}
-              columns={[
-                { title: '№', dataIndex: 'item_number', width: 45 },
+            <div className="position-table-wrap" ref={positionTableRef}>
+              <Table
+                className="order-positions-table"
+                components={{ header: { cell: ResizableHeaderCell } }}
+                tableLayout="fixed"
+                dataSource={orderItems}
+                rowKey="id"
+                loading={loadingItems}
+                pagination={false}
+                size="small"
+                columns={[
+                { title: '№', dataIndex: 'item_number', ...positionColumnProps('item_number', '№') },
                 {
                   title: 'Конфигурация двери',
                   dataIndex: 'door_description',
+                  ...positionColumnProps('door_description', 'Конфигурация двери'),
                   render: (desc: string, r: any) => {
                     const title = (desc && (desc.startsWith('ДПМ') || desc.startsWith('ЛПМ'))) ? desc : (getDoorDesignation(r.params) || desc);
                     return (
@@ -958,7 +1359,7 @@ export default function OrdersPage() {
                 {
                   title: 'Маркировка клиента',
                   dataIndex: 'client_marking',
-                  width: 150,
+                  ...positionColumnProps('client_marking', 'Маркировка клиента'),
                   render: (cm: string) => cm ? (
                     <Tag color="cyan" style={{ fontSize: 12, padding: '2px 8px' }}>
                       🏷️ {cm}
@@ -969,25 +1370,25 @@ export default function OrdersPage() {
                 },
                 {
                   title: 'Размер',
-                  width: 100,
+                  ...positionColumnProps('size', 'Размер'),
                   render: (_: any, r: any) => `${r.width}×${r.height} мм`,
                 },
                 {
                   title: 'Кол-во',
                   dataIndex: 'quantity',
-                  width: 75,
+                  ...positionColumnProps('quantity', 'Количество'),
                   render: (q: number) => <b>{q} шт.</b>,
                 },
                 {
                   title: 'Цена за шт.',
                   dataIndex: 'unit_price',
-                  width: 110,
+                  ...positionColumnProps('unit_price', 'Цена за штуку'),
                   render: (p: number) => `${(p || 0).toLocaleString()} ₽`,
                 },
                 {
                   title: 'Итого',
                   dataIndex: 'total_price',
-                  width: 120,
+                  ...positionColumnProps('total_price', 'Итого'),
                   render: (tp: number) => (
                     <Typography.Text strong style={{ color: '#16a34a' }}>
                       {(tp || 0).toLocaleString()} ₽
@@ -997,74 +1398,67 @@ export default function OrdersPage() {
                 {
                   title: 'Действия',
                   key: 'actions',
-                  width: 270,
-                  fixed: 'right',
+                  ...positionColumnProps('actions', 'Действия'),
                   render: (_: any, r: any) => (
-                    <Space size={3}>
-                      <Tooltip title="Пересчитать дверь в калькуляторе">
+                    <Space size={6}>
+                      {companyPermissions['orders.edit'] && companyPermissions['calculator.pp.calculate'] && <Tooltip title="Пересчитать дверь в калькуляторе">
                         <Button
                           size="small"
                           type="primary"
                           ghost
                           icon={<CalculatorOutlined style={{ color: '#2563eb' }} />}
                           onClick={() => navigate(`/calculator?order_id=${selectedOrder.id}&item_id=${r.id}`)}
-                        />
-                      </Tooltip>
-                      <Tooltip title="Быстро клонировать позицию (сменить размер/сторону)">
-                        <Button
-                          size="small"
-                          icon={<CopyOutlined style={{ color: '#1890ff' }} />}
-                          onClick={() => setCloneModalData({ open: true, item: r })}
-                        />
-                      </Tooltip>
-                      <Tooltip title="Интерактивная схема полотна (сдвиг окна / решеток мышью)">
-                        <Button
-                          size="small"
-                          icon={<PictureOutlined style={{ color: '#10b981' }} />}
-                          onClick={() => navigate(`/door-scheme?context=order_item:${r.id}&params=${encodeURIComponent(JSON.stringify(r.params))}&order_id=${selectedOrder.id}`)}
-                        />
-                      </Tooltip>
-                      <Tooltip title="Изменить наименование / маркировку клиента">
-                        <Button
-                          size="small"
-                          icon={<EditOutlined style={{ color: '#475569' }} />}
-                          onClick={handleOpenKpModal}
-                        />
-                      </Tooltip>
-                      <Tooltip title="Скачать наряд на производство этой двери (.xlsx)">
-                        <Button
-                          size="small"
-                          icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
-                          onClick={() => handleDownloadItemNaryad(r.id, r.item_number)}
-                        />
-                      </Tooltip>
-                      <Tooltip title="Скачать паспорт качества этой двери (.docx)">
-                        <Button
-                          size="small"
-                          icon={<FileWordOutlined style={{ color: '#2563eb' }} />}
-                          onClick={() => handleDownloadItemPasport(r.id, r.item_number)}
-                        />
-                      </Tooltip>
-                      <Tooltip title="Термоэтикетка 100х40 (Godex 500)">
-                        <Button
-                          size="small"
-                          icon={<TagOutlined style={{ color: '#d97706' }} />}
-                          onClick={() => setLabelModalData({ open: true, item: r, isBatch: false })}
-                        />
-                      </Tooltip>
-                      <Popconfirm
-                        title="Удалить позицию?"
-                        onConfirm={() => handleDeleteItem(r.id)}
-                        okText="Да"
-                        cancelText="Нет"
+                        aria-label="Пересчитать дверь"
+                        >{positionTableWidth < 1100 ? 'Расчёт' : 'Пересчитать'}</Button>
+                      </Tooltip>}
+                      <Dropdown
+                        trigger={['click']}
+                        placement="bottomRight"
+                        menu={{
+                          items: [
+                            { key: 'clone', icon: <CopyOutlined />, label: 'Клонировать позицию' },
+                            { key: 'scheme', icon: <PictureOutlined />, label: 'Открыть схему полотна' },
+                            { key: 'edit-title', icon: <EditOutlined />, label: 'Изменить маркировку' },
+                            { type: 'divider' },
+                            { key: 'naryad', icon: <FileExcelOutlined />, label: 'Скачать наряд' },
+                            { key: 'passport', icon: <FileWordOutlined />, label: 'Скачать паспорт качества' },
+                            { key: 'label', icon: <TagOutlined />, label: 'Печать термоэтикетки' },
+                            { type: 'divider' },
+                            { key: 'delete', danger: true, icon: <DeleteOutlined />, label: 'Удалить позицию' },
+                          ],
+                          onClick: ({ key }) => {
+                            if (key === 'clone') setCloneModalData({ open: true, item: r })
+                            if (key === 'scheme') navigate(`/door-scheme?context=order_item:${r.id}&params=${encodeURIComponent(JSON.stringify(r.params))}&order_id=${selectedOrder.id}`)
+                            if (key === 'edit-title') handleOpenKpModal()
+                            if (key === 'naryad') handleDownloadItemNaryad(r.id, r.item_number)
+                            if (key === 'passport') handleDownloadItemPasport(r.id, r.item_number)
+                            if (key === 'label') setLabelModalData({ open: true, item: r, isBatch: false })
+                            if (key === 'delete') {
+                              Modal.confirm({
+                                title: 'Удалить позицию?',
+                                content: 'Позиция будет удалена из заказа.',
+                                okText: 'Удалить',
+                                cancelText: 'Отмена',
+                                okButtonProps: { danger: true },
+                                onOk: () => handleDeleteItem(r.id),
+                              })
+                            }
+                          },
+                        }}
                       >
-                        <Button size="small" danger icon={<DeleteOutlined />} />
-                      </Popconfirm>
+                        <Button size="small" aria-label="Другие действия с позицией" icon={<MoreOutlined />}>
+                          {positionTableWidth < 1100 ? 'Ещё' : 'Действия'}
+                        </Button>
+                      </Dropdown>
                     </Space>
                   ),
                 },
-              ]}
-            />
+                ]}
+              />
+            </div>
+          </div>
+              </div>
+            </main>
           </div>
         )}
       </Drawer>

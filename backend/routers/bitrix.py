@@ -92,7 +92,10 @@ def link_order_to_deal(order_id: int, data: LinkDealIn, user: dict = Depends(get
     deal_id = data.deal_id.strip()
     with db.get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("UPDATE orders SET bitrix_deal_id = ? WHERE id = ?", (deal_id, order_id))
+        cursor.execute(
+            "UPDATE orders SET bitrix_deal_id = ? WHERE id = ? AND company_code = 'fire_doors'",
+            (deal_id, order_id),
+        )
         conn.commit()
     return {"ok": True, "order_id": order_id, "bitrix_deal_id": deal_id}
 
@@ -136,6 +139,7 @@ def push_order_kp_to_bitrix(order_id: int, user: dict = Depends(get_optional_use
     # Генерируем свежее КП Excel
     try:
         wb = orders_router._build_order_kp_workbook(order, items)
+        orders_router._record_order_kp_snapshot(order, items)
         buf = io.BytesIO()
         wb.save(buf)
         buf.seek(0)

@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import {
 
-  Alert, Button, Card, Col, Divider, Form, Input, InputNumber,
+  Alert, Button, Card, Col, Collapse, Divider, Dropdown, Form, Input, InputNumber,
 
   Row, Select, Space, Spin, Switch, Table, Tag, Typography, message,
 
@@ -18,7 +18,7 @@ import {
 
   FileExcelOutlined, BookOutlined, DownloadOutlined, CheckCircleOutlined,
 
-  WarningOutlined, EyeOutlined, ClearOutlined, ShoppingOutlined, PictureOutlined, TagOutlined
+  WarningOutlined, EyeOutlined, ClearOutlined, ShoppingOutlined, PictureOutlined, TagOutlined, DownOutlined
 
 } from '@ant-design/icons'
 
@@ -1262,9 +1262,9 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       { key: 'size_h', label: 'Высота двери (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.height) > 0 },
 
-      { key: 'opening', label: 'Направление открывания', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening) },
+      { key: 'opening', label: 'Тип открывания', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening) },
 
-      { key: 'opening_side', label: 'Сторона петель', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening_side) },
+      { key: 'opening_side', label: 'Позиционирование', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening_side) },
 
       { key: 'box_metal', label: 'Толщина стали короба', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.box_metal_thickness) },
 
@@ -1274,7 +1274,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       { key: 'color_ral', label: 'Цвет по RAL', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean((params.color_ral || '').trim()) },
 
-      { key: 'threshold', label: 'Тип порога', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean(params.threshold) },
+      { key: 'threshold', label: 'Тип порога', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.threshold) },
 
       { key: 'lock', label: 'Основной замок', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.lock) },
 
@@ -1475,6 +1475,17 @@ const [activeTab, setActiveTab] = useState('dimensions')
     return { items, missing, filledCount, total: items.length, pct, isComplete: missing.length === 0 }
 
   }, [params, isDouble, hasGlazing])
+
+  const requiredLabel = (key: string, label: string) => {
+    const item = checklist.items.find((entry) => entry.key === key)
+    if (!item) return label
+    return <span className={`pp-required-indicator ${item.ok ? 'is-complete' : 'is-missing'}`}>{label}</span>
+  }
+
+  const requiredFieldClass = (key: string) => {
+    const item = checklist.items.find((entry) => entry.key === key)
+    return item ? `pp-required-field ${item.ok ? 'is-complete' : 'is-missing'}` : undefined
+  }
 
 
 
@@ -2054,7 +2065,67 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
   }
 
-
+  const documentMenuItems = useMemo(() => [
+    {
+      key: 'kp_group',
+      type: 'group' as const,
+      label: 'Коммерческое предложение (КП)',
+      children: [
+        {
+          key: 'kp_excel',
+          icon: <FileExcelOutlined style={{ color: '#16a34a' }} />,
+          label: 'Скачать КП (.xlsx)',
+          onClick: handleDownloadKpExcel,
+        },
+        {
+          key: 'kp_editor',
+          icon: <FileTextOutlined style={{ color: '#16a34a' }} />,
+          label: 'Редактор макета КП',
+          onClick: () => openDocument('kp'),
+        },
+      ],
+    },
+    { type: 'divider' as const },
+    {
+      key: 'naryad_group',
+      type: 'group' as const,
+      label: 'Наряд-заказ в цех',
+      children: [
+        {
+          key: 'naryad_excel',
+          icon: <DownloadOutlined style={{ color: '#0284c7' }} />,
+          label: 'Скачать наряд с эскизом (.xlsx)',
+          onClick: handleDownloadNaryadExcel,
+        },
+        {
+          key: 'naryad_editor',
+          icon: <FileTextOutlined style={{ color: '#0284c7' }} />,
+          label: 'Редактор макета наряда',
+          onClick: () => openDocument('naryad'),
+        },
+      ],
+    },
+    { type: 'divider' as const },
+    {
+      key: 'other_docs',
+      type: 'group' as const,
+      label: 'Паспорта и спецификации',
+      children: [
+        {
+          key: 'pasport_docx',
+          icon: <BookOutlined style={{ color: '#2563eb' }} />,
+          label: 'Паспорт качества (.docx)',
+          onClick: handleDownloadPasportDocx,
+        },
+        {
+          key: 'spec_excel',
+          icon: <DownloadOutlined style={{ color: '#d97706' }} />,
+          label: 'Спецификация изделия (.xlsx)',
+          onClick: handleDownloadExcel,
+        },
+      ],
+    },
+  ], [checklist.isComplete, loading, params])
 
   return (
 
@@ -2114,7 +2185,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       {/* 1. КОМПАКТНАЯ ШАПКА КАЛЬКУЛЯТОРА */}
 
-      <div style={{
+      <div className="pp-calculator-page" style={{
 
         background: '#ffffff',
 
@@ -2404,7 +2475,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={isDouble ? 8 : 12}>
 
-                        <Form.Item label="Высота двери, мм" style={{ marginBottom: 6 }}>
+                        <Form.Item className={requiredFieldClass('size_h')} label={requiredLabel('size_h', 'Высота двери, мм')} style={{ marginBottom: 6 }}>
 
                           <InputNumber
 
@@ -2428,7 +2499,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={isDouble ? 8 : 12}>
 
-                        <Form.Item label="Ширина двери, мм" style={{ marginBottom: 6 }}>
+                        <Form.Item className={requiredFieldClass('size_w')} label={requiredLabel('size_w', 'Ширина двери, мм')} style={{ marginBottom: 6 }}>
 
                           <InputNumber
 
@@ -2454,7 +2525,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                         <Col span={8}>
 
-                          <Form.Item label="Рабочая створка, мм" style={{ marginBottom: 6 }}>
+                          <Form.Item className={requiredFieldClass('work_leaf')} label={requiredLabel('work_leaf', 'Рабочая створка, мм')} style={{ marginBottom: 6 }}>
 
                             <InputNumber
 
@@ -2490,17 +2561,15 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-                  <Card size="small" title="Направление и петли">
+                  <Card size="small" title="Тип открывания, позиционирование и порог">
 
                     <Row gutter={12}>
 
-                      <Col span={12}>
+                      <Col span={8}>
 
-                        <Form.Item label="Направление открывания" style={{ marginBottom: 6 }}>
+                        <Form.Item className={requiredFieldClass('opening')} label={requiredLabel('opening', 'Тип открывания')} style={{ marginBottom: 6 }}>
 
                           <Segmented
-
-                            block
 
                             value={params.opening}
 
@@ -2520,13 +2589,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       </Col>
 
-                      <Col span={12}>
+                      <Col span={8}>
 
-                        <Form.Item label="Сторона петель" style={{ marginBottom: 6 }}>
+                        <Form.Item className={requiredFieldClass('opening_side')} label={requiredLabel('opening_side', 'Позиционирование')} style={{ marginBottom: 6 }}>
 
                           <Segmented
-
-                            block
 
                             value={params.opening_side}
 
@@ -2540,6 +2607,23 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             ]}
 
+                          />
+
+                        </Form.Item>
+
+                      </Col>
+
+                      <Col span={8}>
+
+                        <Form.Item className={requiredFieldClass('threshold')} label={requiredLabel('threshold', 'Тип порога')} style={{ marginBottom: 6 }}>
+
+                          <Select
+                            size="small"
+                            placeholder="Выберите порог"
+                            value={params.threshold}
+                            onChange={(v) => updateParam('threshold', v)}
+                            options={(isDouble ? (schema.thresholds_2p || schema.thresholds || []) : (schema.thresholds_1p || schema.thresholds || [])).map((t: any) => ({ value: t.key, label: t.label }))}
+                            style={{ width: '100%' }}
                           />
 
                         </Form.Item>
@@ -2616,7 +2700,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={6}>
 
-                        <Form.Item label="Толщина короба" style={{ marginBottom: 6 }}>
+                        <Form.Item className={requiredFieldClass('box_metal')} label={requiredLabel('box_metal', 'Толщина короба')} style={{ marginBottom: 6 }}>
 
                           <Select
 
@@ -2650,7 +2734,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={6}>
 
-                        <Form.Item label="Толщина полотна" style={{ marginBottom: 6 }}>
+                        <Form.Item className={requiredFieldClass('leaf_metal')} label={requiredLabel('leaf_metal', 'Толщина полотна')} style={{ marginBottom: 6 }}>
 
                           <Select
 
@@ -2732,7 +2816,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={8}>
 
-                        <Form.Item label="Тип покрытия">
+                        <Form.Item className={requiredFieldClass('paint_type')} label={requiredLabel('paint_type', 'Тип покрытия')}>
 
                           <Select
 
@@ -2752,7 +2836,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={8}>
 
-                        <Form.Item label="Цвет RAL">
+                        <Form.Item className={requiredFieldClass('color_ral')} label={requiredLabel('color_ral', 'Цвет RAL')}>
 
                           <Input
 
@@ -2808,9 +2892,9 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                           <Col span={12}>
 
-                            <Typography.Text strong style={{ color: '#c2410c' }}>
+                            <Typography.Text className={requiredFieldClass('custom_paint_price')} strong style={{ color: '#c2410c' }}>
 
-                              Цена нестандартной краски:
+                              {requiredLabel('custom_paint_price', 'Цена нестандартной краски')}:
 
                             </Typography.Text>
 
@@ -2825,6 +2909,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                           <Col span={12}>
 
                             <InputNumber
+                              className={requiredFieldClass('custom_paint_price')}
 
                               min={0}
 
@@ -2876,7 +2961,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                           <Col span={8}>
 
-                            <Form.Item label="RAL короба" style={{ marginBottom: 0 }}>
+                            <Form.Item className={requiredFieldClass('box_ral')} label={requiredLabel('box_ral', 'RAL короба')} style={{ marginBottom: 0 }}>
 
                               <Input
 
@@ -2894,7 +2979,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                           <Col span={8}>
 
-                            <Form.Item label="Площадь короба (м²)" style={{ marginBottom: 0 }}>
+                            <Form.Item className={requiredFieldClass('box_area')} label={requiredLabel('box_area', 'Площадь короба (м²)')} style={{ marginBottom: 0 }}>
 
                               <InputNumber
 
@@ -3144,33 +3229,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-                  <Card size="small" title="Порог и доборная планка">
+                  <Card size="small" title="Доборная планка и нержавеющий порог">
 
                     <Row gutter={12}>
 
-                      <Col span={10}>
-
-                        <Form.Item label="Тип порога">
-
-                          <Select
-
-                            placeholder="Выберите порог"
-
-                            value={params.threshold}
-
-                            onChange={(v) => updateParam('threshold', v)}
-
-                            options={(isDouble ? (schema.thresholds_2p || schema.thresholds || []) : (schema.thresholds_1p || schema.thresholds || [])).map((t: any) => ({ value: t.key, label: t.label }))}
-
-                            style={{ width: '100%' }}
-
-                          />
-
-                        </Form.Item>
-
-                      </Col>
-
-                      <Col span={8}>
+                      <Col span={12}>
 
                         <Form.Item label="Ширина добора, мм">
 
@@ -3196,7 +3259,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       </Col>
 
-                      <Col span={6}>
+                      <Col span={12}>
 
                         <Form.Item label="Нержавеющий порог">
 
@@ -3240,7 +3303,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                         <Col span={12}>
 
-                          <Form.Item label="Предел огнестойкости / Стекло">
+                          <Form.Item className={requiredFieldClass('glass_type')} label={requiredLabel('glass_type', 'Предел огнестойкости / Стекло')}>
 
                             <Select
 
@@ -3266,7 +3329,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                         <Col span={6}>
 
-                          <Form.Item label="Ширина в свету, мм">
+                          <Form.Item className={requiredFieldClass('glass_sizes')} label={requiredLabel('glass_sizes', 'Ширина в свету, мм')}>
 
                             <InputNumber
 
@@ -3290,7 +3353,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                         <Col span={6}>
 
-                          <Form.Item label="Высота в свету, мм">
+                          <Form.Item className={requiredFieldClass('glass_sizes')} label={requiredLabel('glass_sizes', 'Высота в свету, мм')}>
 
                             <InputNumber
 
@@ -3626,7 +3689,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={14}>
 
-                        <Form.Item label="Замок">
+                        <Form.Item className={requiredFieldClass('lock')} label={requiredLabel('lock', 'Замок')}>
 
                           <Select
 
@@ -3648,8 +3711,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             <Col span={14}>
 
+                              <div className={requiredFieldClass('lock_custom_name')} style={{ marginBottom: 6 }}>
+                                {requiredLabel('lock_custom_name', 'Название своего замка')}
+                              </div>
                               <Input
-
+                                className={requiredFieldClass('lock_custom_name')}
                                 value={params.lock_custom_name}
 
                                 onChange={(e) => updateParam('lock_custom_name', e.target.value)}
@@ -3688,7 +3754,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={10}>
 
-                        <Form.Item label="Цилиндр">
+                        <Form.Item className={requiredFieldClass('cylinder')} label={requiredLabel('cylinder', 'Цилиндр')}>
 
                           <Select
 
@@ -3718,7 +3784,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={12}>
 
-                        <Form.Item label="Нажимной гарнитур (ручки)">
+                        <Form.Item className={requiredFieldClass('handle')} label={requiredLabel('handle', 'Нажимной гарнитур (ручки)')}>
 
                           <Select
 
@@ -3942,7 +4008,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                           <Col span={6}>
 
-                            <Form.Item label="Ширина, мм" style={{ marginBottom: 0 }}>
+                            <Form.Item className={requiredFieldClass('vent_sizes')} label={requiredLabel('vent_sizes', 'Ширина, мм')} style={{ marginBottom: 0 }}>
 
                               <InputNumber
 
@@ -3966,7 +4032,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                           <Col span={6}>
 
-                            <Form.Item label="Высота, мм" style={{ marginBottom: 0 }}>
+                            <Form.Item className={requiredFieldClass('vent_sizes')} label={requiredLabel('vent_sizes', 'Высота, мм')} style={{ marginBottom: 0 }}>
 
                               <InputNumber
 
@@ -3990,7 +4056,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                           <Col span={6}>
 
-                            <Form.Item label="От низа (пола), мм" style={{ marginBottom: 0 }}>
+                            <Form.Item className={requiredFieldClass('vent_pos_bottom')} label={requiredLabel('vent_pos_bottom', 'От низа (пола), мм')} style={{ marginBottom: 0 }}>
 
                               <InputNumber
 
@@ -4212,200 +4278,142 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-        {/* ПРАВАЯ КОЛОНКА: ЧЕРТЁЖ ДВЕРИ (ВСЕГДА НА ВИДУ), ЦЕНА, ЧЕК-ЛИСТ И ДЕЙСТВИЯ */}
-
+        {/* ПРАВАЯ КОЛОНКА: ИТОГОВАЯ ЦЕНА, СОХРАНЕНИЕ, ЧЕРТЁЖ ДВЕРИ И ДОКУМЕНТЫ */}
         <div style={{
-
           width: 400,
-
           flexShrink: 0,
-
           display: 'flex',
-
           flexDirection: 'column',
-
           background: '#f8fafc',
-
           borderLeft: '1px solid #e2e8f0',
-
-          overflowY: 'auto'
-
+          height: '100%',
+          overflow: 'hidden',
         }}>
 
-
-
-          {/* 1. ГЛАВНАЯ КАРТОЧКА ПРОДАЖНОЙ ЦЕНЫ */}
-
-          <div style={{ padding: '12px 14px', background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
-
+          {/* 1. ФИКСИРОВАННЫЙ ВЕРХНИЙ БЛОК: ИТОГОВАЯ ЦЕНА И ГЛАВНАЯ КНОПКА (ВСЕГДА НА ВИДУ) */}
+          <div style={{
+            padding: '12px 14px',
+            background: '#ffffff',
+            borderBottom: '1px solid #e2e8f0',
+            flexShrink: 0,
+            boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
+          }}>
             <div style={{
-
               background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)',
-
-              padding: '14px 16px',
-
+              padding: '12px 14px',
               borderRadius: 8,
-
               color: '#ffffff',
-
               boxShadow: '0 4px 12px rgba(15, 23, 42, 0.15)',
-
               marginBottom: 10,
-
             }}>
-
               <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.8, color: 'rgba(255,255,255,0.75)' }}>
-
                 Итоговая цена клиенту
-
               </div>
-
-              <div style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.15, margin: '4px 0 8px', color: '#ffffff' }}>
-
+              <div style={{ fontSize: 28, fontWeight: 700, lineHeight: 1.15, margin: '2px 0 6px', color: '#ffffff' }}>
                 {calcResult ? `${calcResult.selling_price.toLocaleString()} ₽` : '...'}
-
               </div>
-
               {calcResult?.designation && (
                 <div style={{
                   display: 'inline-block',
                   background: 'rgba(56, 189, 248, 0.2)',
                   border: '1px solid rgba(56, 189, 248, 0.45)',
                   borderRadius: 6,
-                  padding: '4px 10px',
-                  fontSize: 12,
+                  padding: '3px 8px',
+                  fontSize: 11,
                   fontWeight: 600,
                   color: '#38bdf8',
                   letterSpacing: 0.5,
-                  marginBottom: 8,
+                  marginBottom: 6,
                 }}>
                   🏷️ {calcResult.designation}
                 </div>
               )}
 
-
-
               {/* Сетка 2x2 показателей */}
-
-              <Row gutter={[8, 6]} style={{ fontSize: 12 }}>
-
+              <Row gutter={[8, 4]} style={{ fontSize: 11 }}>
                 <Col span={12}>
-
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Себестоимость:</div>
-
-                  <div style={{ fontSize: 13, fontWeight: 600, color: '#ffffff' }}>
-
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>
                     {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : '—'}
-
                   </div>
-
                 </Col>
-
                 <Col span={12}>
-
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Маржа (прибыль):</div>
-
-                  <div style={{ fontSize: 13, fontWeight: 600, color: '#4ade80' }}>
-
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#4ade80' }}>
                     {calcResult ? `+${calcResult.profit.toLocaleString()} ₽` : '—'}
-
                   </div>
-
                 </Col>
-
                 <Col span={12}>
-
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Вес изделия:</div>
-
-                  <div style={{ fontSize: 12, fontWeight: 500, color: '#ffffff' }}>
-
+                  <div style={{ fontSize: 11, fontWeight: 500, color: '#ffffff' }}>
                     {calcResult?.weight_kg ? `${calcResult.weight_kg} кг` : '—'}
-
                   </div>
-
                 </Col>
-
                 <Col span={12}>
-
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Площадь:</div>
-
-                  <div style={{ fontSize: 12, fontWeight: 500, color: '#ffffff' }}>
-
+                  <div style={{ fontSize: 11, fontWeight: 500, color: '#ffffff' }}>
                     {calcResult?.area_m2 ? `${calcResult.area_m2} м²` : '—'}
-
                   </div>
-
                 </Col>
-
               </Row>
-
             </div>
 
+            {/* Главная кнопка действия всегда на виду в шапке */}
+            <Button
+              type="primary"
+              size="large"
+              icon={<ShoppingOutlined />}
+              onClick={handleOpenAddToOrder}
+              loading={loading}
+              disabled={!checklist.isComplete}
+              block
+              style={{
+                height: 40,
+                fontWeight: 600,
+                fontSize: 13,
+                background: checklist.isComplete ? '#10b981' : undefined,
+                borderColor: checklist.isComplete ? '#10b981' : undefined,
+                borderRadius: 6,
+              }}
+            >
+              {queryItemId ? `💾 Сохранить изменения в поз. #${editingItem?.item_number || ''}` : (queryOrderId ? `➕ Сохранить дверь в Заказ #${queryOrderId}` : '➕ Добавить дверь в заказ')}
+            </Button>
+          </div>
 
+          {/* 2. СКРОЛЛИРУЕМАЯ ЧАСТЬ: ЧЕРТЁЖ, ЧЕК-ЛИСТ, НАЦЕНКИ, ДОКУМЕНТЫ, СЕБЕСТОИМОСТЬ */}
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
 
-            {/* 2. ИНТЕРАКТИВНЫЙ ЧЕРТЁЖ ДВЕРИ (ВСЕГДА НА ВИДУ В ПРАВОЙ КОЛОНКЕ - ТРЕБОВАНИЕ 2) */}
-
-            <div style={{ marginBottom: 10 }}>
-
+            {/* ЧЕРТЁЖ ДВЕРИ */}
+            <div style={{ background: '#ffffff', borderRadius: 8, padding: 8, border: '1px solid #e2e8f0' }}>
               <DoorBlueprint
-
                 width={params.width}
-
                 height={params.height}
-
                 panels={params.panels || 1}
-
                 workingLeafWidth={params.working_leaf_width}
-
                 opening={params.opening}
-
                 openingSide={params.opening_side}
-
                 colorRal={params.color_ral || '7035'}
-
                 hasGlazing={hasGlazing}
-
                 glazingType={params.glazing_type}
-
                 glassWidth={params.glass_width}
-
                 glassHeight={params.glass_height}
-
                 extraHinges={params.extra_hinges}
-
                 ventGrilles={params.vent_grilles || 0}
-
                 ventWidth={params.vent_width_mm || 300}
-
                 ventHeight={params.vent_height_mm || 150}
-
                 ventPosBottom={params.vent_pos_bottom_mm || 150}
-
                 ventAnchor={params.vent_anchor || 'center'}
-
                 bumper={params.bumper || 'none'}
-
                 framugaType={params.framuga_type || 'none'}
-
                 framugaHeight={params.framuga_height_mm || 300}
-
                 withNalichnik={params.with_nalichnik ?? true}
-
                 hasNizhnik={params.has_nizhnik ?? false}
-
                 glazing2Type={params._g2_same ? params.glazing_type : params.glazing2_type}
-
                 glass2Width={params._g2_same ? params.glass_width : (params.glass2_width || params.glass_width || 300)}
-
                 glass2Height={params._g2_same ? params.glass_height : (params.glass2_height || params.glass_height || 500)}
-
                 g2Same={params._g2_same ?? true}
-
               />
-
-            </div>
-
-              <div style={{ marginTop: 6, marginBottom: 8, display: 'flex', justifyContent: 'flex-end' }}>
+              <div style={{ marginTop: 6, display: 'flex', justifyContent: 'flex-end' }}>
                 <Button
                   size="small"
                   icon={<PictureOutlined style={{ color: '#2563eb' }} />}
@@ -4413,584 +4421,208 @@ const [activeTab, setActiveTab] = useState('dimensions')
                     localStorage.setItem('calc_last_params', JSON.stringify(params))
                     navigate(`/door-scheme?context=calc_preview&params=${encodeURIComponent(JSON.stringify(params))}`)
                   }}
-                  style={{ fontSize: 12 }}
+                  style={{ fontSize: 11 }}
                 >
-                  Интерактивный редактор схемы полотна
+                  Интерактивный редактор схемы
                 </Button>
               </div>
+            </div>
 
-
-
-            {/* 3. ЧЕК-ЛИСТ ЗАПОЛНЕННОСТИ МЕНЕДЖЕРОМ (ТРЕБОВАНИЕ 5) */}
-
+            {/* ЧЕК-ЛИСТ ЗАПОЛНЕННОСТИ */}
             {!checklist.isComplete ? (
-
               <Alert
-
                 type="warning"
-
                 showIcon
-
-                title={`Не заполнено обязательных полей: ${checklist.missing.length}`}
-
+                message={`Не заполнено обязательных полей: ${checklist.missing.length}`}
                 description={
-
-                  <div style={{ maxHeight: 90, overflowY: 'auto', fontSize: 11, marginTop: 4 }}>
-
+                  <div style={{ maxHeight: 80, overflowY: 'auto', fontSize: 11, marginTop: 4 }}>
                     {checklist.missing.map((item) => (
-
                       <div key={item.key}>
-
                         • <a onClick={() => setActiveTab(item.tabKey)} style={{ color: '#d97706', textDecoration: 'underline' }}>
-
                           {item.label} (вкладка: {item.tab})
-
                         </a>
-
                       </div>
-
                     ))}
-
                   </div>
-
                 }
-
-                style={{ marginBottom: 10, padding: '6px 10px' }}
-
+                style={{ padding: '6px 10px', fontSize: 11 }}
               />
-
             ) : (
-
               <div style={{
-
                 background: '#f0fdf4',
-
-                border: '1px solid #86efac',
-
+                border: '1px solid #bbf7d0',
                 borderRadius: 6,
-
                 padding: '6px 10px',
-
-                marginBottom: 10,
-
                 fontSize: 12,
-
                 color: '#15803d',
-
                 display: 'flex',
-
                 alignItems: 'center',
-
                 gap: 6,
-
               }}>
-
-                <CheckCircleOutlined /> Все обязательные параметры заполнены (100%)
-
+                <CheckCircleOutlined /> Все обязательные параметры заполнены
               </div>
-
             )}
-
-
 
             {/* База полотна и наценки */}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-
+            <div style={{ background: '#ffffff', borderRadius: 8, padding: 10, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div>
-
                 <div style={{ fontSize: 11, fontWeight: 600, color: '#334155', marginBottom: 3 }}>
-
                   База полотна:
-
                 </div>
-
                 <Segmented
-
                   block
-
                   size="small"
-
                   value={params.use_pricelist_base ? 'price' : 'calc'}
-
                   onChange={(val) => updateParam('use_pricelist_base', val === 'price')}
-
                   options={[
-
                     { label: '🧮 По калькулятору', value: 'calc' },
-
                     { label: '💰 По прайсу НГ', value: 'price' },
-
                   ]}
-
                 />
-
               </div>
 
-
-
               <Row gutter={8}>
-
                 <Col span={12}>
-
-                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>
-
-                    Наценка к с/с:
-
-                  </div>
-
+                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>Наценка к с/с:</div>
                   <InputNumber
-
                     size="small"
-
                     min={0}
-
                     max={100}
-
                     value={params.margin_percent}
-
                     onChange={(v) => updateParam('margin_percent', v || 15)}
-
                     addonAfter="%"
-
                     style={{ width: '100%' }}
-
                   />
-
                 </Col>
-
                 <Col span={12}>
-
-                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>
-
-                    Доп. наценка:
-
-                  </div>
-
+                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>Доп. наценка:</div>
                   <InputNumber
-
                     size="small"
-
                     min={0}
-
                     max={50}
-
                     value={params.extra_markup_percent}
-
                     onChange={(v) => updateParam('extra_markup_percent', v || 0)}
-
                     addonAfter="%"
-
                     style={{ width: '100%' }}
-
                   />
-
                 </Col>
-
               </Row>
-
             </div>
 
+            {/* ДОКУМЕНТЫ И ПЕЧАТЬ */}
+            <div style={{ background: '#ffffff', borderRadius: 8, padding: 10, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                Документы и экспорт
+              </div>
 
-
-            <Divider style={{ margin: '10px 0' }} />
-
-
-
-            {/* ЕДИНАЯ ПАНЕЛЬ ДЕЙСТВИЙ */}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-
-              {/* Главная кнопка сохранения */}
-
-              {!checklist.isComplete && (
-
-                <Alert
-
-                  type="warning"
-
-                  showIcon
-
-                  message={`Заполните все обязательные поля (${checklist.filledCount} из ${checklist.total}), чтобы сформировать наряд и документы`}
-
-                  style={{ marginBottom: 8, fontSize: 12 }}
-
-                />
-
-              )}
-
-
+              <Dropdown menu={{ items: documentMenuItems }} trigger={['click']} disabled={!checklist.isComplete}>
+                <Button
+                  block
+                  size="middle"
+                  icon={<FileExcelOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
+                  disabled={!checklist.isComplete}
+                  style={{ height: 36, fontSize: 12, fontWeight: 500, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                >
+                  <span>📄 Документы заказа (КП, наряд, паспорт)</span>
+                  <DownOutlined style={{ fontSize: 10, color: '#94a3b8' }} />
+                </Button>
+              </Dropdown>
 
               <Button
-
-                type="primary"
-
-                size="middle"
-
-                icon={<ShoppingOutlined />}
-
-                onClick={handleOpenAddToOrder}
-
-                loading={loading}
-
-                disabled={!checklist.isComplete}
-
                 block
-
-                style={{
-
-                  height: 38,
-
-                  fontWeight: 600,
-
-                  fontSize: 13,
-
-                  background: checklist.isComplete ? '#10b981' : undefined,
-
-                  borderColor: checklist.isComplete ? '#10b981' : undefined,
-
-                  borderRadius: 6,
-
-                  marginBottom: 6,
-
-                }}
-
+                size="middle"
+                icon={<TagOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
+                onClick={() => setIsLabelModalOpen(true)}
+                disabled={!checklist.isComplete}
+                style={{ height: 34, fontSize: 12 }}
               >
-
-                {queryItemId ? `💾 Сохранить изменения в позиции #${editingItem?.item_number || ''}` : (queryOrderId ? `➕ Сохранить дверь в Заказ #${queryOrderId}` : '➕ Добавить дверь в заказ')}
-
+                🏷️ Термоэтикетка 100×40 (Godex 500)
               </Button>
-
-
 
               <Button
-
-                size="middle"
-
-                icon={<SaveOutlined />}
-
-                onClick={handleSaveCalculation}
-
-                loading={loading}
-
-                disabled={!checklist.isComplete}
-
                 block
-
-                style={{
-
-                  height: 34,
-
-                  fontWeight: 500,
-
-                  fontSize: 12,
-
-                  borderRadius: 6
-
-                }}
-
-              >
-
-                💾 Сохранить как черновик просчёта
-
-              </Button>
-
-
-
-              {/* Сетка документов 3x2: Универ + Прямое скачивание эталонных файлов */}
-
-              <Row gutter={[6, 6]}>
-
-                <Col span={12}>
-
-                  <Button
-
-                    icon={<FileTextOutlined style={{ color: checklist.isComplete ? '#0284c7' : '#94a3b8' }} />}
-
-                    onClick={() => openDocument('naryad')}
-
-                    disabled={!checklist.isComplete}
-
-                    block
-
-                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
-
-                  >
-
-                    📋 Наряд (Редактор)
-
-                  </Button>
-
-                </Col>
-
-                <Col span={12}>
-
-                  <Button
-
-                    icon={<DownloadOutlined style={{ color: checklist.isComplete ? '#0284c7' : '#94a3b8' }} />}
-
-                    onClick={handleDownloadNaryadExcel}
-
-                    loading={loading}
-
-                    disabled={!checklist.isComplete}
-
-                    block
-
-                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
-
-                  >
-
-                    📥 Наряд (.xlsx)
-
-                  </Button>
-
-                </Col>
-
-                <Col span={12}>
-
-                  <Button
-
-                    icon={<FileExcelOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
-
-                    onClick={() => openDocument('kp')}
-
-                    disabled={!checklist.isComplete}
-
-                    block
-
-                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
-
-                  >
-
-                    📊 КП (Редактор)
-
-                  </Button>
-
-                </Col>
-
-                <Col span={12}>
-
-                  <Button
-
-                    icon={<DownloadOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
-
-                    onClick={handleDownloadKpExcel}
-
-                    loading={loading}
-
-                    disabled={!checklist.isComplete}
-
-                    block
-
-                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
-
-                  >
-
-                    📥 КП (.xlsx)
-
-                  </Button>
-
-                </Col>
-
-                <Col span={12}>
-
-                  <Button
-
-                    icon={<BookOutlined style={{ color: checklist.isComplete ? '#2563eb' : '#94a3b8' }} />}
-
-                    onClick={handleDownloadPasportDocx}
-
-                    loading={loading}
-
-                    disabled={!checklist.isComplete}
-
-                    block
-
-                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
-
-                  >
-
-                    📑 Паспорт (.docx)
-
-                  </Button>
-
-                </Col>
-
-                <Col span={12}>
-
-                  <Button
-
-                    icon={<DownloadOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
-
-                    onClick={handleDownloadExcel}
-
-                    loading={loading}
-
-                    disabled={!checklist.isComplete}
-
-                    block
-
-                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px' }}
-
-                  >
-
-                    📥 Спецификация
-
-                  </Button>
-
-                </Col>
-
-                <Col span={24}>
-
-                  <Button
-
-                    icon={<TagOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
-
-                    onClick={() => setIsLabelModalOpen(true)}
-
-                    disabled={!checklist.isComplete}
-
-                    block
-
-                    style={{ fontSize: 11, height: 32, textAlign: 'left', padding: '0 8px', marginTop: 4 }}
-
-                  >
-
-                    🏷️ Этикетка 100×40 (Godex 500)
-
-                  </Button>
-
-                </Col>
-
-              </Row>
-
-            </div>
-
-          </div>
-
-
-
-          {/* 4. ТАБЛИЦА СТАТЕЙ ЗАТРАТ СЕБЕСТОИМОСТИ */}
-
-          <div style={{ flex: 1, padding: '10px 14px', overflowY: 'auto' }}>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-
-              <Typography.Text strong style={{ fontSize: 12, color: '#334155' }}>
-
-                Структура себестоимости
-
-              </Typography.Text>
-
-              <Tag color="blue" style={{ margin: 0, fontWeight: 600, fontSize: 11 }}>
-
-                {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : ''}
-
-              </Tag>
-
-            </div>
-
-
-
-            {calcResult?.articles_list && (
-
-              <Table
-
                 size="small"
+                icon={<SaveOutlined />}
+                onClick={handleSaveCalculation}
+                loading={loading}
+                disabled={!checklist.isComplete}
+                style={{ height: 30, fontSize: 11, color: '#64748b' }}
+              >
+                💾 Сохранить как черновик просчёта
+              </Button>
+            </div>
 
-                pagination={false}
-
-                dataSource={calcResult.articles_list}
-
-                rowKey="name"
-
-                columns={[
-
+            {/* СТРУКТУРА СЕБЕСТОИМОСТИ (СВОРАЧИВАЕМАЯ) */}
+            <div style={{ background: '#ffffff', borderRadius: 8, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+              <Collapse
+                ghost
+                size="small"
+                items={[
                   {
-
-                    title: 'Статья',
-
-                    dataIndex: 'name',
-
-                    key: 'name',
-
-                    render: (name: string, row: any) => (
-
-                      <div>
-
-                        <div style={{ fontWeight: 500, fontSize: 11, color: '#1e293b' }}>{name}</div>
-
-                        {row.unit && (
-
-                          <div style={{ fontSize: 9, color: '#94a3b8', lineHeight: 1.1 }}>{row.unit}</div>
-
-                        )}
-
+                    key: 'cost_details',
+                    label: (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingRight: 4 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>
+                          📊 Структура себестоимости
+                        </span>
+                        <Tag color="blue" style={{ margin: 0, fontWeight: 600, fontSize: 11 }}>
+                          {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : ''}
+                        </Tag>
                       </div>
-
                     ),
-
+                    children: calcResult?.articles_list ? (
+                      <Table
+                        size="small"
+                        pagination={false}
+                        dataSource={calcResult.articles_list}
+                        rowKey="name"
+                        columns={[
+                          {
+                            title: 'Статья',
+                            dataIndex: 'name',
+                            key: 'name',
+                            render: (name: string, row: any) => (
+                              <div>
+                                <div style={{ fontWeight: 500, fontSize: 11, color: '#1e293b' }}>{name}</div>
+                                {row.unit && (
+                                  <div style={{ fontSize: 9, color: '#94a3b8', lineHeight: 1.1 }}>{row.unit}</div>
+                                )}
+                              </div>
+                            ),
+                          },
+                          {
+                            title: 'Сумма',
+                            dataIndex: 'sum',
+                            key: 'sum',
+                            width: 90,
+                            align: 'right',
+                            render: (val: number) => (
+                              <span style={{ fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
+                                {val ? `${val.toLocaleString()} ₽` : '0 ₽'}
+                              </span>
+                            ),
+                          },
+                          {
+                            title: '%',
+                            dataIndex: 'pct',
+                            key: 'pct',
+                            width: 48,
+                            align: 'center',
+                            render: (pct: string) => (
+                              <Tag color="blue" style={{ fontSize: 9, padding: '0 3px', margin: 0 }}>
+                                {pct}
+                              </Tag>
+                            ),
+                          },
+                        ]}
+                      />
+                    ) : null,
                   },
-
-                  {
-
-                    title: 'Сумма',
-
-                    dataIndex: 'sum',
-
-                    key: 'sum',
-
-                    width: 90,
-
-                    align: 'right',
-
-                    render: (val: number) => (
-
-                      <span style={{ fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
-
-                        {val ? `${val.toLocaleString()} ₽` : '0 ₽'}
-
-                      </span>
-
-                    ),
-
-                  },
-
-                  {
-
-                    title: '%',
-
-                    dataIndex: 'pct',
-
-                    key: 'pct',
-
-                    width: 48,
-
-                    align: 'center',
-
-                    render: (pct: string) => (
-
-                      <Tag color="blue" style={{ fontSize: 9, padding: '0 3px', margin: 0 }}>
-
-                        {pct}
-
-                      </Tag>
-
-                    ),
-
-                  },
-
                 ]}
-
               />
-
-            )}
+            </div>
 
           </div>
-
-
-
         </div>
 
 

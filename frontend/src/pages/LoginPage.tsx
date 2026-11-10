@@ -1,22 +1,14 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, Card, Form, Input, Typography, Alert, Tag, Divider } from 'antd'
+import { Button, Card, Form, Input, Typography, Alert } from 'antd'
 import { UserOutlined, LockOutlined } from '@ant-design/icons'
-import { login, authApi, type User } from '../api'
+import { login } from '../api'
 
 export default function LoginPage() {
   const navigate = useNavigate()
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const [publicUsers, setPublicUsers] = useState<User[]>([])
   const [form] = Form.useForm()
-
-  useEffect(() => {
-    authApi
-      .getPublicUsers()
-      .then((users) => setPublicUsers(users))
-      .catch((err) => console.error(err))
-  }, [])
 
   const onFinish = async (values: { username: string; password: string }) => {
     setError(null)
@@ -25,18 +17,18 @@ export default function LoginPage() {
       const { access_token, user } = await login(values.username, values.password)
       localStorage.setItem('calc_dev_token', access_token)
       localStorage.setItem('calc_dev_user', JSON.stringify(user))
-      navigate('/orders')
+      const companyPermissions = user.companies || []
+      const fire = companyPermissions.find((company) => company.code === 'fire_doors')
+      const entrance = companyPermissions.find((company) => company.code === 'entrance_interior')
+      const landingPath = fire?.permissions?.['orders.view'] ? '/orders'
+        : fire?.permissions?.['calculator.pp.view'] ? '/calculator'
+          : entrance?.permissions?.['calculator.entrance.view'] ? '/calculator/entrance'
+            : user.platform_admin ? '/company-access' : '/no-access'
+      navigate(landingPath)
     } catch {
       setError('Неверный логин или пароль')
     } finally {
       setLoading(false)
-    }
-  }
-
-  const handleSelectUser = (u: User) => {
-    form.setFieldsValue({ username: u.username })
-    if (u.username === 'admin') {
-      form.setFieldsValue({ password: 'admin' }) // дефолтный пароль
     }
   }
 
@@ -83,30 +75,6 @@ export default function LoginPage() {
           </Button>
         </Form>
 
-        {publicUsers.length > 0 && (
-          <div style={{ marginTop: 20 }}>
-            <Divider style={{ margin: '12px 0' }}>
-              <span style={{ fontSize: 12, color: '#8c8c8c' }}>Сотрудники в базе</span>
-            </Divider>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}>
-              {publicUsers.map((u) => (
-                <Tag
-                  key={u.id}
-                  color={u.role === 'admin' ? 'gold' : u.role === 'production' ? 'purple' : 'blue'}
-                  style={{ cursor: 'pointer', padding: '3px 8px' }}
-                  onClick={() => handleSelectUser(u)}
-                >
-                  {u.role === 'admin' ? '👑' : u.role === 'production' ? '🏭' : '💼'} {u.full_name || u.username} ({u.username})
-                </Tag>
-              ))}
-            </div>
-            <div style={{ textAlign: 'center', marginTop: 10 }}>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                Нажмите на имя сотрудника, чтобы автоматически подставить его логин.
-              </Typography.Text>
-            </div>
-          </div>
-        )}
       </Card>
     </div>
   )

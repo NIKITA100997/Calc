@@ -16,6 +16,7 @@
     "@univerjs/presets": "^1.2.0",
     "antd": "^6.6.8",
     "axios": "^1.21.0",
+    "dayjs": "^1.11.11",
     "konva": "^10.9.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -22,6 +22,10 @@ export default function ClonePositionModal({
 }: ClonePositionModalProps) {
   const [form] = Form.useForm()
   const [submitting, setSubmitting] = useState(false)
+  const cloneWidth = Form.useWatch('width', form)
+  const cloneHeight = Form.useWatch('height', form)
+  const cloneSide = Form.useWatch('opening_side', form)
+  const cloneQuantity = Form.useWatch('quantity', form)
 
   React.useEffect(() => {
     if (open && item) {
@@ -89,6 +93,25 @@ export default function ClonePositionModal({
           Создаёт точную копию комплектации двери (металл, замок, ручка, покраска, остекление) с возможностью быстро скорректировать габариты, сторону петель или маркировку.
         </Text>
       </div>
+
+      {item && (
+        <div style={{ marginBottom: 16, padding: 12, background: '#f5f7fa', borderRadius: 6 }}>
+          <Text strong>Сравнение с исходной позицией</Text>
+          <div style={{ marginTop: 6 }}>
+            <Text type="secondary">Размер: </Text>
+            <Text delete>{item.width}×{item.height} мм</Text>
+            <Text> → {cloneWidth || item.width}×{cloneHeight || item.height} мм</Text>
+            <br />
+            <Text type="secondary">Петли: </Text>
+            <Text>{(item.params?.opening_side || 'right') === 'left' ? 'левая' : 'правая'} → {cloneSide === 'left' ? 'левая' : 'правая'}</Text>
+            <br />
+            <Text type="secondary">Количество: </Text>
+            <Text>{item.quantity || 1} → {cloneQuantity || item.quantity || 1} шт.</Text>
+            <br />
+            <Text type="secondary">Комплектация и цены будут скопированы из позиции #{item.item_number}.</Text>
+          </div>
+        </div>
+      )}
 
       <Form form={form} layout="vertical">
         <Row gutter={16}>

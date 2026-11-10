@@ -154,16 +154,20 @@ def render_label_image(
     for x in xs:
         draw.line([(x, line_y), (x, bottom_y)], fill="black", width=3)
 
-    def draw_rot(text: str, font, col_idx: int, start_y: int):
+    def draw_rot(text: str, font, col_idx: int, start_y: int, max_text_width: int | None = None):
         cx = xs[col_idx]
         cw = col_widths[col_idx]
-        bbox = draw.textbbox((0, 0), text, font=font)
+        fitted_font = font
+        bbox = draw.textbbox((0, 0), text, font=fitted_font)
+        while max_text_width and bbox[2] - bbox[0] + 16 > max_text_width and getattr(fitted_font, "size", 12) > 12:
+            fitted_font = _get_font(bold=True, size=max(12, fitted_font.size - 2))
+            bbox = draw.textbbox((0, 0), text, font=fitted_font)
         tw = bbox[2] - bbox[0]
         th = bbox[3] - bbox[1]
 
         txt_im = Image.new("RGBA", (tw + 16, th + 16), (255, 255, 255, 0))
         d = ImageDraw.Draw(txt_im)
-        d.text((8, 8), text, fill="black", font=font)
+        d.text((8, 8), text, fill="black", font=fitted_font)
         rot_im = txt_im.rotate(270, expand=True)
 
         px = cx + (cw - rot_im.width) // 2
@@ -191,7 +195,7 @@ def render_label_image(
         # Колонка 2: Размеры
         draw_rot(fields.get("dims_and_side", ""), font_col, 2, line_y + 30)
         # Колонка 3: Название двери
-        draw_rot(fields.get("door_title", ""), font_col, 3, line_y + 20)
+        draw_rot(fields.get("door_title", ""), font_col, 3, line_y + 20, max_text_width=bottom_y - line_y - 40)
 
     if orientation == "horizontal":
         # 100 мм ширина x 80 мм высота

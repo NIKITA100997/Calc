@@ -7,6 +7,7 @@ from urllib.parse import quote
 - Пакетная генерация всех документов (Сводное КП, Наряды на каждую дверь, Паспорта Word) в 1 ZIP-кликом
 """
 import copy
+import hashlib
 import io
 import json
 import re
@@ -28,10 +29,20 @@ import calculator as calc
 import naryad_generator as ng
 import pasport_generator as pg
 import label_generator as lg
-from backend.auth import get_current_user, get_optional_user
+from backend.auth import get_current_user, get_fire_company_user, get_optional_user
 from backend.services import materials_summary as ms
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+STAGE_TRANSITIONS = {
+    "new": {"kp_sent", "cancelled"},
+    "kp_sent": {"approved", "cancelled"},
+    "approved": {"kp_sent", "in_production", "cancelled"},
+    "in_production": {"ready", "cancelled"},
+    "ready": {"shipped", "cancelled"},
+    "shipped": set(),
+    "cancelled": {"new"},
+}
 
 KP_TEMPLATE_BASE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -103,6 +114,10 @@ class ApproveOrderIn(BaseModel):
     starting_shield_num: str
     contract_num: Optional[str] = None
 
+
+class AssigneeIn(BaseModel):
+    assigned_to: Optional[int] = None
+
 class OrdersMaterialsIn(BaseModel):
     order_ids: List[int]
 
@@ -131,17 +146,20 @@ def export_orders_materials_excel(data: OrdersMaterialsIn, current_user: dict = 
 
 
 @router.get("")
-def list_orders(stage: Optional[str] = None):
+def list_orders(stage: Optional[str] = None, archived: bool = False):
     """Список всех заказов со сводной информацией по позициям и суммам."""
-    orders = db.get_orders(stage=stage)
+    orders = db.get_orders(stage=stage, archived=archived)
     return {"orders": orders}
 
 
 @router.post("")
-def create_order(data: OrderCreateIn):
+def create_order(data: OrderCreateIn, user: dict = Depends(get_current_user)):
     """Создаёт новый заказ в статусе черновика ('new')."""
     client_id = data.client_id
     c_name = (data.client_name or "").trim() if hasattr(data.client_name, "trim") else (data.client_name or "").strip()
+
+    if client_id and not db.get_client(client_id):
+        raise HTTPException(status_code=404, detail="Клиент не найден")
 
     if not client_id and c_name:
         # Ищем или создаём клиента
@@ -158,7 +176,7 @@ def create_order(data: OrderCreateIn):
         client_id=client_id,
         title=data.title.strip() if data.title else f"Заказ от {datetime.now().strftime('%d.%m.%Y')}",
         notes=data.notes or "",
-        user_id=None,
+        user_id=user["id"] if user else None,
     )
     if c_name:
         db.update_order(order_id, client_name=c_name)
@@ -184,6 +202,10 @@ def get_order_details(order_id: int):
         items.append(it_dict)
 
     history = db.get_order_stage_history(order_id)
+    current_hash = _order_kp_snapshot_hash(order, items)
+    order["kp_is_stale"] = bool(order.get("kp_sent_hash") and order["kp_sent_hash"] != current_hash)
+    order["kp_generation_stale"] = bool(order.get("kp_snapshot_hash") and order["kp_snapshot_hash"] != current_hash)
+    order["kp_generated"] = bool(order.get("kp_snapshot_hash"))
     return {
         "order": order,
         "items": items,
@@ -192,7 +214,7 @@ def get_order_details(order_id: int):
 
 
 @router.put("/{order_id}")
-def update_order(order_id: int, data: OrderUpdateIn):
+def update_order(order_id: int, data: OrderUpdateIn, user: dict = Depends(get_fire_company_user)):
     """Обновляет метаданные заказа или статус."""
     order = db.get_order(order_id)
     if not order:
@@ -202,11 +224,49 @@ def update_order(order_id: int, data: OrderUpdateIn):
     if not fields:
         return {"ok": True}
 
-    if "stage" in fields and fields["stage"] != order["stage"]:
-        db.set_order_stage(order_id, fields["stage"])
+    stage_changed = "stage" in fields and fields["stage"] != order["stage"]
+    if "stage" in fields and (stage_changed or fields["stage"] == "kp_sent"):
+        target_stage = fields["stage"]
+        role = user.get("company_role")
+        if target_stage in ("new", "kp_sent", "approved", "in_production", "cancelled") and role not in ("manager", "admin", "director"):
+            raise HTTPException(status_code=403, detail="Этот этап доступен менеджеру, администратору или руководителю")
+        if target_stage in ("ready", "shipped") and role not in ("production", "admin", "director"):
+            raise HTTPException(status_code=403, detail="Отметить готовность и отгрузку может производство или руководитель")
+        if stage_changed and fields["stage"] not in STAGE_TRANSITIONS.get(order["stage"], set()):
+            raise HTTPException(status_code=409, detail=f"Недопустимый переход: {order['stage']} → {fields['stage']}")
+        if fields["stage"] in ("kp_sent", "approved"):
+            current_items = db.get_order_items(order_id)
+            for item in current_items:
+                try:
+                    item["params"] = json.loads(item.get("params_json") or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    item["params"] = {}
+            if not current_items:
+                raise HTTPException(status_code=400, detail="Добавьте хотя бы одну позицию в заказ")
+            current_hash = _order_kp_snapshot_hash(order, current_items)
+            if not order.get("kp_snapshot_hash") or order["kp_snapshot_hash"] != current_hash:
+                raise HTTPException(status_code=409, detail="Сформируйте актуальное КП перед передачей заказа на следующий этап")
+            if fields["stage"] == "approved" and order.get("kp_sent_hash") != current_hash:
+                raise HTTPException(status_code=409, detail="Отметьте отправку актуального КП клиенту перед подтверждением заказа")
+            if fields["stage"] == "kp_sent":
+                db.update_order(order_id, kp_sent_hash=current_hash)
+        db.set_order_stage(order_id, fields["stage"], user_id=user["id"])
 
     db.update_order(order_id, **fields)
     return {"ok": True}
+
+
+@router.put("/{order_id}/assignee")
+def set_order_assignee(order_id: int, data: AssigneeIn, user: dict = Depends(get_fire_company_user)):
+    if not db.get_order(order_id):
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    if data.assigned_to is not None:
+        if not db.get_user_by_id(data.assigned_to):
+            raise HTTPException(status_code=404, detail="Пользователь не найден")
+        if not db.get_user_company_access(data.assigned_to, db.FIRE_COMPANY_CODE):
+            raise HTTPException(status_code=400, detail="Назначить заказ можно только сотруднику контура ПП")
+    db.update_order(order_id, assigned_to=data.assigned_to)
+    return {"ok": True, "assigned_to": data.assigned_to}
 
 
 @router.delete("/{order_id}")
@@ -219,6 +279,22 @@ def delete_order(order_id: int):
     return {"ok": True}
 
 
+@router.post("/{order_id}/archive")
+def archive_order(order_id: int, user: dict = Depends(get_fire_company_user)):
+    if not db.get_order(order_id):
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    db.set_order_archived(order_id, True, user["id"])
+    return {"ok": True, "archived": True}
+
+
+@router.post("/{order_id}/restore")
+def restore_order(order_id: int, user: dict = Depends(get_fire_company_user)):
+    if not db.get_order(order_id):
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    db.set_order_archived(order_id, False, user["id"])
+    return {"ok": True, "archived": False}
+
+
 @router.post("/{order_id}/items")
 def add_door_to_order(order_id: int, data: AddItemIn):
     """Добавляет позицию двери из калькулятора в заказ."""
@@ -227,6 +303,8 @@ def add_door_to_order(order_id: int, data: AddItemIn):
         raise HTTPException(status_code=404, detail="Заказ не найден")
 
     params = copy.deepcopy(data.params)
+    if params.get("calc_kind") in db.ENTRANCE_INTERIOR_CALC_KINDS:
+        raise HTTPException(status_code=403, detail="Этот заказ принадлежит контуру противопожарных дверей")
     # Производим расчет себестоимости и рекомендуемой цены
     try:
         res = calc.calculate_cost(params)
@@ -263,7 +341,12 @@ def get_order_item(order_id: int, item_id: int):
     """Возвращает данные конкретной позиции заказа для загрузки в калькулятор."""
     with db.get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM order_items WHERE id = ? AND order_id = ?", (item_id, order_id))
+        cursor.execute('''
+            SELECT oi.* FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE oi.id = ? AND oi.order_id = ?
+              AND oi.company_code = 'fire_doors' AND o.company_code = 'fire_doors'
+        ''', (item_id, order_id))
         row = cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Позиция не найдена")
@@ -292,6 +375,8 @@ def update_door_item(order_id: int, item_id: int, data: UpdateItemIn):
 
     if data.params is not None:
         params = copy.deepcopy(data.params)
+        if params.get("calc_kind") in db.ENTRANCE_INTERIOR_CALC_KINDS:
+            raise HTTPException(status_code=403, detail="Этот заказ принадлежит контуру противопожарных дверей")
         try:
             res = calc.calculate_cost(params)
             total_cost = res.get("total_cost", 0)
@@ -316,7 +401,7 @@ def update_door_item(order_id: int, item_id: int, data: UpdateItemIn):
                 door_desc += f" (раб. {params.get('working_leaf_width')})"
             item_data["door_description"] = door_desc
 
-    ok = db.update_order_item(item_id, item_data)
+    ok = db.update_order_item(item_id, item_data, order_id=order_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Позиция не найдена")
     return {"ok": True}
@@ -325,6 +410,11 @@ def update_door_item(order_id: int, item_id: int, data: UpdateItemIn):
 @router.put("/{order_id}/items-titles")
 def batch_update_order_items_titles(order_id: int, data: BatchItemTitlesIn):
     """Обновляет наименования и маркировки клиента для всех позиций заказа перед формированием КП."""
+    if not db.get_order(order_id):
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    allowed_item_ids = {item["id"] for item in db.get_order_items(order_id)}
+    if any(item.item_id not in allowed_item_ids for item in data.items):
+        raise HTTPException(status_code=404, detail="Одна или несколько позиций не найдены в этом заказе")
     for it in data.items:
         fields = {}
         if it.door_description is not None:
@@ -332,21 +422,21 @@ def batch_update_order_items_titles(order_id: int, data: BatchItemTitlesIn):
         if it.client_marking is not None:
             fields["client_marking"] = it.client_marking.strip()
         if fields:
-            db.update_order_item(it.item_id, fields)
+            db.update_order_item(it.item_id, fields, order_id=order_id)
     return {"ok": True}
 
 
 @router.delete("/{order_id}/items/{item_id}")
 def delete_door_item(order_id: int, item_id: int):
     """Удаляет позицию из заказа."""
-    ok = db.delete_order_item(item_id)
+    ok = db.delete_order_item(item_id, order_id=order_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Позиция не найдена")
     return {"ok": True}
 
 
 @router.post("/{order_id}/approve")
-def approve_order(order_id: int, data: ApproveOrderIn):
+def approve_order(order_id: int, data: ApproveOrderIn, user: dict = Depends(get_fire_company_user)):
     """
     Утверждает заказ клиентом и запускает в производство:
     - Сохраняет даты (запуск, готовность, отгрузка)
@@ -356,7 +446,46 @@ def approve_order(order_id: int, data: ApproveOrderIn):
     order = db.get_order(order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Заказ не найден")
+    if user.get("company_role") not in ("manager", "admin", "director"):
+        raise HTTPException(status_code=403, detail="Передать заказ в производство может менеджер или руководитель")
 
+    if not db.get_order_items(order_id):
+        raise HTTPException(status_code=400, detail="Добавьте хотя бы одну позицию перед передачей заказа в производство")
+    if order.get("stage") not in ("approved", "in_production", "ready", "shipped"):
+        raise HTTPException(status_code=409, detail="Сначала отправьте актуальное КП и подтвердите согласование заказа")
+    if order.get("stage") == "approved":
+        approved_items = db.get_order_items(order_id)
+        for item in approved_items:
+            try:
+                item["params"] = json.loads(item.get("params_json") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                item["params"] = {}
+        current_hash = _order_kp_snapshot_hash(order, approved_items)
+        if not order.get("kp_snapshot_hash") or order["kp_snapshot_hash"] != current_hash or order.get("kp_sent_hash") != current_hash:
+            raise HTTPException(status_code=409, detail="После изменения заказа сформируйте актуальное КП и повторно подтвердите согласование")
+    if not (data.invoice_num or "").strip():
+        raise HTTPException(status_code=400, detail="Укажите номер счёта")
+    raw_dates = [data.launch_date, data.ready_date, data.ship_date]
+    if any(not (value or "").strip() for value in raw_dates):
+        raise HTTPException(status_code=400, detail="Укажите даты запуска, готовности и отгрузки")
+
+    def parse_order_date(value: str):
+        for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(value.strip(), fmt).date()
+            except ValueError:
+                pass
+        raise HTTPException(status_code=400, detail="Проверьте формат дат: используйте ДД.ММ.ГГГГ")
+
+    launch, ready, ship = [parse_order_date(value) for value in raw_dates]
+    if launch > ready:
+        raise HTTPException(status_code=400, detail="Дата готовности должна быть не раньше даты запуска")
+    if ready > ship:
+        raise HTTPException(status_code=400, detail="Дата отгрузки должна быть не раньше даты готовности")
+
+    if order.get("stage") == "cancelled":
+        raise HTTPException(status_code=409, detail="Сначала восстановите отменённый заказ")
+    next_stage = order.get("stage") if order.get("stage") in ("ready", "shipped") else "in_production"
     db.update_order(
         order_id,
         launch_date=data.launch_date,
@@ -365,9 +494,10 @@ def approve_order(order_id: int, data: ApproveOrderIn):
         invoice_num=data.invoice_num,
         starting_shield_num=data.starting_shield_num,
         contract_num=data.contract_num or "",
-        stage="in_production",
+        stage=next_stage,
     )
-    db.set_order_stage(order_id, "in_production")
+    if next_stage != order.get("stage"):
+        db.set_order_stage(order_id, next_stage, user_id=user["id"])
     return {"ok": True}
 
 
@@ -564,6 +694,23 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
         ws[f"V{total_row}"] = f"=SUM(V15:V{last_r})"
 
     return wb
+
+
+def _order_kp_snapshot_hash(order: dict, items: list) -> str:
+    """Хэш значимых для КП полей, чтобы показывать менеджеру устаревший документ."""
+    snapshot = {
+        "client": order.get("client_name") or order.get("client_display_name"),
+        "title": order.get("title"), "notes": order.get("notes"),
+        "invoice_num": order.get("invoice_num"), "contract_num": order.get("contract_num"),
+        "items": [{k: item.get(k) for k in ("item_number", "door_description", "client_marking", "width", "height", "panels", "quantity", "unit_price", "total_price", "params")}
+                  for item in items],
+    }
+    raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _record_order_kp_snapshot(order: dict, items: list) -> None:
+    db.update_order(order["id"], kp_snapshot_hash=_order_kp_snapshot_hash(order, items), kp_generated_at=datetime.now().isoformat(timespec="seconds"))
 @router.get("/{order_id}/kp-excel")
 def download_order_kp_excel(order_id: int):
     """Скачивает сводное коммерческое предложение (КП) в Excel на все позиции заказа."""
@@ -582,6 +729,7 @@ def download_order_kp_excel(order_id: int):
         items.append(it_dict)
 
     wb = _build_order_kp_workbook(order, items)
+    _record_order_kp_snapshot(order, items)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -635,6 +783,7 @@ def download_order_documents_package(order_id: int):
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zip_file:
         # 1. Сводное КП
         wb_kp = _build_order_kp_workbook(order, items)
+        _record_order_kp_snapshot(order, items)
         kp_buf = io.BytesIO()
         wb_kp.save(kp_buf)
         kp_filename = f"КП_{inv_num}.xlsx"

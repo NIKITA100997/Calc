@@ -556,6 +556,10 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
             ys = [(by0 + by1) / 2]
         elif count == 2:
             ys = [by0 + margin, by1 - margin]
+        elif count == 3:
+            # Третью петлю располагаем ближе к верхней, как задано для
+            # производственной схемы: верхняя, верхняя треть, нижняя.
+            ys = [by0 + margin, by0 + (by1 - by0) / 3, by1 - margin]
         else:
             step = (by1 - by0 - 2 * margin) / (count - 1)
             ys = [by0 + margin + i * step for i in range(count)]
@@ -586,7 +590,39 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
     if not dry_run:
         d.ellipse([handle_x - 4, handle_y - 4, handle_x + 4, handle_y + 4], outline=LINE, width=2)
 
-    # --- размеры ---
+    # --- размеры вставных элементов (видимый размер) ---
+    # Наряд показывает габарит по световому проёму; технологические +30 мм
+    # добавляются только в текстовую спецификацию стекла.
+    font_insert = _font(15, bold=True)
+    _dimensioned_blocks = list(records['blocks'].items())
+    if records.get('framuga_glass'):
+        _dimensioned_blocks.append(('framuga_glass', records['framuga_glass']))
+    for block_key, block in _dimensioned_blocks:
+        if block_key not in ('glazing_working', 'glazing_secondary', 'vent', 'lukes', 'framuga_glass'):
+            continue
+        bw, bh = block.get('width', 0), block.get('height', 0)
+        cx, cy = block.get('cx', 0), block.get('cy', 0)
+        if not bw or not bh:
+            continue
+        width_mm = round(bw / scale)
+        height_mm = round(bh / scale)
+        bx0, bx1 = cx - bw / 2, cx + bw / 2
+        by0, by1 = cy - bh / 2, cy + bh / 2
+        records['dims'][f'{block_key}_width'] = {
+            'x0': bx0, 'x1': bx1, 'y': by1 + 5, 'label': f'{width_mm} мм'}
+        records['dims'][f'{block_key}_height'] = {
+            'x': bx1 + 5, 'y0': by0, 'y1': by1, 'label': f'{height_mm} мм'}
+        if not dry_run:
+            label_w = f'{width_mm} мм'
+            tw = d.textlength(label_w, font=font_insert)
+            d.line([bx0, by1 + 4, bx1, by1 + 4], fill=DIM, width=1)
+            d.line([bx0, by1 + 1, bx0, by1 + 7], fill=DIM, width=1)
+            d.line([bx1, by1 + 1, bx1, by1 + 7], fill=DIM, width=1)
+            d.text((cx - tw / 2, by1 + 7), label_w, fill=DIM, font=font_insert)
+            label_h = f'{height_mm} мм'
+            d.text((bx1 + 7, cy - 8), label_h, fill=DIM, font=font_insert)
+
+    # --- размеры двери ---
     dim_y = y1 + 32
     records['dims']['width'] = {'x0': x0, 'x1': x1, 'y': dim_y, 'label': f"{width} мм"}
     if not dry_run:

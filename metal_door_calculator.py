@@ -29,6 +29,71 @@ STEEL_THICKNESS_OPTIONS = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.8]
 STEEL_PRICE_PER_KG = 75
 STEEL_DENSITY = 7.85  # кг на (м² × мм толщины)
 
+# Базовые размеры короба уже учтены в калиброванном расходе металла. Изменение
+# размеров добавляет/убавляет только разницу от этой базы.
+NALICHNIK_METAL_BASE_MM = {
+    ('2k', 'bonded'): 65, ('2k', 'welded'): 70, ('2k', '2side_mdf'): 65,
+    ('3k', 'bonded'): 75, ('3k', 'welded'): 65, ('3k', '2side_mdf'): 75,
+    'thermo': 75, 'termolux': 75,
+}
+THRESHOLD_HEIGHT_BASE_MM = {
+    ('2k', 'bonded'): 44, ('2k', 'welded'): 44, ('2k', '2side_mdf'): 44,
+    ('3k', 'bonded'): 60, ('3k', 'welded'): 60, ('3k', '2side_mdf'): 60,
+    'thermo': 56, 'termolux': 53,
+}
+MDF_PANEL_THICKNESS_BASE_MM = 6.0
+
+
+def _nalichnik_metal_base_mm(door_type, construction_type):
+    if door_type in ('thermo', 'termolux'):
+        return NALICHNIK_METAL_BASE_MM.get(door_type, 75)
+    return NALICHNIK_METAL_BASE_MM.get((door_type, construction_type), 65)
+
+
+def _threshold_height_base_mm(door_type, construction_type):
+    if door_type in ('thermo', 'termolux'):
+        return THRESHOLD_HEIGHT_BASE_MM.get(door_type, 44)
+    return THRESHOLD_HEIGHT_BASE_MM.get((door_type, construction_type), 44)
+
+
+def _box_dimension_extra_steel_cost(params):
+    """Возвращает ценовую дельту металла для наличника, порога и толщины МДФ."""
+    door_type = params.get('door_type', '2k')
+    construction_type = params.get('construction_type', 'bonded')
+    width_mm = params.get('width', BASE_WIDTH_MM)
+    height_mm = params.get('height', BASE_HEIGHT_MM)
+    thickness_box = params.get('thickness_box', 1.2)
+    perimeter_run_m = (2 * height_mm + width_mm) / 1000.0
+
+    def steel_cost_for(delta_mm, run_m):
+        area_m2 = run_m * (delta_mm / 1000.0)
+        return area_m2 * thickness_box * STEEL_DENSITY * STEEL_PRICE_PER_KG
+
+    lines = []
+    nal_base = _nalichnik_metal_base_mm(door_type, construction_type)
+    nal_delta_mm = params.get('nalichnik_metal_mm', nal_base) - nal_base
+    if nal_delta_mm:
+        cost = steel_cost_for(nal_delta_mm, perimeter_run_m)
+        lines.append(('Металл: наличник (короб)', cost,
+                      f"{nal_base + nal_delta_mm}мм (база {nal_base}мм), Δ{nal_delta_mm:+d}мм"))
+
+    threshold_base = _threshold_height_base_mm(door_type, construction_type)
+    threshold_delta_mm = params.get('threshold_height_mm', threshold_base) - threshold_base
+    if threshold_delta_mm:
+        cost = steel_cost_for(2 * threshold_delta_mm, width_mm / 1000.0)
+        lines.append(('Металл: высота порога', cost,
+                      f"{threshold_base + threshold_delta_mm}мм (база {threshold_base}мм), Δ{threshold_delta_mm:+d}мм"))
+
+    if construction_type == 'welded' and params.get('mdf_inner_side', False):
+        mdf_thickness = params.get('mdf_thickness_inner', params.get('mdf_thickness', 6))
+        mdf_delta_mm = mdf_thickness - MDF_PANEL_THICKNESS_BASE_MM
+        if mdf_delta_mm:
+            cost = -steel_cost_for(mdf_delta_mm, perimeter_run_m)
+            lines.append(('Металл: экономия от толщины МДФ-панели', cost,
+                          f"панель {mdf_thickness}мм (база {MDF_PANEL_THICKNESS_BASE_MM:g}мм), "
+                          f"Δ{mdf_delta_mm:+g}мм"))
+    return lines
+
 # Реальная ширина рулона стали в поставке — зависит от толщины (тоньше сталь —
 # уже доступные рулоны). Определяет фактический максимум ширины детали, которая
 # режется вдоль ширины рулона (см. _max_roll_width_mm/check_parts_fit_sheets) —
@@ -122,11 +187,11 @@ STEEL_PARTS_2K = [
     dict(key='plug_crossbar_closed', name='Заглушка на поперечку (закрытая коробка)', group='other',
          length=910, width=91, qty=1, length_axis='width', width_axis=None, box_type='closed'),
     dict(key='plug_crossbar_open', name='Заглушка на поперечку (открытая коробка)', group='other',
-         length=100, width=19, qty=2, length_axis=None, width_axis=None, box_type='open'),
+         length=100, width=190, qty=2, length_axis=None, width_axis=None, box_type='open'),
     dict(key='plug_threshold_closed', name='Заглушка на порог (закрытая коробка)', group='other',
          length=910, width=91, qty=1, length_axis='width', width_axis=None, box_type='closed'),
     dict(key='plug_threshold_open', name='Заглушка на порог (открытая коробка)', group='other',
-         length=100, width=19, qty=2, length_axis=None, width_axis=None, box_type='open'),
+         length=100, width=190, qty=2, length_axis=None, width_axis=None, box_type='open'),
     dict(key='lock_reinf_long', name='Усилитель замочной части — 1 замок длинный', group='leaf',
          length=348, width=163, qty=1, length_axis=None, width_axis=None, lock_len='длинный'),
     dict(key='lock_reinf_short', name='Усилитель замочной части — 1 замок короткий', group='leaf',
@@ -144,9 +209,9 @@ STEEL_PARTS_2K = [
     dict(key='hinge_reinf_6', name='Усилитель петель — 6 петель', group='box',
          length=200, width=38, qty=6, length_axis=None, width_axis=None, hinge_count=6),
     # исправлено пользователем в исходнике: было 1.15м (похоже на опечатку/копию
-    # из строки петель выше), стало 0.115м — 115×2190мм, qty=7 на дверь
+    # исправление разрядности по актуальному источнику Calc: 115×219мм, qty=7 на дверь
     dict(key='hinge_jamb_reinf', name='Усилитель петлевой стоевой полотна', group='leaf',
-         length=115, width=2190, qty=7, length_axis=None, width_axis=None),
+         length=115, width=219, qty=7, length_axis=None, width_axis=None),
 ]
 
 STEEL_PARTS_3K = [
@@ -207,9 +272,9 @@ STEEL_PARTS_3K = [
          length=200, width=38, qty=6, length_axis=None, width_axis=None, hinge_count=6),
     # тот же размер, что и в 2х-контурной (115×2190мм) — сам файл 3х-контурной
     # пользователь не менял (там всё ещё 1.15м), но это явно та же деталь,
-    # применяю то же исправление; qty=1 берётся из файла 3х-контурной (не 7)
+    # исправление разрядности по актуальному источнику Calc; qty=1 (не 7)
     dict(key='hinge_jamb_reinf', name='Усилитель петлевой стоевой полотна', group='leaf',
-         length=115, width=2190, qty=1, length_axis=None, width_axis=None),
+         length=115, width=219, qty=1, length_axis=None, width_axis=None),
 ]
 
 # 3х-контурная с терморазрывом: отдельный набор деталей (не "3к + доп. уплотнитель") —
@@ -270,7 +335,7 @@ STEEL_PARTS_THERMO = [
     dict(key='hinge_reinf_6', name='Усилитель петель — 6 петель', group='box',
          length=200, width=38, qty=6, length_axis=None, width_axis=None, hinge_count=6),
     dict(key='hinge_jamb_reinf', name='Усилитель петлевой стоевой полотна', group='leaf',
-         length=115, width=2190, qty=1, length_axis=None, width_axis=None),
+         length=115, width=219, qty=1, length_axis=None, width_axis=None),
 ]
 
 # Термолюкс (премиум-сегмент) — своя, отдельная от thermo, размерная база деталей короба
@@ -334,10 +399,9 @@ STEEL_PARTS_TERMOLUX = [
          length=200, width=37, qty=4, length_axis=None, width_axis=None, hinge_count=4),
     dict(key='hinge_reinf_6', name='Усилитель петель — 6 петель', group='box',
          length=200, width=38, qty=6, length_axis=None, width_axis=None, hinge_count=6),
-    # тот же фикс decimal-point опечатки (1.15м -> 0.115м), что и у 2к/3к/thermo —
-    # файл термолюкса содержит ту же ошибку (1.15×2.19 вместо 115×2190мм)
+    # тот же размер 115×219мм, что и у 2к/3к/thermo
     dict(key='hinge_jamb_reinf', name='Усилитель петлевой стоевой полотна', group='leaf',
-         length=115, width=2190, qty=1, length_axis=None, width_axis=None),
+         length=115, width=219, qty=1, length_axis=None, width_axis=None),
 ]
 
 STEEL_PARTS_BY_TYPE = {'2k': STEEL_PARTS_2K, '3k': STEEL_PARTS_3K, 'thermo': STEEL_PARTS_THERMO,
@@ -385,7 +449,7 @@ REAL_SHEET_TYPES_BY_DOOR_TYPE = {
     '2k': [
         dict(group='leaf', width_mm=1150, length_mm=2170, thickness_param='thickness_leaf',
              doors_per_sheet=1, scales=True),  # металл полотно (расход=1)
-        dict(group='box', width_mm=1050, length_mm=2110, thickness_param='thickness_box',
+        dict(group='box', width_mm=1250, length_mm=2110, thickness_param='thickness_box',
              doors_per_sheet=2, scales=True),  # металл коробка (расход=0.5)
         dict(group='other', width_mm=1050, length_mm=2020, thickness_param='thickness_box',
              doors_per_sheet=8, scales=False),  # металл поперечка (расход=0.125)
@@ -577,7 +641,7 @@ LIQUID_NAILS_PRICE = 0  # р/кг — жидкие гвозди для нару�
 # Клей макромер — 2 порции на дверь (под утеплитель и над ним), порция зависит
 # от типа наполнения (плитный утеплитель гуще/толще пенопласта). Подтверждено
 # пользователем 2026-07-21.
-MACROMER_GLUE_PORTION_BY_FILL = {'foam': 0.15, 'izovol': 0.25, 'minvata': 0.25}  # кг, за 1 порцию
+MACROMER_GLUE_PORTION_BY_FILL = {'foam': 0.25, 'izovol': 0.25, 'minvata': 0.25}  # кг, за 1 порцию
 OUTER_PANEL_GLUE_KG = 0.028  # жидкие гвозди на наружную МДФ-панель, 28г (фикс., подтверждено 2026-07-21)
 
 # Плёнка ПВХ — прайс "Стоимость комплектующих металлических дверей (по заказам
@@ -1497,6 +1561,22 @@ def _rib_qty(width_mm):
     return 3
 
 
+def _rib_count(params):
+    """Использует ручной выбор рёбер; старые расчёты без поля сохраняют подбор по ширине."""
+    count = params.get('rib_count')
+    if count in (0, 1, 2, 3, 4):
+        return count
+    return _rib_qty(params.get('width', BASE_WIDTH_MM))
+
+
+def inner_steel_needed(params):
+    """Внутренний стальной лист заменяется МДФ/межкомнатной облицовкой, если не включён обратно."""
+    door_type = params.get('door_type', '2k')
+    has_outer_mdf = door_type != 'termolux' and params.get('mdf_outer_side', False)
+    has_nonmetal_inner = params.get('mdf_inner_side', False) or params.get('has_interior_cladding', False)
+    return not (has_outer_mdf or has_nonmetal_inner) or params.get('has_inner_steel_leaf', False)
+
+
 def get_active_parts(params):
     """Список деталей, реально нужных под конкретную комплектацию (короб/замок/петли)."""
     door_type = params.get('door_type', '2k')
@@ -1507,17 +1587,18 @@ def get_active_parts(params):
     hinge_count = params.get('hinge_count', 3)
     mount_ear_qty = params.get('mount_ear_qty', 4)
 
-    # Внутренний лист металла на полотно — по стандарту не используется, если
-    # дверь обшивается наружной МДФ-панелью (МДФ закрывает наружную сторону, а
-    # внутренний стальной лист в таком случае не нужен) — доп. опция, чтобы
-    # вернуть его, если клиент хочет металл с обеих сторон. Без наружной МДФ
-    # внутренний лист всегда стандартный, выбора нет. Подтверждено 2026-07-20.
-    has_outer_mdf_now = door_type != 'termolux' and params.get('mdf_outer_side', False)
-    inner_steel_needed = (not has_outer_mdf_now) or params.get('has_inner_steel_leaf', False)
+    inner_steel_needed_now = inner_steel_needed(params)
+    two_sided_mdf = bool(params.get('mdf_outer_side', False) and params.get('mdf_inner_side', False))
+    extra_corners = bool(two_sided_mdf and params.get('has_inner_steel_leaf', False)
+                         and params.get('extra_corner_brackets', False))
 
     active = []
     for part in steel_parts:
-        if part['key'] == 'leaf_inner' and not inner_steel_needed:
+        if part['key'] == 'leaf_inner' and not inner_steel_needed_now:
+            continue
+        if part['key'] == 'hinge_jamb_reinf' and not two_sided_mdf:
+            continue
+        if part['key'] == 'rib' and _rib_count(params) == 0:
             continue
         if part.get('box_type') and part['box_type'] != box_type:
             continue
@@ -1534,11 +1615,21 @@ def get_active_parts(params):
         if part['key'] == 'mount_ear':
             p['qty'] = mount_ear_qty
         if part['key'] == 'rib':
-            p['qty'] = _rib_qty(params.get('width', BASE_WIDTH_MM))
+            p['qty'] = _rib_count(params)
         active.append(p)
 
     if params.get('construction_type') == '2side_mdf':
         active.append(dict(HINGE_REINF_2SIDE_MDF))
+    if extra_corners:
+        for base_key, extra_key, extra_name in (
+            ('corner_jamb', 'corner_jamb_extra', 'Металл уголок стоевой (доп.)'),
+            ('corner_crossbar', 'corner_crossbar_extra', 'Металл уголок поперечный (доп.)'),
+        ):
+            base = next((part for part in active if part['key'] == base_key), None)
+            if base:
+                extra = dict(base)
+                extra.update(key=extra_key, name=extra_name, qty=2)
+                active.append(extra)
     return active
 
 
@@ -1619,17 +1710,17 @@ def calculate_steel_cost(params):
     leaf_thickness_mm = params.get('leaf_thickness_mm', leaf_reference_mm)
     box_length_delta_mm = leaf_thickness_mm - leaf_reference_mm
 
-    # Внутренний лист металла на полотно — по стандарту не используется при наружной
-    # МДФ-обшивке (см. get_active_parts), у него теперь своя толщина
+    # Внутренний лист металла на полотно — см. inner_steel_needed() (единая точка
+    # правды: по стандарту не используется при наружной МДФ-обшивке ЛИБО
+    # внутренней МДФ/межкомнатке — см. её докстринг). У него своя толщина
     # thickness_leaf_inner (не обязательно равна thickness_leaf наружного слоя,
     # подтверждено пользователем 2026-07-23 — раньше был один thickness_leaf на весь
     # combined-лист полотна).
     thickness_leaf_inner = params.get('thickness_leaf_inner', thickness_leaf)
-    has_outer_mdf_now = door_type != 'termolux' and params.get('mdf_outer_side', False)
-    inner_steel_needed = (not has_outer_mdf_now) or params.get('has_inner_steel_leaf', False)
+    inner_steel_needed_ = inner_steel_needed(params)
 
-    result = {group: {'area_per_door_m2': 0.0, 'sheets_needed': 0, 'batch_cost': 0.0,
-                       'cost_per_door': 0.0, 'thickness_weight_sum': 0.0}
+    result = {group: {'area_per_door_m2': 0.0, 'inner_area_per_door_m2': 0.0, 'sheets_needed': 0,
+                       'batch_cost': 0.0, 'cost_per_door': 0.0, 'thickness_weight_sum': 0.0}
               for group in ('leaf', 'box', 'other')}
 
     # Двухпольная дверь (leaf_count==2) — у полотна своя раскройка НА КАЖДОЕ
@@ -1652,17 +1743,19 @@ def calculate_steel_cost(params):
                     entry, leaf_width_mm, height_mm, box_length_delta_mm)
                 sheet_area_m2 = (length_mm / 1000) * (sheet_width_mm / 1000)
 
-                # Наружный+внутренний слой одного нестиного листа могут иметь РАЗНУЮ
-                # толщину — считаем вес по факту (площадь внутреннего слоя — прокси
-                # через STEEL_PARTS, тот же приём, что раньше применялся постфактум
-                # для "вычесть внутренний лист, если не нужен"; теперь считаем сразу
-                # корректно, без отдельного вычитания). Подтверждено 2026-07-23.
+                # Внутренний лист — ДОБАВКА поверх сплошного наружного (два полных
+                # слоя металла, а не один комбинированный контур с разной толщиной
+                # по зонам). Раньше площадь внутреннего листа ВЫЧИТАЛАСЬ из наружной
+                # (outer_area_m2 = sheet_area_m2 - inner_area_m2), из-за чего вес
+                # получался почти вдвое меньше реального — наружный лист по факту
+                # идёт СПЛОШНЫМ по всей площади, внутренний лежит поверх него в
+                # своей (обычно чуть меньшей) области. Подтверждено пользователем
+                # 2026-09-11 (было подтверждено иначе 2026-07-23 — пересмотрено).
                 inner_area_m2 = 0.0
-                if inner_steel_needed and leaf_inner_part:
+                if inner_steel_needed_ and leaf_inner_part:
                     length_i, width_i = _scaled_dims_mm(leaf_inner_part, leaf_width_mm, height_mm)
-                    inner_area_m2 = min((length_i / 1000) * (width_i / 1000), sheet_area_m2)
-                outer_area_m2 = sheet_area_m2 - inner_area_m2
-                sheet_weight_kg = (outer_area_m2 * thickness_leaf
+                    inner_area_m2 = (length_i / 1000) * (width_i / 1000)
+                sheet_weight_kg = (sheet_area_m2 * thickness_leaf
                                    + inner_area_m2 * thickness_leaf_inner) * STEEL_DENSITY
                 thickness = thickness_leaf if sheet_area_m2 <= 0 else (sheet_weight_kg / sheet_area_m2 / STEEL_DENSITY)
                 sheet_cost = sheet_weight_kg * STEEL_PRICE_PER_KG
@@ -1674,6 +1767,7 @@ def calculate_steel_cost(params):
 
                 g = result['leaf']
                 g['area_per_door_m2'] += sheet_area_m2 / doors_per_sheet
+                g['inner_area_per_door_m2'] += inner_area_m2 / doors_per_sheet
                 g['sheets_needed'] += sheets_needed
                 g['batch_cost'] += batch_cost
                 g['cost_per_door'] += cost_per_door
@@ -1688,12 +1782,28 @@ def calculate_steel_cost(params):
         sheet_cost = sheet_weight_kg * STEEL_PRICE_PER_KG
 
         doors_per_sheet = entry['doors_per_sheet']
-        sheets_needed = math.ceil(batch_qty / doors_per_sheet)
-        batch_cost = sheets_needed * sheet_cost
-        cost_per_door = batch_cost / batch_qty if batch_qty else 0
+        # "other" (уголки/заглушки/порог/поперечка на партионных листах, доли
+        # дверей на лист вида 8/16/19/5) — решение пользователя 2026-09-18: пока
+        # партия НЕ набирает целый лист этой детали (batch_qty < doors_per_sheet),
+        # деталь режут из остатков прошлых раскроев бесплатно, отдельный лист не
+        # покупается — иначе заказ на 1 дверь получал полный лист "про запас"
+        # (до 50%+ всей себестоимости металла), которого на реальных чертежах
+        # раскроя "... (на 1 дверь)" нет вовсе (см. Б70/Т100/Х70/Н95). Как только
+        # партия достигает/превышает доли на лист — обычная покупка целыми
+        # листами, как и раньше (group='box' эта логика не касается: короб на
+        # чертеже "на 1 дверь" — всегда целый лист, тот же размер, что и на
+        # "на 2 двери").
+        if entry['group'] == 'other' and batch_qty < doors_per_sheet:
+            sheets_needed = 0
+            batch_cost = 0.0
+            cost_per_door = 0.0
+        else:
+            sheets_needed = math.ceil(batch_qty / doors_per_sheet)
+            batch_cost = sheets_needed * sheet_cost
+            cost_per_door = batch_cost / batch_qty if batch_qty else 0
 
         g = result[entry['group']]
-        g['area_per_door_m2'] += sheet_area_m2 / doors_per_sheet
+        g['area_per_door_m2'] += (sheet_area_m2 / doors_per_sheet) if sheets_needed else 0
         g['sheets_needed'] += sheets_needed
         g['batch_cost'] += batch_cost
         g['cost_per_door'] += cost_per_door
@@ -1722,6 +1832,7 @@ def calculate_steel_cost(params):
         avg_thickness = (g['thickness_weight_sum'] / g['batch_cost']) if g['batch_cost'] else 0
         result[group] = {
             'area_per_door_m2': round(g['area_per_door_m2'], 3),
+            'inner_area_per_door_m2': round(g['inner_area_per_door_m2'], 3),
             'total_area_m2': round(g['area_per_door_m2'] * batch_qty, 3),
             'sheets_needed': g['sheets_needed'],
             'sheet_cost': round(g['batch_cost'] / g['sheets_needed']) if g['sheets_needed'] else 0,
@@ -1751,14 +1862,15 @@ def calculate_cost(params):
     door_type = params.get('door_type', '2k')
     steel = calculate_steel_cost(params)
     articles = {}
-    has_outer_mdf_for_steel = door_type != 'termolux' and params.get('mdf_outer_side', False)
-    inner_steel_used = (not has_outer_mdf_for_steel) or params.get('has_inner_steel_leaf', False)
+    inner_steel_used = inner_steel_needed(params)
     articles['Металл (раскрой партией)'] = {
         'sum': steel['total'],
         'unit': f"партия {max(params.get('batch_qty', 1), 1)} шт, "
                 f"{steel['leaf']['sheets_needed']}+{steel['box']['sheets_needed']}+{steel['other']['sheets_needed']} листов"
-                + ('' if inner_steel_used else ' (без внутреннего листа полотна — наружная МДФ)')
+                + ('' if inner_steel_used else ' (без внутреннего листа полотна — неметаллическая отделка)')
     }
+    for extra_name, extra_cost, extra_note in _box_dimension_extra_steel_cost(params):
+        articles[extra_name] = {'sum': round(extra_cost), 'unit': extra_note}
 
     # --- Петли ---
     hinge_key = params.get('hinge_type', 'italy')
@@ -1807,6 +1919,7 @@ def calculate_cost(params):
     # были одной толщины). Подтверждено пользователем 2026-07-27.
     mdf_thickness_outer_fill = params.get('mdf_thickness_outer', params.get('mdf_thickness', 6))
     mdf_thickness_inner_fill = params.get('mdf_thickness_inner', params.get('mdf_thickness', 6))
+    has_outer_mdf_for_steel = door_type != 'termolux' and params.get('mdf_outer_side', False)
     outer_panel_mm = mdf_thickness_outer_fill if has_outer_mdf_for_steel else params.get('thickness_leaf', 1.2)
     inner_panel_mm = 0.0
     if inner_steel_used:
@@ -2401,7 +2514,7 @@ def calculate_cost(params):
     # полотна доп. стальным листом (+100₽, только если реально добавлен —
     # has_inner_steel_leaf с наружной МДФ-обшивкой). Добавлено 2026-07-31 по
     # "дверь 3х контурная_с корректировками.xlsx".
-    rib_qty_labor = _rib_qty(door_width_mm)
+    rib_qty_labor = _rib_count(params)
     if rib_qty_labor:
         rib_weld_cost = rib_qty_labor * LABOR_RIB_WELD
         articles['Трудозатраты: сварка рёбер жёсткости'] = {
@@ -2984,6 +3097,10 @@ def apply_price_overrides(overrides):
         kind, container_name = item['kind'], item['container']
         if kind == 'scalar':
             globals()[container_name] = new_value
+            # MDF_DENSITY_OPTIONS keeps a nested copy of this scalar for the
+            # thickness selector and cost formula; keep that view in sync too.
+            if container_name == 'MDF_LAMINATED_WHITE_22':
+                MDF_DENSITY_OPTIONS['laminated_white'][1][22] = new_value
         elif kind == 'opt_dict':
             container = globals()[container_name]
             label, _old = container[item['subkey']]

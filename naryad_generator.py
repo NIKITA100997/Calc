@@ -350,9 +350,12 @@ def get_auto_params(params):
 
         auto['glass_formula'] = glass_formulas.get(glazing_type, 'уточнить')
 
-        auto['glass_w'] = params.get('glass_width', 0)
-
-        auto['glass_h'] = params.get('glass_height', 0)
+        _visible_w = params.get('glass_width', 0)
+        _visible_h = params.get('glass_height', 0)
+        _glass_size = (calc.calculate_glass_order_size(_visible_w, _visible_h)
+                       if _visible_w and _visible_h else None)
+        auto['glass_w'] = _glass_size['order_w'] if _glass_size else _visible_w
+        auto['glass_h'] = _glass_size['order_h'] if _glass_size else _visible_h
 
         auto['frame_type'] = 'объемная' if 'round' in params.get('frame', '') or 'volume' in params.get('frame', '') else 'плоская'
 
@@ -376,9 +379,12 @@ def get_auto_params(params):
 
         auto['glass2_formula'] = glass_formulas.get(glazing2_type, 'уточнить')
 
-        auto['glass2_w'] = params.get('glass2_width', 0)
-
-        auto['glass2_h'] = params.get('glass2_height', 0)
+        _visible_w2 = params.get('glass2_width', 0)
+        _visible_h2 = params.get('glass2_height', 0)
+        _glass_size2 = (calc.calculate_glass_order_size(_visible_w2, _visible_h2)
+                        if _visible_w2 and _visible_h2 else None)
+        auto['glass2_w'] = _glass_size2['order_w'] if _glass_size2 else _visible_w2
+        auto['glass2_h'] = _glass_size2['order_h'] if _glass_size2 else _visible_h2
 
         frame2 = params.get('frame2', 'none')
 
@@ -388,9 +394,9 @@ def get_auto_params(params):
 
 
 
-    auto['positioning'] = 'внутреннее' if params.get('opening', 'outer') == 'inner' else 'наружное'
+    auto['side'] = 'ВНУТРЕННЕЕ' if params.get('opening', 'outer') == 'inner' else 'НАРУЖНОЕ'
 
-    auto['side'] = 'ПРАВАЯ' if params.get('opening_side', 'right') == 'right' else 'ЛЕВАЯ'
+    auto['positioning'] = 'ПРАВАЯ' if params.get('opening_side', 'right') == 'right' else 'ЛЕВАЯ'
 
 
 
@@ -1151,9 +1157,9 @@ _VARIABLE_LABELS = {
 
     'leaf_depth': ('Толщина полотна, мм', 'Общее'),
 
-    'side': ('Сторона открывания (ПРАВАЯ/ЛЕВАЯ)', 'Общее'),
+    'side': ('Тип открывания (наружное/внутреннее)', 'Общее'),
 
-    'positioning': ('Позиционирование (наружное/внутреннее)', 'Общее'),
+    'positioning': ('Позиционирование (правая/левая петлевая сторона)', 'Общее'),
 
     'ral': ('Цвет RAL', 'Маляру'),
 
@@ -1370,9 +1376,9 @@ _VARIABLE_LABELS = {
 
     'door_designation': ('Полное обозначение двери с габаритами', 'Общее'),
 
-    'opening': ('Направление открывания (наружу/внутрь)', 'Общее'),
+    'opening': ('Тип открывания (наружу/внутрь)', 'Общее'),
 
-    'opening_side': ('Сторона петель (правая/левая)', 'Общее'),
+    'opening_side': ('Позиционирование (правая/левая петлевая сторона)', 'Общее'),
 
 }
 
@@ -1631,7 +1637,7 @@ NARYAD_PRINTABLE_FIELDS = [
 
      'kind': 'auto', 'group': 'Остекление двери'},
 
-    {'row': 18, 'label_cell': 'B18', 'default_label': 'Сторона открывания', 'value_cell': None,
+    {'row': 18, 'label_cell': 'B18', 'default_label': 'Тип открывания', 'value_cell': None,
 
      'kind': 'auto', 'group': 'Шапка'},
 
@@ -2399,7 +2405,7 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     # --- Сторона открывания (строки 18-19) ---
 
-    _pick(ws, 'C18', 'D18', params.get('opening_side', 'right') == 'left')
+    _pick(ws, 'C18', 'D18', params.get('opening', 'outer') == 'outer')
 
 
 
@@ -2419,7 +2425,7 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     # --- Участок склейки (строки 26-30) ---
 
-    _pick(ws, 'C26', 'D26', params.get('opening', 'outer') == 'outer')
+    _pick(ws, 'C26', 'D26', params.get('opening_side', 'right') == 'right')
 
     # 2026-10-28: сверка с реальным наядом — «наружное»/«внутреннее» жирным
 

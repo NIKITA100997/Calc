@@ -8,6 +8,161 @@ import os
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_NAME = os.path.join(BASE_DIR, "ng_calc.db")
+FIRE_COMPANY_CODE = 'fire_doors'
+ENTRANCE_INTERIOR_COMPANY_CODE = 'entrance_interior'
+UNASSIGNED_COMPANY_CODE = 'unassigned'
+MIXED_COMPANY_CODE = 'mixed_review'
+ENTRANCE_INTERIOR_CALC_KINDS = {
+    'metal', 'interior', 'interior_trim', 'interior_construct',
+    'interior_construct_shchitovaya',
+}
+
+
+def _legacy_calculation_owner(params_json):
+    """Classify historical calculator payloads; pre-calc_kind rows were PP."""
+    if not params_json:
+        return FIRE_COMPANY_CODE
+    try:
+        payload = json.loads(params_json)
+    except (TypeError, json.JSONDecodeError):
+        return UNASSIGNED_COMPANY_CODE
+    if not isinstance(payload, dict):
+        return UNASSIGNED_COMPANY_CODE
+    kind = payload.get('calc_kind')
+    if kind in ENTRANCE_INTERIOR_CALC_KINDS:
+        return ENTRANCE_INTERIOR_COMPANY_CODE
+    if kind in (None, 'pp'):
+        return FIRE_COMPANY_CODE
+    return UNASSIGNED_COMPANY_CODE
+
+
+def _reject_entrance_interior_payload(payload):
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, json.JSONDecodeError):
+            return
+    if isinstance(payload, dict) and payload.get('calc_kind') in ENTRANCE_INTERIOR_CALC_KINDS:
+        raise ValueError('Расчёты входных/межкомнатных дверей нельзя сохранять в контуре ПП')
+
+
+def _collapse_company_codes(codes):
+    codes = set(codes)
+    if MIXED_COMPANY_CODE in codes or len(codes & {FIRE_COMPANY_CODE, ENTRANCE_INTERIOR_COMPANY_CODE}) > 1:
+        return MIXED_COMPANY_CODE
+    for code in (FIRE_COMPANY_CODE, ENTRANCE_INTERIOR_COMPANY_CODE):
+        if code in codes:
+            return code
+    return UNASSIGNED_COMPANY_CODE
+
+
+def _classify_legacy_company_rows(cursor):
+    """Backfill mixed legacy calculator data without assigning it all to PP."""
+    for table in ('calculations', 'kp_items', 'order_items'):
+        rows = cursor.execute(f'SELECT id, params_json FROM {table}').fetchall()
+        for row in rows:
+            owner = _legacy_calculation_owner(row['params_json'])
+            cursor.execute(f'UPDATE {table} SET company_code = ? WHERE id = ?', (owner, row['id']))
+
+    proposal_rows = cursor.execute(
+        'SELECT id, client_id, order_id FROM commercial_proposals'
+    ).fetchall()
+    for row in proposal_rows:
+        item_owners = [r['company_code'] for r in cursor.execute(
+            'SELECT company_code FROM kp_items WHERE kp_id = ?', (row['id'],)
+        ).fetchall()]
+        owner = _collapse_company_codes(item_owners)
+        cursor.execute('UPDATE commercial_proposals SET company_code = ? WHERE id = ?', (owner, row['id']))
+
+    order_rows = cursor.execute('SELECT id, client_id FROM orders').fetchall()
+    for row in order_rows:
+        owners = [r['company_code'] for r in cursor.execute(
+            'SELECT company_code FROM order_items WHERE order_id = ?', (row['id'],)
+        ).fetchall()]
+        owners.extend(r['company_code'] for r in cursor.execute(
+            'SELECT company_code FROM commercial_proposals WHERE order_id = ?', (row['id'],)
+        ).fetchall())
+        cursor.execute('UPDATE orders SET company_code = ? WHERE id = ?', (_collapse_company_codes(owners), row['id']))
+
+    def classify_clients():
+        rows = cursor.execute('SELECT id FROM clients').fetchall()
+        for row in rows:
+            owners = [r['company_code'] for r in cursor.execute(
+                'SELECT company_code FROM commercial_proposals WHERE client_id = ?', (row['id'],)
+            ).fetchall()]
+            owners.extend(r['company_code'] for r in cursor.execute(
+                'SELECT company_code FROM orders WHERE client_id = ?', (row['id'],)
+            ).fetchall())
+            cursor.execute('UPDATE clients SET company_code = ? WHERE id = ?', (_collapse_company_codes(owners), row['id']))
+
+    classify_clients()
+    # Empty historical drafts can inherit a company from an attached order or client.
+    for row in proposal_rows:
+        item_count = cursor.execute('SELECT COUNT(*) FROM kp_items WHERE kp_id = ?', (row['id'],)).fetchone()[0]
+        if item_count:
+            continue
+        owners = []
+        if row['order_id'] is not None:
+            order = cursor.execute('SELECT company_code FROM orders WHERE id = ?', (row['order_id'],)).fetchone()
+            if order:
+                owners.append(order['company_code'])
+        if row['client_id'] is not None:
+            client = cursor.execute('SELECT company_code FROM clients WHERE id = ?', (row['client_id'],)).fetchone()
+            if client:
+                owners.append(client['company_code'])
+        cursor.execute('UPDATE commercial_proposals SET company_code = ? WHERE id = ?', (_collapse_company_codes(owners), row['id']))
+
+    # A proposal cannot inherit another company's order/client relationship.
+    for row in proposal_rows:
+        proposal = cursor.execute(
+            'SELECT company_code FROM commercial_proposals WHERE id = ?', (row['id'],)
+        ).fetchone()
+        owners = [proposal['company_code']] if proposal else []
+        if row['order_id'] is not None:
+            order = cursor.execute('SELECT company_code FROM orders WHERE id = ?', (row['order_id'],)).fetchone()
+            if order:
+                owners.append(order['company_code'])
+        if row['client_id'] is not None:
+            client = cursor.execute('SELECT company_code FROM clients WHERE id = ?', (row['client_id'],)).fetchone()
+            if client:
+                owners.append(client['company_code'])
+        cursor.execute('UPDATE commercial_proposals SET company_code = ? WHERE id = ?', (_collapse_company_codes(owners), row['id']))
+
+    # Re-evaluate orders and clients after empty drafts inherit their links.
+    for row in order_rows:
+        owners = [r['company_code'] for r in cursor.execute(
+            'SELECT company_code FROM order_items WHERE order_id = ?', (row['id'],)
+        ).fetchall()]
+        owners.extend(r['company_code'] for r in cursor.execute(
+            'SELECT company_code FROM commercial_proposals WHERE order_id = ?', (row['id'],)
+        ).fetchall())
+        cursor.execute('UPDATE orders SET company_code = ? WHERE id = ?', (_collapse_company_codes(owners), row['id']))
+    classify_clients()
+
+    document_rows = cursor.execute('SELECT id, client_id, kp_id, doc_type FROM documents').fetchall()
+    for row in document_rows:
+        owners = []
+        if row['kp_id'] is not None:
+            kp = cursor.execute('SELECT company_code FROM commercial_proposals WHERE id = ?', (row['kp_id'],)).fetchone()
+            if kp:
+                owners.append(kp['company_code'])
+        if row['client_id'] is not None:
+            client = cursor.execute('SELECT company_code FROM clients WHERE id = ?', (row['client_id'],)).fetchone()
+            if client:
+                owners.append(client['company_code'])
+        if not owners and row['doc_type'] == 'steklo_report':
+            owners.append(FIRE_COMPANY_CODE)
+        cursor.execute('UPDATE documents SET company_code = ? WHERE id = ?', (_collapse_company_codes(owners), row['id']))
+
+    cursor.execute('''
+        UPDATE order_stage_history SET company_code = COALESCE(
+            (SELECT company_code FROM orders WHERE orders.id = order_stage_history.order_id),
+            ?
+        )
+    ''', (UNASSIGNED_COMPANY_CODE,))
+    # These tables belong only to the established PP workflow.
+    for table in ('shield_numbers', 'steklo_sales_orders', 'integration_settings'):
+        cursor.execute(f'UPDATE {table} SET company_code = ?', (FIRE_COMPANY_CODE,))
 
 @contextmanager
 def get_db_connection():
@@ -18,6 +173,147 @@ def get_db_connection():
         yield conn
     finally:
         conn.close()
+
+
+def get_company_data_review_summary():
+    """Return aggregate quarantine counts without exposing business records."""
+    tables = (
+        'calculations', 'commercial_proposals', 'kp_items', 'clients',
+        'documents', 'orders', 'order_stage_history', 'order_items',
+        'shield_numbers', 'steklo_sales_orders', 'integration_settings',
+        'metal_price_overrides', 'metal_price_history', 'custom_metal_hardware',
+        'interior_price_overrides', 'interior_price_history',
+        'entrance_calculations',
+        'interior_catalog_overrides', 'interior_catalog_history',
+        'shared_material_overrides', 'shared_material_history',
+        'interior_recipe_overrides', 'custom_interior_hardware', 'label_overrides',
+        'naryad_template_rows', 'naryad_template_bindings',
+        'naryad_template_images', 'door_scheme_offsets',
+    )
+    summary = {}
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        for table in tables:
+            counts = cursor.execute(
+                f'''SELECT company_code, COUNT(*) AS count FROM {table}
+                    WHERE company_code IN (?, ?) GROUP BY company_code''',
+                (UNASSIGNED_COMPANY_CODE, MIXED_COMPANY_CODE),
+            ).fetchall()
+            summary[table] = {
+                UNASSIGNED_COMPANY_CODE: 0,
+                MIXED_COMPANY_CODE: 0,
+            }
+            for row in counts:
+                summary[table][row['company_code']] = row['count']
+    return {
+        'quarantine': summary,
+        'totals': {
+            code: sum(table_counts[code] for table_counts in summary.values())
+            for code in (UNASSIGNED_COMPANY_CODE, MIXED_COMPANY_CODE)
+        },
+    }
+
+
+def _migrate_calculator_reference_ownership():
+    """Assign legacy calculator price/catalog rows to their owning company."""
+    owners = {
+        'metal_price_overrides': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'metal_price_history': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'custom_metal_hardware': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'interior_price_overrides': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'interior_price_history': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'interior_catalog_overrides': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'interior_catalog_history': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'shared_material_overrides': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'shared_material_history': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'interior_recipe_overrides': ENTRANCE_INTERIOR_COMPANY_CODE,
+        'custom_interior_hardware': ENTRANCE_INTERIOR_COMPANY_CODE,
+    }
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        for table, company_code in owners.items():
+            columns = {row['name'] for row in cursor.execute(f'PRAGMA table_info({table})').fetchall()}
+            if not columns:
+                continue
+            if 'company_code' not in columns:
+                cursor.execute(
+                    f"ALTER TABLE {table} ADD COLUMN company_code TEXT NOT NULL DEFAULT '{company_code}'"
+                )
+            # These tables belong exclusively to the named calculator. Normalize
+            # all legacy/default-tagged rows so a prior default cannot leak them.
+            cursor.execute(f'UPDATE {table} SET company_code = ?', (company_code,))
+
+        # Price override keys must be unique inside a company, not globally.
+        # The old tables had PRIMARY KEY(key), which made a second company
+        # unable to save an override with the same calculator key.
+        price_scope_migration = 'calculator_price_override_company_key_v1'
+        if not cursor.execute(
+            'SELECT 1 FROM company_data_migrations WHERE version = ?',
+            (price_scope_migration,),
+        ).fetchone():
+            for table in (
+                'metal_price_overrides', 'interior_price_overrides',
+                'interior_catalog_overrides', 'shared_material_overrides',
+            ):
+                columns = {row['name'] for row in cursor.execute(f'PRAGMA table_info({table})').fetchall()}
+                if not columns:
+                    continue
+                if 'company_code' not in columns:
+                    cursor.execute(
+                        f"ALTER TABLE {table} ADD COLUMN company_code TEXT NOT NULL DEFAULT '{ENTRANCE_INTERIOR_COMPANY_CODE}'"
+                    )
+                temp_table = f'{table}_company_key_migration'
+                cursor.execute(f'DROP TABLE IF EXISTS {temp_table}')
+                cursor.execute(f'''
+                    CREATE TABLE {temp_table} (
+                        key TEXT NOT NULL,
+                        value REAL NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_by INTEGER,
+                        company_code TEXT NOT NULL DEFAULT '{ENTRANCE_INTERIOR_COMPANY_CODE}',
+                        PRIMARY KEY (company_code, key),
+                        FOREIGN KEY (updated_by) REFERENCES users(id)
+                    )
+                ''')
+                cursor.execute(f'''
+                    INSERT INTO {temp_table} (key, value, updated_at, updated_by, company_code)
+                    SELECT key, value, updated_at, updated_by, company_code FROM {table}
+                ''')
+                cursor.execute(f'DROP TABLE {table}')
+                cursor.execute(f'ALTER TABLE {temp_table} RENAME TO {table}')
+            cursor.execute(
+                'INSERT INTO company_data_migrations (version) VALUES (?)',
+                (price_scope_migration,),
+            )
+
+        fire_tables = (
+            'naryad_template_rows', 'naryad_template_bindings',
+            'naryad_template_images', 'door_scheme_offsets',
+        )
+        for table in fire_tables:
+            columns = {row['name'] for row in cursor.execute(f'PRAGMA table_info({table})').fetchall()}
+            if not columns:
+                continue
+            if 'company_code' not in columns:
+                cursor.execute(
+                    f"ALTER TABLE {table} ADD COLUMN company_code TEXT NOT NULL DEFAULT '{FIRE_COMPANY_CODE}'"
+                )
+            cursor.execute(f'UPDATE {table} SET company_code = ?', (FIRE_COMPANY_CODE,))
+
+        label_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(label_overrides)').fetchall()}
+        if label_columns:
+            if 'company_code' not in label_columns:
+                cursor.execute(
+                    "ALTER TABLE label_overrides ADD COLUMN company_code TEXT NOT NULL DEFAULT 'fire_doors'"
+                )
+            cursor.execute('''
+                UPDATE label_overrides
+                SET company_code = CASE
+                    WHEN key LIKE 'naryad_cells::%' THEN ?
+                    ELSE ?
+                END
+            ''', (FIRE_COMPANY_CODE, ENTRANCE_INTERIOR_COMPANY_CODE))
+        conn.commit()
 
 def init_db():
     """Инициализация базы данных"""
@@ -42,6 +338,8 @@ def init_db():
             cursor.execute('ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ""')
         if 'email' not in existing_columns:
             cursor.execute('ALTER TABLE users ADD COLUMN email TEXT DEFAULT ""')
+        if 'platform_admin' not in existing_columns:
+            cursor.execute('ALTER TABLE users ADD COLUMN platform_admin INTEGER NOT NULL DEFAULT 0')
         conn.commit()
 
         # Таблица справочника цен
@@ -166,6 +464,32 @@ def init_db():
         if 'params_json' not in calc_columns:
             cursor.execute('ALTER TABLE calculations ADD COLUMN params_json TEXT')
 
+        # Входные двери используют отдельную company-scoped историю: общая
+        # таблица calculations и её legacy API принадлежат контуру ПП.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS entrance_calculations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_code TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                calculation_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                door_type TEXT NOT NULL,
+                width REAL NOT NULL,
+                height REAL NOT NULL,
+                batch_qty INTEGER NOT NULL DEFAULT 1,
+                total_cost REAL NOT NULL,
+                selling_price REAL NOT NULL,
+                notes TEXT DEFAULT '',
+                params_json TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                price_snapshot_json TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_entrance_calculations_company_date
+            ON entrance_calculations(company_code, calculation_date DESC)
+        ''')
+
         # Таблица клиентов — раньше customer_name в КП был просто текстом без связи
         # между разными КП одного клиента; теперь это отдельная сущность.
         cursor.execute('''
@@ -289,9 +613,16 @@ def init_db():
         order_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(orders)').fetchall()}
         if 'bitrix_deal_id' not in order_columns:
             cursor.execute('ALTER TABLE orders ADD COLUMN bitrix_deal_id TEXT')
-        for col_name in ['launch_date', 'ready_date', 'ship_date', 'invoice_num', 'starting_shield_num', 'client_name', 'contract_num']:
+        for col_name in ['launch_date', 'ready_date', 'ship_date', 'invoice_num', 'starting_shield_num', 'client_name', 'contract_num', 'kp_snapshot_hash', 'kp_generated_at', 'kp_sent_hash']:
             if col_name not in order_columns:
                 cursor.execute(f'ALTER TABLE orders ADD COLUMN {col_name} TEXT')
+        if 'archived_at' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN archived_at TEXT')
+        if 'archived_by' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN archived_by INTEGER')
+        if 'assigned_to' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN assigned_to INTEGER')
+            cursor.execute('UPDATE orders SET assigned_to = created_by WHERE assigned_to IS NULL')
 
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS order_items (
@@ -398,6 +729,79 @@ def init_db():
             )
         ''')
 
+        # Additive company ownership for business rows. The default deliberately
+        # keeps legacy Streamlit writes in the existing fire-door workspace.
+        # New company modules must pass an explicit company_code and scope every
+        # read/write by it before they persist any non-fire data.
+        for table_name in (
+            'calculations', 'commercial_proposals', 'kp_items', 'clients',
+            'documents', 'orders', 'order_stage_history', 'order_items',
+            'shield_numbers', 'steklo_sales_orders', 'integration_settings',
+        ):
+            columns = {row['name'] for row in cursor.execute(
+                f'PRAGMA table_info({table_name})'
+            ).fetchall()}
+            if 'company_code' not in columns:
+                cursor.execute(
+                    f"ALTER TABLE {table_name} ADD COLUMN company_code TEXT NOT NULL DEFAULT 'fire_doors'"
+                )
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS company_data_migrations (
+                version TEXT PRIMARY KEY,
+                applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        # Replace the legacy global key constraint so each company can keep an
+        # independent integration secret/configuration under the same key.
+        integration_scope_migration = 'integration_settings_company_key_v1'
+        if not cursor.execute(
+            'SELECT 1 FROM company_data_migrations WHERE version = ?',
+            (integration_scope_migration,),
+        ).fetchone():
+            cursor.execute('ALTER TABLE integration_settings RENAME TO integration_settings_legacy')
+            cursor.execute('''
+                CREATE TABLE integration_settings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    key_name TEXT NOT NULL,
+                    value TEXT,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_by INTEGER,
+                    company_code TEXT NOT NULL DEFAULT 'fire_doors',
+                    UNIQUE(company_code, key_name),
+                    FOREIGN KEY (updated_by) REFERENCES users(id)
+                )
+            ''')
+            cursor.execute('''
+                INSERT INTO integration_settings
+                    (id, key_name, value, updated_at, updated_by, company_code)
+                SELECT id, key_name, value, updated_at, updated_by, company_code
+                FROM integration_settings_legacy
+            ''')
+            cursor.execute('DROP TABLE integration_settings_legacy')
+            cursor.execute(
+                'INSERT INTO company_data_migrations (version) VALUES (?)',
+                (integration_scope_migration,),
+            )
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS company_data_migrations (
+                version TEXT PRIMARY KEY,
+                applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        legacy_owner_migration = 'legacy_company_ownership_v1'
+        if not cursor.execute(
+            'SELECT 1 FROM company_data_migrations WHERE version = ?',
+            (legacy_owner_migration,),
+        ).fetchone():
+            _classify_legacy_company_rows(cursor)
+            cursor.execute(
+                'INSERT INTO company_data_migrations (version) VALUES (?)',
+                (legacy_owner_migration,),
+            )
+
         conn.commit()
 
         # Создаем админа по умолчанию, если его нет
@@ -409,6 +813,11 @@ def init_db():
                 VALUES (?, ?, ?, ?)
             ''', ('admin', password_hash.decode('utf-8'), 'Администратор', 'admin'))
             conn.commit()
+        # Системный администратор может настраивать членство между компаниями.
+        # Это не даёт ему доступ к данным другой компании без отдельного членства.
+        cursor.execute("UPDATE users SET platform_admin = 1 WHERE username = 'admin'")
+        conn.commit()
+    init_company_access()
     init_base_prices()
     init_metal_prices()
     init_interior_prices()
@@ -418,6 +827,298 @@ def init_db():
     init_label_overrides()
     init_custom_interior_hardware()
     init_naryad_template()
+    _migrate_calculator_reference_ownership()
+
+COMPANY_PERMISSION_CODES = (
+    'calculator.pp.view', 'calculator.pp.calculate', 'calculator.pp.history.view',
+    'calculator.entrance.view', 'calculator.entrance.calculate',
+    'calculator.interior.view', 'calculator.interior.calculate',
+    'orders.view', 'orders.edit', 'orders.manage', 'production.view', 'production.manage',
+    'prices.view', 'prices.edit', 'settings.view', 'settings.edit', 'history.view',
+    'documents.export', 'glass.request', 'analytics.view', 'users.manage',
+)
+
+COMPANY_ROLE_PERMISSION_DEFAULTS = {
+    'fire_doors': {
+        'admin': set(COMPANY_PERMISSION_CODES),
+        'director': set(COMPANY_PERMISSION_CODES),
+        'manager': {
+            'calculator.pp.view', 'calculator.pp.calculate', 'orders.view', 'orders.edit',
+            'documents.export', 'glass.request', 'prices.view', 'settings.view',
+        },
+        'production': {
+            'calculator.pp.view', 'history.view', 'glass.request',
+            'orders.view', 'orders.edit', 'orders.manage', 'production.view', 'production.manage',
+            'documents.export', 'settings.view',
+        },
+    },
+    'entrance_interior': {
+        'admin': set(COMPANY_PERMISSION_CODES),
+        'director': set(COMPANY_PERMISSION_CODES),
+        'manager': {
+            'calculator.entrance.view', 'calculator.entrance.calculate',
+            'calculator.interior.view', 'calculator.interior.calculate',
+            'history.view', 'documents.export', 'orders.view', 'orders.edit',
+        },
+        'production': {
+            'orders.view', 'orders.manage', 'production.view', 'production.manage',
+            'documents.export',
+        },
+    },
+}
+
+
+def init_company_access():
+    """Аддитивная миграция основы доступа по компаниям.
+
+    Текущие пользователи и существующая работа Calc_dev остаются в компании
+    противопожарных дверей. Вторая компания создаётся пустой; членство в ней
+    выдаётся только явно.
+    """
+    companies = (
+        ('fire_doors', 'Противопожарные двери'),
+        ('entrance_interior', 'Входные и межкомнатные двери'),
+    )
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        cur.execute('''
+            CREATE TABLE IF NOT EXISTS companies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        cur.execute('''
+            CREATE TABLE IF NOT EXISTS user_company_memberships (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                company_id INTEGER NOT NULL,
+                role_override TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                granted_by INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, company_id),
+                FOREIGN KEY (user_id) REFERENCES users(id),
+                FOREIGN KEY (company_id) REFERENCES companies(id),
+                FOREIGN KEY (granted_by) REFERENCES users(id)
+            )
+        ''')
+        cur.execute('''
+            CREATE TABLE IF NOT EXISTS company_role_permissions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                permission_code TEXT NOT NULL,
+                allowed INTEGER NOT NULL DEFAULT 0,
+                updated_by INTEGER,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(company_id, role, permission_code),
+                FOREIGN KEY (company_id) REFERENCES companies(id),
+                FOREIGN KEY (updated_by) REFERENCES users(id)
+            )
+        ''')
+        cur.execute('''
+            CREATE TABLE IF NOT EXISTS company_user_permission_overrides (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                company_id INTEGER NOT NULL,
+                permission_code TEXT NOT NULL,
+                allowed INTEGER NOT NULL,
+                changed_by INTEGER,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, company_id, permission_code),
+                FOREIGN KEY (user_id) REFERENCES users(id),
+                FOREIGN KEY (company_id) REFERENCES companies(id),
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+        for code, name in companies:
+            cur.execute(
+                'INSERT OR IGNORE INTO companies (code, name) VALUES (?, ?)',
+                (code, name),
+            )
+        company_ids = {
+            row['code']: row['id']
+            for row in cur.execute('SELECT id, code FROM companies').fetchall()
+        }
+        roles = ('admin', 'director', 'manager', 'production')
+        for company_code, role_map in COMPANY_ROLE_PERMISSION_DEFAULTS.items():
+            company_id = company_ids[company_code]
+            for role in roles:
+                allowed_codes = role_map.get(role, set())
+                for permission_code in COMPANY_PERMISSION_CODES:
+                    cur.execute('''
+                    INSERT INTO company_role_permissions
+                            (company_id, role, permission_code, allowed)
+                        VALUES (?, ?, ?, ?)
+                    ON CONFLICT(company_id, role, permission_code) DO UPDATE SET
+                        allowed = excluded.allowed
+                    ''', (company_id, role, permission_code, int(permission_code in allowed_codes)))
+        fire_company_id = company_ids['fire_doors']
+        cur.execute('''
+            INSERT OR IGNORE INTO user_company_memberships (user_id, company_id, role_override)
+            SELECT id, ?, NULL FROM users
+        ''', (fire_company_id,))
+        conn.commit()
+
+
+def get_user_company_access(user_id, company_code):
+    """Возвращает членство и вычисленные права пользователя в одной компании."""
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        row = cur.execute('''
+            SELECT c.id AS company_id, c.code AS company_code, c.name AS company_name,
+                   m.role_override, m.is_active AS membership_active, u.role AS user_role
+            FROM user_company_memberships m
+            JOIN companies c ON c.id = m.company_id
+            JOIN users u ON u.id = m.user_id
+            WHERE m.user_id = ? AND c.code = ? AND c.is_active = 1
+        ''', (user_id, company_code)).fetchone()
+        if not row or not row['membership_active']:
+            return None
+        role = row['role_override'] or row['user_role']
+        permissions = {
+            p['permission_code']: bool(p['allowed'])
+            for p in cur.execute('''
+                SELECT permission_code, allowed FROM company_role_permissions
+                WHERE company_id = ? AND role = ?
+            ''', (row['company_id'], role)).fetchall()
+        }
+        role_permissions = dict(permissions)
+        overrides = cur.execute('''
+            SELECT permission_code, allowed FROM company_user_permission_overrides
+            WHERE user_id = ? AND company_id = ?
+        ''', (user_id, row['company_id'])).fetchall()
+        for override in overrides:
+            permissions[override['permission_code']] = bool(override['allowed'])
+        permission_overrides = {
+            override['permission_code']: bool(override['allowed'])
+            for override in overrides
+        }
+        return {
+            'code': row['company_code'],
+            'name': row['company_name'],
+            'role': role,
+            'permissions': permissions,
+            'role_permissions': role_permissions,
+            'permission_overrides': permission_overrides,
+        }
+
+
+def get_user_companies(user_id):
+    """Активные компании пользователя с правами, вычисленными по его роли."""
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        codes = [row['code'] for row in cur.execute('''
+            SELECT c.code FROM user_company_memberships m
+            JOIN companies c ON c.id = m.company_id
+            WHERE m.user_id = ? AND m.is_active = 1 AND c.is_active = 1
+            ORDER BY c.name
+        ''', (user_id,)).fetchall()]
+    return [access for code in codes if (access := get_user_company_access(user_id, code))]
+
+
+def get_company_members(company_code):
+    """List active accounts in one company without returning unrelated users."""
+    with get_db_connection() as conn:
+        rows = conn.execute('''
+            SELECT u.id, u.username, u.full_name, COALESCE(m.role_override, u.role) AS role
+            FROM users u
+            JOIN user_company_memberships m ON m.user_id = u.id AND m.is_active = 1
+            JOIN companies c ON c.id = m.company_id AND c.is_active = 1
+            WHERE c.code = ?
+            ORDER BY u.full_name, u.username
+        ''', (company_code,)).fetchall()
+        return [dict(row) for row in rows]
+
+
+def grant_user_company_membership(user_id, company_code, role, granted_by=None):
+    if role not in ('admin', 'director', 'manager', 'production'):
+        return False
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        company = cur.execute(
+            'SELECT id FROM companies WHERE code = ? AND is_active = 1', (company_code,)
+        ).fetchone()
+        user = cur.execute('SELECT id FROM users WHERE id = ?', (user_id,)).fetchone()
+        if not company or not user:
+            return False
+        cur.execute('''
+            INSERT INTO user_company_memberships
+                (user_id, company_id, role_override, is_active, granted_by)
+            VALUES (?, ?, ?, 1, ?)
+            ON CONFLICT(user_id, company_id) DO UPDATE SET
+                role_override = excluded.role_override,
+                is_active = 1,
+                granted_by = excluded.granted_by
+        ''', (user_id, company['id'], role, granted_by))
+        conn.commit()
+        return True
+
+
+def revoke_user_company_membership(user_id, company_code):
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        cur.execute('''
+            UPDATE user_company_memberships SET is_active = 0
+            WHERE user_id = ? AND company_id = (SELECT id FROM companies WHERE code = ?)
+        ''', (user_id, company_code))
+        changed = cur.rowcount > 0
+        conn.commit()
+        return changed
+
+
+def set_user_company_permission(user_id, company_code, permission_code, allowed, changed_by=None):
+    if permission_code not in COMPANY_PERMISSION_CODES:
+        return False
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        company = cur.execute(
+            'SELECT id FROM companies WHERE code = ? AND is_active = 1', (company_code,)
+        ).fetchone()
+        membership = cur.execute('''
+            SELECT id FROM user_company_memberships
+            WHERE user_id = ? AND company_id = ? AND is_active = 1
+        ''', (user_id, company['id'] if company else -1)).fetchone()
+        if not company or not membership:
+            return False
+        cur.execute('''
+            INSERT INTO company_user_permission_overrides
+                (user_id, company_id, permission_code, allowed, changed_by, updated_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id, company_id, permission_code) DO UPDATE SET
+                allowed = excluded.allowed,
+                changed_by = excluded.changed_by,
+                updated_at = CURRENT_TIMESTAMP
+        ''', (user_id, company['id'], permission_code, int(bool(allowed)), changed_by))
+        conn.commit()
+        return True
+
+
+def clear_user_company_permission(user_id, company_code, permission_code):
+    if permission_code not in COMPANY_PERMISSION_CODES:
+        return False
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        cur.execute('''
+            DELETE FROM company_user_permission_overrides
+            WHERE user_id = ? AND permission_code = ?
+              AND company_id = (SELECT id FROM companies WHERE code = ?)
+        ''', (user_id, permission_code, company_code))
+        changed = cur.rowcount > 0
+        conn.commit()
+        return changed
+
+
+def is_platform_admin(user_id):
+    with get_db_connection() as conn:
+        row = conn.execute(
+            'SELECT platform_admin FROM users WHERE id = ?', (user_id,)
+        ).fetchone()
+        return bool(row and row['platform_admin'])
+
 
 def authenticate_user(username, password):
     """Аутентификация пользователя"""
@@ -430,8 +1131,10 @@ def authenticate_user(username, password):
             return dict(user)
         return None
 
-def create_user(username, password, full_name, role, phone='', email=''):
+def create_user(username, password, full_name, role, phone='', email='', company_code='fire_doors'):
     """Создание нового пользователя"""
+    if company_code not in ('fire_doors', 'entrance_interior'):
+        return False
     password_hash = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt())
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -440,7 +1143,12 @@ def create_user(username, password, full_name, role, phone='', email=''):
                 INSERT INTO users (username, password_hash, full_name, role, phone, email)
                 VALUES (?, ?, ?, ?, ?, ?)
             ''', (username, password_hash.decode('utf-8'), full_name, role, phone, email))
+            user_id = cursor.lastrowid
             conn.commit()
+            if not grant_user_company_membership(user_id, company_code, role):
+                cursor.execute('DELETE FROM users WHERE id = ?', (user_id,))
+                conn.commit()
+                return False
             return True
         except sqlite3.IntegrityError:
             return False
@@ -449,14 +1157,14 @@ def get_all_users():
     """Получить всех пользователей"""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT id, username, full_name, role, phone, email, created_at FROM users')
+        cursor.execute('SELECT id, username, full_name, role, phone, email, created_at, platform_admin FROM users')
         return [dict(row) for row in cursor.fetchall()]
 
 def get_user_by_id(user_id):
     """Получить пользователя по ID"""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT id, username, full_name, role, phone, email, created_at FROM users WHERE id = ?', (user_id,))
+        cursor.execute('SELECT id, username, full_name, role, phone, email, created_at, platform_admin FROM users WHERE id = ?', (user_id,))
         row = cursor.fetchone()
         return dict(row) if row else None
 
@@ -483,6 +1191,10 @@ def delete_user(user_id):
         return False
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        cursor.execute('''
+            DELETE FROM company_user_permission_overrides WHERE user_id = ?
+        ''', (user_id,))
+        cursor.execute('DELETE FROM user_company_memberships WHERE user_id = ?', (user_id,))
         cursor.execute('DELETE FROM users WHERE id = ?', (user_id,))
         conn.commit()
         return True
@@ -500,6 +1212,7 @@ def update_user_contact(user_id, phone, email, full_name=None):
 
 def save_calculation(user_id, calc_data):
     """Сохранение расчета"""
+    _reject_entrance_interior_payload(calc_data)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
@@ -534,11 +1247,69 @@ def get_user_calculations(user_id, limit=50):
             SELECT c.*, u.full_name as user_name
             FROM calculations c
             JOIN users u ON c.user_id = u.id
-            WHERE c.user_id = ?
+            WHERE c.user_id = ? AND c.company_code = ?
             ORDER BY c.calculation_date DESC
             LIMIT ?
-        ''', (user_id, limit))
+        ''', (user_id, FIRE_COMPANY_CODE, limit))
         return [dict(row) for row in cursor.fetchall()]
+
+def save_entrance_calculation(user_id, company_code, params, result, price_snapshot, notes=''):
+    """Save a complete entrance-door calculation in its owning company scope."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO entrance_calculations (
+                company_code, user_id, door_type, width, height, batch_qty,
+                total_cost, selling_price, notes, params_json, result_json,
+                price_snapshot_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (
+            company_code, user_id, params.get('door_type', '2k'),
+            params.get('width', 0), params.get('height', 0), params.get('batch_qty', 1),
+            result.get('total_cost', 0), result.get('selling_price', 0), notes or '',
+            json.dumps(params, ensure_ascii=False), json.dumps(result, ensure_ascii=False),
+            json.dumps(price_snapshot, ensure_ascii=False),
+        ))
+        conn.commit()
+        return cursor.lastrowid
+
+def get_entrance_calculations(company_code, limit=100):
+    """Return recent calculations for one company, with author display names."""
+    safe_limit = max(1, min(int(limit), 500))
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT c.id, c.user_id, c.calculation_date, c.door_type, c.width,
+                   c.height, c.batch_qty, c.total_cost, c.selling_price, c.notes,
+                   u.full_name AS user_name
+            FROM entrance_calculations c
+            LEFT JOIN users u ON u.id = c.user_id
+            WHERE c.company_code = ?
+            ORDER BY c.calculation_date DESC, c.id DESC
+            LIMIT ?
+        ''', (company_code, safe_limit))
+        return [dict(row) for row in cursor.fetchall()]
+
+def get_entrance_calculation(calculation_id, company_code):
+    """Get one complete calculation only inside its company scope."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT c.*, u.full_name AS user_name
+            FROM entrance_calculations c
+            LEFT JOIN users u ON u.id = c.user_id
+            WHERE c.id = ? AND c.company_code = ?
+        ''', (calculation_id, company_code))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        for key in ('params_json', 'result_json', 'price_snapshot_json'):
+            try:
+                result[key.removesuffix('_json')] = json.loads(result.pop(key) or '{}')
+            except (TypeError, json.JSONDecodeError):
+                result[key.removesuffix('_json')] = {}
+        return result
 
 def get_all_calculations(limit=100):
     """Получить все расчеты (для админа)"""
@@ -548,9 +1319,10 @@ def get_all_calculations(limit=100):
             SELECT c.*, u.full_name as user_name
             FROM calculations c
             JOIN users u ON c.user_id = u.id
+            WHERE c.company_code = ?
             ORDER BY c.calculation_date DESC
             LIMIT ?
-        ''', (limit,))
+        ''', (FIRE_COMPANY_CODE, limit))
         return [dict(row) for row in cursor.fetchall()]
     
 # ============================================================================
@@ -710,26 +1482,27 @@ def get_base_price_value(key_name):
         return result['value'] if result else None
 
 
-def get_integration_setting(key_name):
+def get_integration_setting(key_name, company_code=FIRE_COMPANY_CODE):
     """Значение общей настройки интеграции (секрет вебхука Bitrix, STAGE_ID, таймстамп
     последней синхронизации и т.п.) — None, если ключ ещё не сохранён."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT value FROM integration_settings WHERE key_name = ?', (key_name,))
+        cursor.execute('SELECT value FROM integration_settings WHERE key_name = ? AND company_code = ?', (key_name, company_code))
         result = cursor.fetchone()
         return result['value'] if result else None
 
 
-def set_integration_setting(key_name, value, user_id=None):
-    """Сохраняет/обновляет настройку интеграции (upsert по key_name)."""
+def set_integration_setting(key_name, value, user_id=None, company_code=FIRE_COMPANY_CODE):
+    """Сохраняет настройку интеграции внутри компании (upsert по company/key)."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO integration_settings (key_name, value, updated_by)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key_name) DO UPDATE SET
-                value = excluded.value, updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
-        ''', (key_name, value, user_id))
+            INSERT INTO integration_settings (key_name, value, updated_by, company_code)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(company_code, key_name) DO UPDATE SET
+                value = excluded.value, updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by,
+                company_code = excluded.company_code
+        ''', (key_name, value, user_id, company_code))
         conn.commit()
 
 
@@ -928,48 +1701,53 @@ def init_metal_prices():
                 conn.commit()
 
 
-def get_metal_price_overrides():
+def get_metal_price_overrides(company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Все переопределения цен входных дверей — {key: value}."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT key, value FROM metal_price_overrides')
+        cursor.execute('SELECT key, value FROM metal_price_overrides WHERE company_code = ?', (company_code,))
         return {row['key']: row['value'] for row in cursor.fetchall()}
 
 
-def set_metal_price_override(key, value, old_value, user_id):
+def set_metal_price_override(key, value, old_value, user_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Установить/обновить переопределение одной цены, с записью в историю."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO metal_price_overrides (key, value, updated_by)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
-        ''', (key, value, user_id))
-        cursor.execute('''
-            INSERT INTO metal_price_history (key, old_value, new_value, changed_by)
+            INSERT INTO metal_price_overrides (key, value, updated_by, company_code)
             VALUES (?, ?, ?, ?)
-        ''', (key, old_value, value, user_id))
+            ON CONFLICT(company_code, key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id, company_code))
+        cursor.execute('''
+            INSERT INTO metal_price_history (key, old_value, new_value, changed_by, company_code)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (key, old_value, value, user_id, company_code))
         conn.commit()
 
 
-def reset_metal_price_override(key):
+def reset_metal_price_override(key, company_code=ENTRANCE_INTERIOR_COMPANY_CODE, old_value=None, new_value=None, user_id=None):
     """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('DELETE FROM metal_price_overrides WHERE key = ?', (key,))
+        if user_id is not None:
+            cursor.execute('''
+                INSERT INTO metal_price_history (key, old_value, new_value, changed_by, company_code)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (key, old_value, new_value, user_id, company_code))
+        cursor.execute('DELETE FROM metal_price_overrides WHERE key = ? AND company_code = ?', (key, company_code))
         conn.commit()
 
 
-def get_metal_price_history(limit=100):
+def get_metal_price_history(limit=100, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
             SELECT h.*, u.full_name AS changed_by_name
             FROM metal_price_history h
             LEFT JOIN users u ON h.changed_by = u.id
-            ORDER BY h.changed_at DESC LIMIT ?
-        ''', (limit,))
+            WHERE h.company_code = ? ORDER BY h.changed_at DESC LIMIT ?
+        ''', (company_code, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -1008,48 +1786,48 @@ def init_interior_prices():
         conn.commit()
 
 
-def get_interior_price_overrides():
+def get_interior_price_overrides(company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Все переопределения цен межкомнатных дверей — {key: value}."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT key, value FROM interior_price_overrides')
+        cursor.execute('SELECT key, value FROM interior_price_overrides WHERE company_code = ?', (company_code,))
         return {row['key']: row['value'] for row in cursor.fetchall()}
 
 
-def set_interior_price_override(key, value, old_value, user_id):
+def set_interior_price_override(key, value, old_value, user_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Установить/обновить переопределение одной цены, с записью в историю."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO interior_price_overrides (key, value, updated_by)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
-        ''', (key, value, user_id))
-        cursor.execute('''
-            INSERT INTO interior_price_history (key, old_value, new_value, changed_by)
+            INSERT INTO interior_price_overrides (key, value, updated_by, company_code)
             VALUES (?, ?, ?, ?)
-        ''', (key, old_value, value, user_id))
+            ON CONFLICT(company_code, key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id, company_code))
+        cursor.execute('''
+            INSERT INTO interior_price_history (key, old_value, new_value, changed_by, company_code)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (key, old_value, value, user_id, company_code))
         conn.commit()
 
 
-def reset_interior_price_override(key):
+def reset_interior_price_override(key, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('DELETE FROM interior_price_overrides WHERE key = ?', (key,))
+        cursor.execute('DELETE FROM interior_price_overrides WHERE key = ? AND company_code = ?', (key, company_code))
         conn.commit()
 
 
-def get_interior_price_history(limit=100):
+def get_interior_price_history(limit=100, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
             SELECT h.*, u.full_name AS changed_by_name
             FROM interior_price_history h
             LEFT JOIN users u ON h.changed_by = u.id
-            ORDER BY h.changed_at DESC LIMIT ?
-        ''', (limit,))
+            WHERE h.company_code = ? ORDER BY h.changed_at DESC LIMIT ?
+        ''', (company_code, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -1091,48 +1869,48 @@ def init_interior_catalog_prices():
         conn.commit()
 
 
-def get_interior_catalog_overrides():
+def get_interior_catalog_overrides(company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Все переопределения продажных цен каталога межкомнатки — {key: value}."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT key, value FROM interior_catalog_overrides')
+        cursor.execute('SELECT key, value FROM interior_catalog_overrides WHERE company_code = ?', (company_code,))
         return {row['key']: row['value'] for row in cursor.fetchall()}
 
 
-def set_interior_catalog_override(key, value, old_value, user_id):
+def set_interior_catalog_override(key, value, old_value, user_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Установить/обновить переопределение одной цены, с записью в историю."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO interior_catalog_overrides (key, value, updated_by)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
-        ''', (key, value, user_id))
-        cursor.execute('''
-            INSERT INTO interior_catalog_history (key, old_value, new_value, changed_by)
+            INSERT INTO interior_catalog_overrides (key, value, updated_by, company_code)
             VALUES (?, ?, ?, ?)
-        ''', (key, old_value, value, user_id))
+            ON CONFLICT(company_code, key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id, company_code))
+        cursor.execute('''
+            INSERT INTO interior_catalog_history (key, old_value, new_value, changed_by, company_code)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (key, old_value, value, user_id, company_code))
         conn.commit()
 
 
-def reset_interior_catalog_override(key):
+def reset_interior_catalog_override(key, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('DELETE FROM interior_catalog_overrides WHERE key = ?', (key,))
+        cursor.execute('DELETE FROM interior_catalog_overrides WHERE key = ? AND company_code = ?', (key, company_code))
         conn.commit()
 
 
-def get_interior_catalog_history(limit=100):
+def get_interior_catalog_history(limit=100, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
             SELECT h.*, u.full_name AS changed_by_name
             FROM interior_catalog_history h
             LEFT JOIN users u ON h.changed_by = u.id
-            ORDER BY h.changed_at DESC LIMIT ?
-        ''', (limit,))
+            WHERE h.company_code = ? ORDER BY h.changed_at DESC LIMIT ?
+        ''', (company_code, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -1165,33 +1943,42 @@ def init_label_overrides():
         conn.commit()
 
 
-def get_label_overrides(system):
+def _label_company_code(system, company_code=None):
+    if company_code:
+        return company_code
+    return FIRE_COMPANY_CODE if system == 'naryad_cells' else ENTRANCE_INTERIOR_COMPANY_CODE
+
+
+def get_label_overrides(system, company_code=None):
     """Все переименования для одной системы ('входные'/'межкомнатка-каталог'/...)
     — {ключ_реестра: новое_название} (без префикса системы в ключах)."""
     prefix = f"{system}::"
+    owner = _label_company_code(system, company_code)
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT key, label FROM label_overrides WHERE key LIKE ?', (prefix + '%',))
+        cursor.execute('SELECT key, label FROM label_overrides WHERE key LIKE ? AND company_code = ?', (prefix + '%', owner))
         return {row['key'][len(prefix):]: row['label'] for row in cursor.fetchall()}
 
 
-def set_label_override(system, key, label, user_id):
+def set_label_override(system, key, label, user_id, company_code=None):
     full_key = f"{system}::{key}"
+    owner = _label_company_code(system, company_code)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO label_overrides (key, label, updated_by)
-            VALUES (?, ?, ?)
+            INSERT INTO label_overrides (key, label, updated_by, company_code)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET label = excluded.label,
                 updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
-        ''', (full_key, label, user_id))
+        ''', (full_key, label, user_id, owner))
         conn.commit()
 
 
-def reset_label_override(system, key):
+def reset_label_override(system, key, company_code=None):
+    owner = _label_company_code(system, company_code)
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('DELETE FROM label_overrides WHERE key = ?', (f"{system}::{key}",))
+        cursor.execute('DELETE FROM label_overrides WHERE key = ? AND company_code = ?', (f"{system}::{key}", owner))
         conn.commit()
 
 
@@ -1445,45 +2232,45 @@ def init_custom_interior_hardware():
         conn.commit()
 
 
-def get_custom_interior_hardware():
+def get_custom_interior_hardware(company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Получить всю нестандартную фурнитуру межкомнатных дверей."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
             SELECT * FROM custom_interior_hardware
-            WHERE is_active = 1
+            WHERE is_active = 1 AND company_code = ?
             ORDER BY category, name
-        ''')
+        ''', (company_code,))
         return [dict(row) for row in cursor.fetchall()]
 
 
-def add_custom_interior_hardware(name, category, price, currency, description, user_id):
+def add_custom_interior_hardware(name, category, price, currency, description, user_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO custom_interior_hardware (name, category, price, currency, description, created_by)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (name, category, price, currency, description, user_id))
+            INSERT INTO custom_interior_hardware (name, category, price, currency, description, created_by, company_code)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (name, category, price, currency, description, user_id, company_code))
         conn.commit()
         return cursor.lastrowid
 
 
-def update_custom_interior_hardware(hw_id, name, category, price, currency, description):
+def update_custom_interior_hardware(hw_id, name, category, price, currency, description, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
             UPDATE custom_interior_hardware
             SET name = ?, category = ?, price = ?, currency = ?, description = ?
-            WHERE id = ?
-        ''', (name, category, price, currency, description, hw_id))
+            WHERE id = ? AND company_code = ?
+        ''', (name, category, price, currency, description, hw_id, company_code))
         conn.commit()
 
 
-def delete_custom_interior_hardware(hw_id):
+def delete_custom_interior_hardware(hw_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Удалить нестандартную фурнитуру межкомнатных дверей (мягкое удаление)."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('UPDATE custom_interior_hardware SET is_active = 0 WHERE id = ?', (hw_id,))
+        cursor.execute('UPDATE custom_interior_hardware SET is_active = 0 WHERE id = ? AND company_code = ?', (hw_id, company_code))
         conn.commit()
 
 
@@ -1526,48 +2313,53 @@ def init_shared_material_prices():
         conn.commit()
 
 
-def get_shared_material_overrides():
+def get_shared_material_overrides(company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Все переопределения общих материальных цен — {key: value}."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT key, value FROM shared_material_overrides')
+        cursor.execute('SELECT key, value FROM shared_material_overrides WHERE company_code = ?', (company_code,))
         return {row['key']: row['value'] for row in cursor.fetchall()}
 
 
-def set_shared_material_override(key, value, old_value, user_id):
+def set_shared_material_override(key, value, old_value, user_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Установить/обновить переопределение одной общей цены, с записью в историю."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO shared_material_overrides (key, value, updated_by)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
-        ''', (key, value, user_id))
-        cursor.execute('''
-            INSERT INTO shared_material_history (key, old_value, new_value, changed_by)
+            INSERT INTO shared_material_overrides (key, value, updated_by, company_code)
             VALUES (?, ?, ?, ?)
-        ''', (key, old_value, value, user_id))
+            ON CONFLICT(company_code, key) DO UPDATE SET value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by
+        ''', (key, value, user_id, company_code))
+        cursor.execute('''
+            INSERT INTO shared_material_history (key, old_value, new_value, changed_by, company_code)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (key, old_value, value, user_id, company_code))
         conn.commit()
 
 
-def reset_shared_material_override(key):
+def reset_shared_material_override(key, company_code=ENTRANCE_INTERIOR_COMPANY_CODE, old_value=None, new_value=None, user_id=None):
     """Убрать переопределение — цена возвращается к значению по умолчанию из кода."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('DELETE FROM shared_material_overrides WHERE key = ?', (key,))
+        if user_id is not None:
+            cursor.execute('''
+                INSERT INTO shared_material_history (key, old_value, new_value, changed_by, company_code)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (key, old_value, new_value, user_id, company_code))
+        cursor.execute('DELETE FROM shared_material_overrides WHERE key = ? AND company_code = ?', (key, company_code))
         conn.commit()
 
 
-def get_shared_material_history(limit=100):
+def get_shared_material_history(limit=100, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
             SELECT h.*, u.full_name AS changed_by_name
             FROM shared_material_history h
             LEFT JOIN users u ON h.changed_by = u.id
-            ORDER BY h.changed_at DESC LIMIT ?
-        ''', (limit,))
+            WHERE h.company_code = ? ORDER BY h.changed_at DESC LIMIT ?
+        ''', (company_code, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -1600,84 +2392,84 @@ def init_interior_recipe_overrides():
         conn.commit()
 
 
-def get_recipe_overrides(model_id):
+def get_recipe_overrides(model_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Все переопределения геометрии одной модели — {part_id: {field_name: value}}."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
             SELECT part_id, field_name, field_value FROM interior_recipe_overrides
-            WHERE model_id = ?
-        ''', (model_id,))
+            WHERE model_id = ? AND company_code = ?
+        ''', (model_id, company_code))
         result = {}
         for row in cursor.fetchall():
             result.setdefault(row['part_id'], {})[row['field_name']] = row['field_value']
         return result
 
 
-def set_recipe_override(model_id, part_id, field_name, value, user_id):
+def set_recipe_override(model_id, part_id, field_name, value, user_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Установить/обновить переопределение одного поля одной детали."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO interior_recipe_overrides (model_id, part_id, field_name, field_value, updated_by)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO interior_recipe_overrides (model_id, part_id, field_name, field_value, updated_by, company_code)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(model_id, part_id, field_name) DO UPDATE SET
                 field_value = excluded.field_value, updated_at = CURRENT_TIMESTAMP,
                 updated_by = excluded.updated_by
-        ''', (model_id, part_id, field_name, value, user_id))
+        ''', (model_id, part_id, field_name, value, user_id, company_code))
         conn.commit()
 
 
-def reset_recipe_override(model_id, part_id, field_name):
+def reset_recipe_override(model_id, part_id, field_name, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Убрать переопределение одного поля — возвращается к формуле из кода."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            DELETE FROM interior_recipe_overrides WHERE model_id = ? AND part_id = ? AND field_name = ?
-        ''', (model_id, part_id, field_name))
+            DELETE FROM interior_recipe_overrides WHERE model_id = ? AND part_id = ? AND field_name = ? AND company_code = ?
+        ''', (model_id, part_id, field_name, company_code))
         conn.commit()
 
 
-def get_custom_metal_hardware(category=None):
+def get_custom_metal_hardware(category=None, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     """Активная нестандартная фурнитура для входных дверей (постоянный каталог)."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         if category:
             cursor.execute('''
-                SELECT * FROM custom_metal_hardware WHERE is_active = 1 AND category = ?
+                SELECT * FROM custom_metal_hardware WHERE is_active = 1 AND category = ? AND company_code = ?
                 ORDER BY name
-            ''', (category,))
+            ''', (category, company_code))
         else:
             cursor.execute('''
-                SELECT * FROM custom_metal_hardware WHERE is_active = 1 ORDER BY category, name
-            ''')
+                SELECT * FROM custom_metal_hardware WHERE is_active = 1 AND company_code = ? ORDER BY category, name
+            ''', (company_code,))
         return [dict(row) for row in cursor.fetchall()]
 
 
-def add_custom_metal_hardware(name, category, price, user_id, currency='RUB'):
+def add_custom_metal_hardware(name, category, price, user_id, currency='RUB', company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO custom_metal_hardware (name, category, price, currency, created_by)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (name, category, price, currency, user_id))
+            INSERT INTO custom_metal_hardware (name, category, price, currency, created_by, company_code)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (name, category, price, currency, user_id, company_code))
         conn.commit()
         return cursor.lastrowid
 
 
-def update_custom_metal_hardware(hw_id, name, category, price, currency='RUB'):
+def update_custom_metal_hardware(hw_id, name, category, price, currency='RUB', company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            UPDATE custom_metal_hardware SET name = ?, category = ?, price = ?, currency = ? WHERE id = ?
-        ''', (name, category, price, currency, hw_id))
+            UPDATE custom_metal_hardware SET name = ?, category = ?, price = ?, currency = ? WHERE id = ? AND company_code = ?
+        ''', (name, category, price, currency, hw_id, company_code))
         conn.commit()
 
 
-def delete_custom_metal_hardware(hw_id):
+def delete_custom_metal_hardware(hw_id, company_code=ENTRANCE_INTERIOR_COMPANY_CODE):
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('UPDATE custom_metal_hardware SET is_active = 0 WHERE id = ?', (hw_id,))
+        cursor.execute('UPDATE custom_metal_hardware SET is_active = 0 WHERE id = ? AND company_code = ?', (hw_id, company_code))
         conn.commit()
 
 
@@ -1715,8 +2507,8 @@ def get_next_kp_sequence(year):
     import re
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT kp_number FROM commercial_proposals WHERE kp_number LIKE ?",
-                       (f"КП-{year}-%",))
+        cursor.execute("SELECT kp_number FROM commercial_proposals WHERE kp_number LIKE ? AND company_code = ?",
+                       (f"КП-{year}-%", FIRE_COMPANY_CODE))
         rows = cursor.fetchall()
     pattern = re.compile(rf"^КП-{year}-(\d+)")
     max_seq = 0
@@ -1737,7 +2529,7 @@ def get_next_shield_number(cert_type):
     последовательность) — МАКСИМУМ уже выданных для этого типа +1."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT MAX(number) as m FROM shield_numbers WHERE cert_type = ?', (cert_type,))
+        cursor.execute('SELECT MAX(number) as m FROM shield_numbers WHERE cert_type = ? AND company_code = ?', (cert_type, FIRE_COMPANY_CODE))
         row = cursor.fetchone()
     return (row['m'] or 0) + 1
 
@@ -1751,6 +2543,11 @@ def issue_shield_number(number, cert_type, user_id, order_id=None, invoice_numbe
     with get_db_connection() as conn:
         cursor = conn.cursor()
         try:
+            if order_id is not None and not cursor.execute(
+                'SELECT 1 FROM orders WHERE id = ? AND company_code = ?',
+                (order_id, FIRE_COMPANY_CODE),
+            ).fetchone():
+                raise ValueError('Заказ не найден в текущей компании')
             cursor.execute('''
                 INSERT INTO shield_numbers
                     (number, cert_type, assigned_by, order_id, invoice_number,
@@ -1771,12 +2568,15 @@ def get_shield_numbers(limit=300, cert_type=None):
             SELECT sn.*, u.full_name as assigned_by_name, o.title as order_title
             FROM shield_numbers sn
             LEFT JOIN users u ON sn.assigned_by = u.id
-            LEFT JOIN orders o ON sn.order_id = o.id
+            LEFT JOIN orders o ON sn.order_id = o.id AND o.company_code = ?
         '''
-        params = []
+        params = [FIRE_COMPANY_CODE]
         if cert_type:
-            query += ' WHERE sn.cert_type = ?'
-            params.append(cert_type)
+            query += ' WHERE sn.company_code = ? AND sn.cert_type = ?'
+            params.extend([FIRE_COMPANY_CODE, cert_type])
+        else:
+            query += ' WHERE sn.company_code = ?'
+            params.append(FIRE_COMPANY_CODE)
         query += ' ORDER BY sn.cert_type, sn.number DESC LIMIT ?'
         params.append(limit)
         cursor.execute(query, params)
@@ -1792,9 +2592,9 @@ def get_shield_number_by_value(number, cert_type):
             SELECT sn.*, u.full_name as assigned_by_name, o.title as order_title
             FROM shield_numbers sn
             LEFT JOIN users u ON sn.assigned_by = u.id
-            LEFT JOIN orders o ON sn.order_id = o.id
-            WHERE sn.number = ? AND sn.cert_type = ?
-        ''', (number, cert_type))
+            LEFT JOIN orders o ON sn.order_id = o.id AND o.company_code = ?
+            WHERE sn.number = ? AND sn.cert_type = ? AND sn.company_code = ?
+        ''', (FIRE_COMPANY_CODE, number, cert_type, FIRE_COMPANY_CODE))
         row = cursor.fetchone()
         return dict(row) if row else None
 
@@ -1806,11 +2606,23 @@ def save_kp(kp_data, items, user_id, kp_id=None):
     Возвращает kp_id.
     """
     total_amount = sum(i.get('selling_price', 0) * i.get('quantity', 1) for i in items)
+    for item in items:
+        _reject_entrance_interior_payload(item)
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
 
         if kp_id is None:
+            if kp_data.get('client_id') is not None and not cursor.execute(
+                'SELECT 1 FROM clients WHERE id = ? AND company_code = ?',
+                (kp_data['client_id'], FIRE_COMPANY_CODE),
+            ).fetchone():
+                raise ValueError('Клиент не найден в текущей компании')
+            if kp_data.get('order_id') is not None and not cursor.execute(
+                'SELECT 1 FROM orders WHERE id = ? AND company_code = ?',
+                (kp_data['order_id'], FIRE_COMPANY_CODE),
+            ).fetchone():
+                raise ValueError('Заказ не найден в текущей компании')
             try:
                 cursor.execute('''
                     INSERT INTO commercial_proposals
@@ -1831,20 +2643,35 @@ def save_kp(kp_data, items, user_id, kp_id=None):
                 )
             kp_id = cursor.lastrowid
         else:
+            if not cursor.execute(
+                'SELECT 1 FROM commercial_proposals WHERE id = ? AND company_code = ?',
+                (kp_id, FIRE_COMPANY_CODE),
+            ).fetchone():
+                raise ValueError('КП не найдено в текущей компании')
+            if kp_data.get('client_id') is not None and not cursor.execute(
+                'SELECT 1 FROM clients WHERE id = ? AND company_code = ?',
+                (kp_data['client_id'], FIRE_COMPANY_CODE),
+            ).fetchone():
+                raise ValueError('Клиент не найден в текущей компании')
+            if kp_data.get('order_id') is not None and not cursor.execute(
+                'SELECT 1 FROM orders WHERE id = ? AND company_code = ?',
+                (kp_data['order_id'], FIRE_COMPANY_CODE),
+            ).fetchone():
+                raise ValueError('Заказ не найден в текущей компании')
             cursor.execute('''
                 UPDATE commercial_proposals
                 SET customer_name = ?, contact_person = ?, kp_date = ?, valid_until = ?,
                     payment_terms = ?, production_days = ?, notes = ?, total_amount = ?, client_id = ?,
                     order_id = ?
-                WHERE id = ?
+                WHERE id = ? AND company_code = ?
             ''', (
                 kp_data.get('customer_name', ''), kp_data.get('contact_person', ''),
                 _to_date_str(kp_data.get('kp_date')), _to_date_str(kp_data.get('valid_until')),
                 kp_data.get('payment_terms', ''), kp_data.get('production_days', 10),
                 kp_data.get('notes', ''), total_amount, kp_data.get('client_id'),
-                kp_data.get('order_id'), kp_id
+                kp_data.get('order_id'), kp_id, FIRE_COMPANY_CODE
             ))
-            cursor.execute('DELETE FROM kp_items WHERE kp_id = ?', (kp_id,))
+            cursor.execute('DELETE FROM kp_items WHERE kp_id = ? AND company_code = ?', (kp_id, FIRE_COMPANY_CODE))
 
         for idx, item in enumerate(items):
             cursor.execute('''
@@ -1876,16 +2703,17 @@ def get_kp_list(user_id=None, limit=50):
                 SELECT cp.*, u.full_name as manager_name
                 FROM commercial_proposals cp
                 LEFT JOIN users u ON cp.created_by = u.id
+                WHERE cp.company_code = ?
                 ORDER BY cp.created_at DESC LIMIT ?
-            ''', (limit,))
+            ''', (FIRE_COMPANY_CODE, limit))
         else:
             cursor.execute('''
                 SELECT cp.*, u.full_name as manager_name
                 FROM commercial_proposals cp
                 LEFT JOIN users u ON cp.created_by = u.id
-                WHERE cp.created_by = ?
+                WHERE cp.created_by = ? AND cp.company_code = ?
                 ORDER BY cp.created_at DESC LIMIT ?
-            ''', (user_id, limit))
+            ''', (user_id, FIRE_COMPANY_CODE, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -1895,10 +2723,10 @@ def count_draft_kp(user_id=None):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         if user_id is None:
-            cursor.execute("SELECT COUNT(*) FROM commercial_proposals WHERE status = 'draft'")
+            cursor.execute("SELECT COUNT(*) FROM commercial_proposals WHERE status = 'draft' AND company_code = ?", (FIRE_COMPANY_CODE,))
         else:
-            cursor.execute("SELECT COUNT(*) FROM commercial_proposals WHERE status = 'draft' AND created_by = ?",
-                            (user_id,))
+            cursor.execute("SELECT COUNT(*) FROM commercial_proposals WHERE status = 'draft' AND created_by = ? AND company_code = ?",
+                            (user_id, FIRE_COMPANY_CODE))
         return cursor.fetchone()[0]
 
 
@@ -1906,7 +2734,7 @@ def get_kp(kp_id):
     """Заголовок КП по id."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM commercial_proposals WHERE id = ?', (kp_id,))
+        cursor.execute('SELECT * FROM commercial_proposals WHERE id = ? AND company_code = ?', (kp_id, FIRE_COMPANY_CODE))
         row = cursor.fetchone()
         return dict(row) if row else None
 
@@ -1915,7 +2743,12 @@ def get_kp_items(kp_id):
     """Позиции КП по id, в исходном порядке."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM kp_items WHERE kp_id = ? ORDER BY item_number', (kp_id,))
+        cursor.execute('''
+            SELECT ki.* FROM kp_items ki
+            JOIN commercial_proposals cp ON cp.id = ki.kp_id
+            WHERE ki.kp_id = ? AND ki.company_code = ? AND cp.company_code = ?
+            ORDER BY ki.item_number
+        ''', (kp_id, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -1923,7 +2756,7 @@ def update_kp_status(kp_id, status):
     """Смена статуса КП: draft / sent / approved / rejected."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('UPDATE commercial_proposals SET status = ? WHERE id = ?', (status, kp_id))
+        cursor.execute('UPDATE commercial_proposals SET status = ? WHERE id = ? AND company_code = ?', (status, kp_id, FIRE_COMPANY_CODE))
         conn.commit()
 
 
@@ -1951,7 +2784,7 @@ def get_client_by_bitrix_id(bitrix_company_id):
         return None
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM clients WHERE bitrix_company_id = ?', (str(bitrix_company_id),))
+        cursor.execute('SELECT * FROM clients WHERE bitrix_company_id = ? AND company_code = ?', (str(bitrix_company_id), FIRE_COMPANY_CODE))
         row = cursor.fetchone()
         return dict(row) if row else None
 
@@ -1961,9 +2794,9 @@ def get_clients(search=None):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         if search:
-            cursor.execute('SELECT * FROM clients WHERE name LIKE ? ORDER BY name', (f'%{search}%',))
+            cursor.execute('SELECT * FROM clients WHERE name LIKE ? AND company_code = ? ORDER BY name', (f'%{search}%', FIRE_COMPANY_CODE))
         else:
-            cursor.execute('SELECT * FROM clients ORDER BY name')
+            cursor.execute('SELECT * FROM clients WHERE company_code = ? ORDER BY name', (FIRE_COMPANY_CODE,))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -1971,7 +2804,7 @@ def get_client(client_id):
     """Карточка клиента по id."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM clients WHERE id = ?', (client_id,))
+        cursor.execute('SELECT * FROM clients WHERE id = ? AND company_code = ?', (client_id, FIRE_COMPANY_CODE))
         row = cursor.fetchone()
         return dict(row) if row else None
 
@@ -1987,7 +2820,7 @@ def update_client(client_id, **fields):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         set_clause = ', '.join(f'{k} = ?' for k in fields)
-        cursor.execute(f'UPDATE clients SET {set_clause} WHERE id = ?', (*fields.values(), client_id))
+        cursor.execute(f'UPDATE clients SET {set_clause} WHERE id = ? AND company_code = ?', (*fields.values(), client_id, FIRE_COMPANY_CODE))
         conn.commit()
 
 
@@ -1995,6 +2828,16 @@ def log_document(client_id, kp_id, doc_type, file_path, user_id):
     """Логирует факт генерации файла (kp_excel/naryad/pasport) — для истории клиента."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        if client_id is not None and not cursor.execute(
+            'SELECT 1 FROM clients WHERE id = ? AND company_code = ?',
+            (client_id, FIRE_COMPANY_CODE),
+        ).fetchone():
+            raise ValueError('Клиент не найден в текущей компании')
+        if kp_id is not None and not cursor.execute(
+            'SELECT 1 FROM commercial_proposals WHERE id = ? AND company_code = ?',
+            (kp_id, FIRE_COMPANY_CODE),
+        ).fetchone():
+            raise ValueError('КП не найдено в текущей компании')
         cursor.execute('''
             INSERT INTO documents (client_id, kp_id, doc_type, file_path, created_by)
             VALUES (?, ?, ?, ?, ?)
@@ -2010,10 +2853,11 @@ def get_client_kps(client_id):
         cursor.execute('''
             SELECT cp.*, u.full_name as manager_name
             FROM commercial_proposals cp
+            JOIN clients c ON c.id = cp.client_id AND c.company_code = ?
             LEFT JOIN users u ON cp.created_by = u.id
-            WHERE cp.client_id = ?
+            WHERE cp.client_id = ? AND cp.company_code = ?
             ORDER BY cp.created_at DESC
-        ''', (client_id,))
+        ''', (FIRE_COMPANY_CODE, client_id, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2024,10 +2868,11 @@ def get_client_documents(client_id):
         cursor.execute('''
             SELECT d.*, u.full_name as created_by_name
             FROM documents d
+            JOIN clients c ON c.id = d.client_id AND c.company_code = ?
             LEFT JOIN users u ON d.created_by = u.id
-            WHERE d.client_id = ?
+            WHERE d.client_id = ? AND d.company_code = ?
             ORDER BY d.created_at DESC
-        ''', (client_id,))
+        ''', (FIRE_COMPANY_CODE, client_id, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2040,10 +2885,10 @@ def get_documents_by_type(doc_type, limit=50):
             SELECT d.*, u.full_name as created_by_name
             FROM documents d
             LEFT JOIN users u ON d.created_by = u.id
-            WHERE d.doc_type = ?
+            WHERE d.doc_type = ? AND d.company_code = ?
             ORDER BY d.created_at DESC
             LIMIT ?
-        ''', (doc_type, limit))
+        ''', (doc_type, FIRE_COMPANY_CODE, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2072,9 +2917,9 @@ def get_pending_steklo_sales_orders():
             SELECT o.*, u.full_name as created_by_name
             FROM steklo_sales_orders o
             LEFT JOIN users u ON o.created_by = u.id
-            WHERE o.status = 'new'
+            WHERE o.status = 'new' AND o.company_code = ?
             ORDER BY o.created_at DESC
-        ''')
+        ''', (FIRE_COMPANY_CODE,))
         rows = [dict(row) for row in cursor.fetchall()]
         for r in rows:
             r['items'] = json.loads(r['items_json'])
@@ -2092,9 +2937,10 @@ def get_recent_steklo_sales_orders(limit=20):
             SELECT o.*, u.full_name as created_by_name
             FROM steklo_sales_orders o
             LEFT JOIN users u ON o.created_by = u.id
+            WHERE o.company_code = ?
             ORDER BY o.created_at DESC
             LIMIT ?
-        ''', (limit,))
+        ''', (FIRE_COMPANY_CODE, limit))
         rows = [dict(row) for row in cursor.fetchall()]
         for r in rows:
             r['items'] = json.loads(r['items_json'])
@@ -2115,18 +2961,19 @@ def search_steklo_sales_orders(query, limit=50):
                 SELECT o.*, u.full_name as created_by_name
                 FROM steklo_sales_orders o
                 LEFT JOIN users u ON o.created_by = u.id
-                WHERE o.order_no LIKE ?
+                WHERE o.order_no LIKE ? AND o.company_code = ?
                 ORDER BY o.created_at DESC
                 LIMIT ?
-            ''', (f'%{query}%', limit))
+            ''', (f'%{query}%', FIRE_COMPANY_CODE, limit))
         else:
             cursor.execute('''
                 SELECT o.*, u.full_name as created_by_name
                 FROM steklo_sales_orders o
                 LEFT JOIN users u ON o.created_by = u.id
+                WHERE o.company_code = ?
                 ORDER BY o.created_at DESC
                 LIMIT ?
-            ''', (limit,))
+            ''', (FIRE_COMPANY_CODE, limit))
         rows = [dict(row) for row in cursor.fetchall()]
         for r in rows:
             r['items'] = json.loads(r['items_json'])
@@ -2137,7 +2984,7 @@ def count_pending_steklo_sales_orders():
     """Кол-во заказов продажников, ждущих импорта — для бейджа в меню."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM steklo_sales_orders WHERE status = 'new'")
+        cursor.execute("SELECT COUNT(*) FROM steklo_sales_orders WHERE status = 'new' AND company_code = ?", (FIRE_COMPANY_CODE,))
         return cursor.fetchone()[0]
 
 
@@ -2148,8 +2995,8 @@ def mark_steklo_sales_order_imported(order_id, user_id):
         cursor.execute('''
             UPDATE steklo_sales_orders
             SET status = 'imported', imported_by = ?, imported_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-        ''', (user_id, order_id))
+            WHERE id = ? AND company_code = ?
+        ''', (user_id, order_id, FIRE_COMPANY_CODE))
         conn.commit()
 
 
@@ -2161,11 +3008,12 @@ def get_recent_documents(limit=10):
         cursor.execute('''
             SELECT d.*, c.name as client_name, u.full_name as created_by_name
             FROM documents d
-            LEFT JOIN clients c ON d.client_id = c.id
+            LEFT JOIN clients c ON d.client_id = c.id AND c.company_code = ?
             LEFT JOIN users u ON d.created_by = u.id
+            WHERE d.company_code = ?
             ORDER BY d.created_at DESC
             LIMIT ?
-        ''', (limit,))
+        ''', (FIRE_COMPANY_CODE, FIRE_COMPANY_CODE, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2181,10 +3029,15 @@ def create_order(client_id, title, notes='', ts_file_path=None, user_id=None, bi
     опциональная привязка к сделке Bitrix24 (см. bitrix_sync.py)."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        if not cursor.execute(
+            'SELECT 1 FROM clients WHERE id = ? AND company_code = ?',
+            (client_id, FIRE_COMPANY_CODE),
+        ).fetchone():
+            raise ValueError('Клиент не найден в текущей компании')
         cursor.execute('''
-            INSERT INTO orders (client_id, title, ts_file_path, notes, stage, created_by, bitrix_deal_id)
-            VALUES (?, ?, ?, ?, 'new', ?, ?)
-        ''', (client_id, title, ts_file_path, notes, user_id, bitrix_deal_id))
+            INSERT INTO orders (client_id, title, ts_file_path, notes, stage, created_by, assigned_to, bitrix_deal_id)
+            VALUES (?, ?, ?, ?, 'new', ?, ?, ?)
+        ''', (client_id, title, ts_file_path, notes, user_id, user_id, bitrix_deal_id))
         order_id = cursor.lastrowid
         cursor.execute('''
             INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, 'new', ?)
@@ -2193,7 +3046,7 @@ def create_order(client_id, title, notes='', ts_file_path=None, user_id=None, bi
         return order_id
 
 
-def get_orders(stage=None):
+def get_orders(stage=None, archived=False):
     """Заказы (с именем клиента, позициями и суммами), новые сверху. stage — фильтр по конкретной стадии."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -2202,17 +3055,23 @@ def get_orders(stage=None):
                    COALESCE(NULLIF(o.client_name, ''), c.name, 'Без клиента') as client_display_name,
                    COUNT(oi.id) as positions_count,
                    COALESCE(SUM(oi.quantity), 0) as total_doors_count,
-                   COALESCE(SUM(oi.total_price), 0) as total_amount
+                   COALESCE(SUM(oi.total_price), 0) as total_amount,
+                   u.full_name as created_by_name,
+                   ua.full_name as assigned_to_name,
+                   uar.full_name as archived_by_name
             FROM orders o
-            LEFT JOIN clients c ON o.client_id = c.id
-            LEFT JOIN order_items oi ON o.id = oi.order_id
+            LEFT JOIN clients c ON o.client_id = c.id AND c.company_code = ?
+            LEFT JOIN users u ON o.created_by = u.id
+            LEFT JOIN users ua ON o.assigned_to = ua.id
+            LEFT JOIN users uar ON o.archived_by = uar.id
+            LEFT JOIN order_items oi ON o.id = oi.order_id AND oi.company_code = ?
         '''
         if stage:
-            sql = base_sql + ' WHERE o.stage = ? GROUP BY o.id ORDER BY o.created_at DESC'
-            cursor.execute(sql, (stage,))
+            sql = base_sql + ' WHERE o.company_code = ? AND o.stage = ? AND ' + ('o.archived_at IS NOT NULL' if archived else 'o.archived_at IS NULL') + ' GROUP BY o.id ORDER BY o.created_at DESC'
+            cursor.execute(sql, (FIRE_COMPANY_CODE, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE, stage))
         else:
-            sql = base_sql + ' GROUP BY o.id ORDER BY o.created_at DESC'
-            cursor.execute(sql)
+            sql = base_sql + ' WHERE o.company_code = ? AND ' + ('o.archived_at IS NOT NULL' if archived else 'o.archived_at IS NULL') + ' GROUP BY o.id ORDER BY o.created_at DESC'
+            cursor.execute(sql, (FIRE_COMPANY_CODE, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2222,7 +3081,7 @@ def count_active_orders():
     странице, не только на доске заказов)."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM orders WHERE stage NOT IN ('cancelled', 'shipped')")
+        cursor.execute("SELECT COUNT(*) FROM orders WHERE stage NOT IN ('cancelled', 'shipped') AND archived_at IS NULL AND company_code = ?", (FIRE_COMPANY_CODE,))
         return cursor.fetchone()[0]
 
 
@@ -2231,11 +3090,16 @@ def get_order(order_id):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            SELECT o.*, c.name as client_name
+            SELECT o.*, COALESCE(NULLIF(o.client_name, ''), c.name, 'Без клиента') as client_display_name,
+                   u.full_name as created_by_name, ua.full_name as assigned_to_name,
+                   uar.full_name as archived_by_name
             FROM orders o
-            LEFT JOIN clients c ON o.client_id = c.id
-            WHERE o.id = ?
-        ''', (order_id,))
+            LEFT JOIN clients c ON o.client_id = c.id AND c.company_code = ?
+            LEFT JOIN users u ON o.created_by = u.id
+            LEFT JOIN users ua ON o.assigned_to = ua.id
+            LEFT JOIN users uar ON o.archived_by = uar.id
+            WHERE o.id = ? AND o.company_code = ?
+        ''', (FIRE_COMPANY_CODE, order_id, FIRE_COMPANY_CODE))
         row = cursor.fetchone()
         return dict(row) if row else None
 
@@ -2247,21 +3111,21 @@ def get_order_by_bitrix_deal_id(bitrix_deal_id):
         return None
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM orders WHERE bitrix_deal_id = ?', (str(bitrix_deal_id),))
+        cursor.execute('SELECT * FROM orders WHERE bitrix_deal_id = ? AND company_code = ?', (str(bitrix_deal_id), FIRE_COMPANY_CODE))
         row = cursor.fetchone()
         return dict(row) if row else None
 
 
 def update_order(order_id, **fields):
     """Обновляет переданные поля заказа."""
-    allowed = {'title', 'notes', 'ts_file_path', 'stage', 'launch_date', 'ready_date', 'ship_date', 'invoice_num', 'starting_shield_num', 'client_name', 'contract_num'}
+    allowed = {'title', 'notes', 'ts_file_path', 'stage', 'launch_date', 'ready_date', 'ship_date', 'invoice_num', 'starting_shield_num', 'client_name', 'contract_num', 'kp_snapshot_hash', 'kp_generated_at', 'kp_sent_hash', 'assigned_to'}
     fields = {k: v for k, v in fields.items() if k in allowed}
     if not fields:
         return
     with get_db_connection() as conn:
         cursor = conn.cursor()
         set_clause = ', '.join(f'{k} = ?' for k in fields)
-        cursor.execute(f'UPDATE orders SET {set_clause} WHERE id = ?', (*fields.values(), order_id))
+        cursor.execute(f'UPDATE orders SET {set_clause} WHERE id = ? AND company_code = ?', (*fields.values(), order_id, FIRE_COMPANY_CODE))
         conn.commit()
 
 
@@ -2270,7 +3134,7 @@ def advance_order_stage(order_id, user_id=None):
     'cancelled' ничего не делает (нет следующей стадии / вне основной цепочки)."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT stage FROM orders WHERE id = ?', (order_id,))
+        cursor.execute('SELECT stage FROM orders WHERE id = ? AND company_code = ?', (order_id, FIRE_COMPANY_CODE))
         row = cursor.fetchone()
         if not row or row['stage'] not in ORDER_STAGE_CHAIN:
             return
@@ -2278,7 +3142,7 @@ def advance_order_stage(order_id, user_id=None):
         if idx + 1 >= len(ORDER_STAGE_CHAIN):
             return
         new_stage = ORDER_STAGE_CHAIN[idx + 1]
-        cursor.execute('UPDATE orders SET stage = ? WHERE id = ?', (new_stage, order_id))
+        cursor.execute('UPDATE orders SET stage = ? WHERE id = ? AND company_code = ?', (new_stage, order_id, FIRE_COMPANY_CODE))
         cursor.execute('INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, ?, ?)',
                        (order_id, new_stage, user_id))
         conn.commit()
@@ -2290,16 +3154,28 @@ def delete_order(order_id):
     остаются в истории клиента."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('UPDATE commercial_proposals SET order_id = NULL WHERE order_id = ?', (order_id,))
-        cursor.execute('DELETE FROM orders WHERE id = ?', (order_id,))
+        cursor.execute('UPDATE commercial_proposals SET order_id = NULL WHERE order_id = ? AND company_code = ?', (order_id, FIRE_COMPANY_CODE))
+        cursor.execute('DELETE FROM orders WHERE id = ? AND company_code = ?', (order_id, FIRE_COMPANY_CODE))
         conn.commit()
+
+
+def set_order_archived(order_id, archived, user_id=None):
+    """Архивирует заказ без удаления позиций и истории или возвращает его в работу."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            'UPDATE orders SET archived_at = ?, archived_by = ? WHERE id = ? AND company_code = ?',
+            (datetime.now().isoformat(timespec='seconds') if archived else None, user_id if archived else None, order_id, FIRE_COMPANY_CODE),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
 
 
 def set_order_stage(order_id, stage, user_id=None):
     """Прямая установка стадии (напр. 'cancelled')."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('UPDATE orders SET stage = ? WHERE id = ?', (stage, order_id))
+        cursor.execute('UPDATE orders SET stage = ? WHERE id = ? AND company_code = ?', (stage, order_id, FIRE_COMPANY_CODE))
         cursor.execute('INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, ?, ?)',
                        (order_id, stage, user_id))
         conn.commit()
@@ -2314,9 +3190,10 @@ def get_order_stage_history(order_id):
             SELECT h.*, u.full_name as changed_by_name
             FROM order_stage_history h
             LEFT JOIN users u ON h.changed_by = u.id
-            WHERE h.order_id = ?
+            WHERE h.order_id = ? AND h.company_code = ?
+              AND EXISTS (SELECT 1 FROM orders o WHERE o.id = h.order_id AND o.company_code = ?)
             ORDER BY h.changed_at ASC
-        ''', (order_id,))
+        ''', (order_id, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2329,11 +3206,12 @@ def get_order_documents(order_id):
         cursor.execute('''
             SELECT d.*, u.full_name as created_by_name
             FROM documents d
-            JOIN commercial_proposals cp ON d.kp_id = cp.id
+            JOIN commercial_proposals cp ON d.kp_id = cp.id AND cp.company_code = ?
             LEFT JOIN users u ON d.created_by = u.id
-            WHERE cp.order_id = ?
+            WHERE cp.order_id = ? AND cp.company_code = ? AND d.company_code = ?
+              AND EXISTS (SELECT 1 FROM orders o WHERE o.id = cp.order_id AND o.company_code = ?)
             ORDER BY d.created_at DESC
-        ''', (order_id,))
+        ''', (FIRE_COMPANY_CODE, order_id, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2345,9 +3223,10 @@ def get_order_kps(order_id):
             SELECT cp.*, u.full_name as manager_name
             FROM commercial_proposals cp
             LEFT JOIN users u ON cp.created_by = u.id
-            WHERE cp.order_id = ?
+            WHERE cp.order_id = ? AND cp.company_code = ?
+              AND EXISTS (SELECT 1 FROM orders o WHERE o.id = cp.order_id AND o.company_code = ?)
             ORDER BY cp.created_at DESC
-        ''', (order_id,))
+        ''', (order_id, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2356,10 +3235,11 @@ def get_order_items(order_id):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            SELECT * FROM order_items
-            WHERE order_id = ?
-            ORDER BY item_number ASC, id ASC
-        ''', (order_id,))
+            SELECT oi.* FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE oi.order_id = ? AND oi.company_code = ? AND o.company_code = ?
+            ORDER BY oi.item_number ASC, oi.id ASC
+        ''', (order_id, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE))
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2367,7 +3247,9 @@ def add_order_item(order_id, item_data):
     """Добавляет позицию в заказ."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT COALESCE(MAX(item_number), 0) + 1 FROM order_items WHERE order_id = ?', (order_id,))
+        if not cursor.execute('SELECT 1 FROM orders WHERE id = ? AND company_code = ?', (order_id, FIRE_COMPANY_CODE)).fetchone():
+            raise ValueError('Заказ не найден в текущей компании')
+        cursor.execute('SELECT COALESCE(MAX(item_number), 0) + 1 FROM order_items WHERE order_id = ? AND company_code = ?', (order_id, FIRE_COMPANY_CODE))
         next_num = cursor.fetchone()[0]
 
         desc = item_data.get('door_description') or item_data.get('_name') or f"Дверь {item_data.get('width', 900)}x{item_data.get('height', 2100)}"
@@ -2383,6 +3265,7 @@ def add_order_item(order_id, item_data):
         params_json = item_data.get('params_json')
         if not params_json:
             params_json = json.dumps(item_data.get('params', item_data), default=str, ensure_ascii=False)
+        _reject_entrance_interior_payload(params_json)
 
         client_marking = str(item_data.get('client_marking') or '')
         cursor.execute('''
@@ -2395,29 +3278,39 @@ def add_order_item(order_id, item_data):
         return cursor.lastrowid
 
 
-def delete_order_item(item_id):
+def delete_order_item(item_id, order_id=None):
     """Удаляет позицию и перенумеровывает оставшиеся."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT order_id FROM order_items WHERE id = ?', (item_id,))
+        cursor.execute('''
+            SELECT oi.order_id FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE oi.id = ? AND oi.company_code = ? AND o.company_code = ?
+              AND (? IS NULL OR oi.order_id = ?)
+        ''', (item_id, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE, order_id, order_id))
         row = cursor.fetchone()
         if not row:
             return False
         order_id = row['order_id']
-        cursor.execute('DELETE FROM order_items WHERE id = ?', (item_id,))
-        cursor.execute('SELECT id FROM order_items WHERE order_id = ? ORDER BY item_number ASC, id ASC', (order_id,))
+        cursor.execute('DELETE FROM order_items WHERE id = ? AND company_code = ?', (item_id, FIRE_COMPANY_CODE))
+        cursor.execute('SELECT id FROM order_items WHERE order_id = ? AND company_code = ? ORDER BY item_number ASC, id ASC', (order_id, FIRE_COMPANY_CODE))
         all_ids = [r['id'] for r in cursor.fetchall()]
         for idx, iid in enumerate(all_ids, 1):
-            cursor.execute('UPDATE order_items SET item_number = ? WHERE id = ?', (idx, iid))
+            cursor.execute('UPDATE order_items SET item_number = ? WHERE id = ? AND company_code = ?', (idx, iid, FIRE_COMPANY_CODE))
         conn.commit()
         return True
 
 
-def update_order_item(item_id, item_data):
+def update_order_item(item_id, item_data, order_id=None):
     """Обновляет параметры, количество, цены и маркировку позиции заказа."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM order_items WHERE id = ?', (item_id,))
+        cursor.execute('''
+            SELECT oi.* FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE oi.id = ? AND oi.company_code = ? AND o.company_code = ?
+              AND (? IS NULL OR oi.order_id = ?)
+        ''', (item_id, FIRE_COMPANY_CODE, FIRE_COMPANY_CODE, order_id, order_id))
         row = cursor.fetchone()
         if not row:
             return False
@@ -2433,16 +3326,18 @@ def update_order_item(item_id, item_data):
         panels = int(item_data.get('panels', row['panels']))
         unit_cost = float(item_data.get('unit_cost', row['unit_cost']))
         if 'params' in item_data:
+            _reject_entrance_interior_payload(item_data['params'])
             params_json = json.dumps(item_data['params'], ensure_ascii=False)
         else:
             params_json = item_data.get('params_json', row['params_json'])
+            _reject_entrance_interior_payload(params_json)
 
         cursor.execute('''
             UPDATE order_items
             SET quantity = ?, unit_price = ?, total_price = ?, notes = ?, door_description = ?, client_marking = ?,
                 width = ?, height = ?, panels = ?, unit_cost = ?, params_json = ?
-            WHERE id = ?
-        ''', (qty, unit_price, total_price, notes, desc, client_marking, width, height, panels, unit_cost, params_json, item_id))
+            WHERE id = ? AND company_code = ?
+        ''', (qty, unit_price, total_price, notes, desc, client_marking, width, height, panels, unit_cost, params_json, item_id, FIRE_COMPANY_CODE))
         conn.commit()
         return True
 

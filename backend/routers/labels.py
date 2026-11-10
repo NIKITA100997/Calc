@@ -9,15 +9,16 @@ import base64
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import database as db
 import label_generator as lg
+from backend.services.specification_labels import parse_specification
 
 router = APIRouter(prefix="/api/labels", tags=["labels"])
 
@@ -30,6 +31,70 @@ class LabelPreviewIn(BaseModel):
     client_marking: Optional[str] = ""
     door_description: Optional[str] = ""
     orientation: Optional[str] = "vertical"  # 'vertical' (80x100) or 'horizontal' (100x80)
+
+
+class SpecificationLabelIn(BaseModel):
+    fields: Dict[str, str]
+
+
+class SpecificationLabelsPdfIn(BaseModel):
+    labels: List[SpecificationLabelIn]
+    orientation: Literal["vertical", "horizontal"] = "horizontal"
+
+
+@router.post("/specification/parse")
+async def parse_specification_file(file: UploadFile = File(...)):
+    """Parse a supported sales specification into one editable record per physical door."""
+    content = await file.read(15 * 1024 * 1024 + 1)
+    try:
+        result = parse_specification(content, file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        await file.close()
+    return result
+
+
+@router.post("/specification/pdf")
+def download_specification_labels(data: SpecificationLabelsPdfIn):
+    """Create one print-ready PDF page per validated physical door label."""
+    if not data.labels or len(data.labels) > 2000:
+        raise HTTPException(status_code=422, detail="Пакет должен содержать от 1 до 2000 этикеток")
+    allowed_fields = {
+        "order_num", "door_num", "client_marking", "door_title", "dims_and_side",
+        "color", "company", "email",
+    }
+    required = ("order_num", "door_title", "dims_and_side", "color", "company", "email")
+    labels: list[dict[str, str]] = []
+    seen_order_numbers: set[str] = set()
+    for index, entry in enumerate(data.labels, start=1):
+        fields = {key: str(value or "").strip() for key, value in entry.fields.items() if key in allowed_fields}
+        for key in required:
+            if not fields.get(key):
+                raise HTTPException(status_code=422, detail=f"Этикетка {index}: заполните поле «{key}»")
+        order_number = fields.get("door_num", "")
+        if not order_number:
+            raise HTTPException(status_code=422, detail=f"Этикетка {index}: укажите порядковый номер двери в заказе")
+        if order_number in seen_order_numbers:
+            raise HTTPException(status_code=422, detail=f"Порядковый номер {order_number} повторяется")
+        seen_order_numbers.add(order_number)
+        if any(len(value) > 240 for value in fields.values()):
+            raise HTTPException(status_code=422, detail=f"Этикетка {index}: одно из текстовых полей слишком длинное")
+        labels.append(fields)
+
+    order_numbers = {label["order_num"] for label in labels}
+    if len(order_numbers) != 1:
+        raise HTTPException(status_code=422, detail="Номер счёта / заявки должен быть одинаковым на всех этикетках")
+
+    pdf_bytes = lg.generate_batch_labels_pdf(labels, orientation=data.orientation)
+    order_num = labels[0].get("order_num", "Спецификация")
+    label_size = "100x80" if data.orientation == "horizontal" else "80x100"
+    filename = f"Этикетки_{label_size}_Счёт_{order_num}_{len(labels)}шт.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename)}"},
+    )
 
 
 @router.post("/preview")

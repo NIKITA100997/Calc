@@ -23,8 +23,9 @@ PAINT_KG_PER_M2 = 1.0
 # что и у краски (width×height ПО КОРОБКЕ, один раз, без удвоения на 2
 # стороны полотна — подтверждено пользователем 2026-08-04). Известны только 2
 # точки (даны пользователем) — для остальных толщин металла вес не считаем
-# (осознанное решение, не гадаем), см. get_weight_kg(). Не относится к
-# 'tech_single' (однолистовая техническая — другая конструкция, без короба).
+# До изменения алгоритма вес указывался только для этих двух контрольных
+# толщин; расчёт для промежуточных толщин теперь интерполирует между ними.
+# Не относится к 'tech_single' (однолистовая техническая — другая конструкция).
 WEIGHT_KG_PER_M2 = {1.2: 23.84, 1.4: 28.0}
 # Доступные толщины металла — сузили с "любое число 0.5-3.0мм" до этого
 # фиксированного набора (решение пользователя 2026-08-04). 2026-10-21: убраны
@@ -336,9 +337,10 @@ GRILLES_LUKES = {
 # — путало сотрудников: часть вариантов была скрыта за первым выбором.
 # Названия «Стандартный»/«Низкий» — без цифр (были «Порог 23/39,2 (стандарт)»/
 # «Порог 13/24 (низкий)»), остальные — как раньше.
-_THRESHOLD_PROFILE_KEYS = ['standard', 'transport_strip', 'no_threshold']
+_THRESHOLD_PROFILE_KEYS = ['standard', 'low_14mm', 'transport_strip', 'no_threshold']
 THRESHOLDS = {
     'standard': 0,
+    'low_14mm': 0,
     'transport_strip': 0,
     'no_threshold': 0,
     'auto_1leaf': 1400,
@@ -349,6 +351,7 @@ THRESHOLDS = {
 }
 THRESHOLD_LABELS = {
     'standard': 'Стандартный',
+    'low_14mm': 'Порог 14 мм',
     'transport_strip': 'Транспортировочная полоса',
     'no_threshold': 'Без порога',
     'auto_1leaf': 'Авто выпадающий 1 ств.',
@@ -368,7 +371,7 @@ def threshold_options_for(pp_class, panels):
     — общее правило: только опции, соответствующие кол-ву полотен (+ «Авто
     ворота» только для двупольных — исторически это вариант для широких
     двупольных конструкций)."""
-    base = ['standard', 'transport_strip', 'no_threshold']
+    base = ['standard', 'low_14mm', 'transport_strip', 'no_threshold']
     if panels == 2:
         return base + ['auto_2leaf', 'prep_2p', 'auto_gate']
     return base + ['auto_1leaf', 'prep_1p']
@@ -768,13 +771,15 @@ def calculate_cost(params, custom_hardware=None):
     paint_cost_base = sum(z['cost'] for z in paint_zones)
 
     # === ВЕС ГОТОВОГО ИЗДЕЛИЯ (справочно, не влияет на себестоимость) ===
-    # Не относится к однолистовой технической (door_type='tech_single') —
-    # другая конструкция, без короба. Для толщин металла без данных (см.
-    # WEIGHT_KG_PER_M2) — None, осознанно не гадаем.
+    # Линейная интерполяция между подтверждёнными точками 1.2 мм (23.84 кг/м²)
+    # и 1.4 мм (28 кг/м²). Ранее выбиралась ближайшая точка, из-за чего 1.0,
+    # 1.5 мм и смешанные толщины давали неверный скачкообразный результат.
     weight_kg = None
     if door_type != 'tech_single':
-        closest_t = min(WEIGHT_KG_PER_M2.keys(), key=lambda k: abs(k - effective_t))
-        weight_kg = round(area_m2 * WEIGHT_KG_PER_M2[closest_t], 1)
+        lower_t, upper_t = sorted(WEIGHT_KG_PER_M2)
+        lower_rate, upper_rate = WEIGHT_KG_PER_M2[lower_t], WEIGHT_KG_PER_M2[upper_t]
+        rate_per_m2 = lower_rate + (effective_t - lower_t) * (upper_rate - lower_rate) / (upper_t - lower_t)
+        weight_kg = round(area_m2 * rate_per_m2, 1)
 
     # === 4. ТРУДОЗАТРАТЫ ===
     labor = params.get('labor', get_default_labor())

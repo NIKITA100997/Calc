@@ -768,7 +768,6 @@ def get_reports_history():
         result.append({
             "id": d.get("id"),
             "filename": filename,
-            "file_path": fp,
             "created_at": d.get("created_at"),
             "created_by_name": d.get("created_by_name") or "Пользователь",
             "exists": exists,

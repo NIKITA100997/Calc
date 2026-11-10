@@ -13,8 +13,9 @@ import axios from 'axios'
 // а страница на "localhost" всё равно не достучится до него).
 const pageHost = window.location.hostname || '127.0.0.1'
 const targetHost = pageHost === 'localhost' ? '127.0.0.1' : pageHost
-// При открытии через порт 8010 используем относительный путь '' — это защищает от проблем с IP/VPN
-export const API_BASE = window.location.port === '8010' ? '' : `http://${targetHost}:8010`
+const apiPort = import.meta.env.VITE_API_PORT || '8010'
+// На собранном приложении API идёт с того же порта; в dev-режиме можно переопределить API-порт.
+export const API_BASE = window.location.port === apiPort ? '' : `http://${targetHost}:${apiPort}`
 
 export const api = axios.create({ baseURL: API_BASE })
 
@@ -23,6 +24,10 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers = config.headers ?? {}
     config.headers.Authorization = `Bearer ${token}`
+  }
+  if (config.url?.startsWith('/api/calc/entrance')) {
+    config.headers = config.headers ?? {}
+    config.headers['X-Company-Code'] = 'entrance_interior'
   }
   return config
 })
@@ -51,12 +56,23 @@ export interface UserPermissions {
   label?: string
 }
 
+export interface CompanyAccess {
+  code: 'fire_doors' | 'entrance_interior' | string
+  name: string
+  role: string
+  permissions: Record<string, boolean>
+  role_permissions?: Record<string, boolean>
+  permission_overrides?: Record<string, boolean>
+}
+
 export interface User {
   id: number
   username: string
   full_name: string
   role: string
   permissions?: UserPermissions
+  platform_admin?: boolean
+  companies?: CompanyAccess[]
 }
 
 export interface VariableEntry {
@@ -331,7 +347,7 @@ export const stekloApi = {
     return response.data
   },
   getReportsHistory: async () => {
-    const { data } = await api.get<{ id: number; filename: string; file_path: string; created_at: string; created_by_name: string; exists: boolean }[]>('/api/steklo/reports/history')
+    const { data } = await api.get<{ id: number; filename: string; created_at: string; created_by_name: string; exists: boolean }[]>('/api/steklo/reports/history')
     return data
   },
   downloadPastReport: async (docId: number) => {
@@ -370,11 +386,35 @@ export const authApi = {
     const { data } = await api.get<User[]>('/api/auth/users')
     return data
   },
+  getCompanyUsers: async () => {
+    const { data } = await api.get<User[]>('/api/auth/company-users')
+    return data
+  },
+  setCompanyMembership: async (userId: number, companyCode: string, role: string) => {
+    const { data } = await api.put(`/api/auth/users/${userId}/companies/${companyCode}`, { role })
+    return data
+  },
+  revokeCompanyMembership: async (userId: number, companyCode: string) => {
+    const { data } = await api.delete(`/api/auth/users/${userId}/companies/${companyCode}`)
+    return data
+  },
+  setCompanyPermission: async (userId: number, companyCode: string, permission: string, allowed: boolean) => {
+    const { data } = await api.put(`/api/auth/users/${userId}/companies/${companyCode}/permissions/${encodeURIComponent(permission)}`, { allowed })
+    return data
+  },
+  clearCompanyPermission: async (userId: number, companyCode: string, permission: string) => {
+    const { data } = await api.delete(`/api/auth/users/${userId}/companies/${companyCode}/permissions/${encodeURIComponent(permission)}`)
+    return data
+  },
   getPublicUsers: async () => {
     const { data } = await api.get<User[]>('/api/auth/public-users')
     return data
   },
-  createUser: async (payload: { username: string; password: string; full_name: string; role: string; phone?: string; email?: string }) => {
+  getCompanyMembers: async (companyCode: string) => {
+    const { data } = await api.get<User[]>(`/api/auth/companies/${companyCode}/users`)
+    return data
+  },
+  createUser: async (payload: { username: string; password: string; full_name: string; role: string; phone?: string; email?: string; company_code?: string }) => {
     const { data } = await api.post('/api/auth/users', payload)
     return data
   },
@@ -432,6 +472,124 @@ export interface CustomDoorItem {
 export interface DoorPricesCatalog {
   categories: DoorPriceCategory[]
   custom_items: CustomDoorItem[]
+}
+
+export interface EntranceCalculatorSchema {
+  can_manage_prices?: boolean
+  door_types: Record<string, string>
+  steel_thickness_options: number[]
+  leaf_thickness_options_by_type: Record<string, number[]>
+  paint_options: Record<string, string>
+  fill_types: Record<string, string>
+  fill_densities: Record<string, number[]>
+  mdf_thickness_options: number[]
+  mdf_density_options: Record<string, { label: string; thickness_prices: Record<string, number> }>
+  leaf_pattern_options: string[]
+  stamp_pattern_options: number[]
+  leaf_pattern_labor: { auto_by_type: Record<string, number>; manual: number }
+  cnc_milling_options: Record<string, { label: string; price: number }>
+  uv_print_patina_price: number
+  standard_leaf_sizes: { widths_mm: number[]; height_mm: number }
+  outer_panel_mode_options: Record<string, string>
+  box_dimension_defaults: Record<string, Record<string, { nalichnik_metal_mm: number; threshold_height_mm: number }>>
+  nalichnik_thickness_options: number[]
+  nalichnik_default_width_mm: number
+  film_options: { value: string; label: string; price: number; roll_width_mm: number }[]
+  lock_lengths_by_type: Record<string, string[]>
+  lock_brands: Record<string, Record<string, string>>
+  handle_options: Record<string, string>
+  peephole_options: Record<string, string>
+  turn_knob_options: Record<string, string>
+  cylinder_options: Record<string, string>
+  cylinder_turntable_options: Record<string, string>
+  armor_side_options: { value: string; label: string }[]
+  hinge_options: Record<string, string>
+  hinge_count_options: number[]
+  thermo_contour_options: number[]
+  weatherstrip_options: Record<string, string>
+  bolt_options: Record<string, string>
+  opening_side_options: Record<string, string>
+  opening_options: Record<string, string>
+  box_options: Record<string, string>
+  filenka_options: number[]
+  filenka_positions_by_count: Record<string, { value: string; label: string; width_mm: number; height_mm: number }[]>
+  kovka_options: Record<string, string>
+  glazing_price_per_m2: number
+  glazing_facet_surcharge: number
+  glazing_kovka_surcharge: number
+  interior_cladding: Record<string, {
+    label: string
+    template: string
+    type: string
+    hint: string
+    style: string
+    price_share: number
+    colors: string[]
+    models: { id: string; name: string; price: number | null; variants: { label: string; price: number }[] }[]
+  }>
+  cladding_mirror: {
+    tsarg_price_per_m2: number
+    tsarg_lamination_discount: number
+    shchit_price_per_m2: number
+    edge_options: Record<string, { label: string; price_per_m: number }>
+  }
+  defaults: Record<string, number | string | boolean | null>
+  registry: { key: string; label: string; group: string; unit: string; value: number }[]
+  custom_hardware: { id: number; name: string; category: string; price: number; currency: string }[]
+}
+
+export interface EntranceCalculationResponse {
+  result: {
+    blocked?: boolean
+    reason?: string
+    articles?: Record<string, { sum: number; unit: string }>
+    total_cost?: number
+    overhead?: number
+    total_with_overhead?: number
+    margin?: number
+    margin_percent?: number
+    selling_price?: number
+  }
+  price_snapshot: Record<string, unknown>
+}
+
+export const entranceCalculatorApi = {
+  getSchema: async () => {
+    const { data } = await api.get<EntranceCalculatorSchema>('/api/calc/entrance/schema')
+    return data
+  },
+  calculate: async (params: Record<string, unknown>) => {
+    const { data } = await api.post('/api/calc/entrance/calculate', { params })
+    return data as EntranceCalculationResponse
+  },
+  save: async (params: Record<string, unknown>, notes = '') => {
+    const { data } = await api.post('/api/calc/entrance/history', { params, notes })
+    return data as EntranceCalculationResponse & { id: number }
+  },
+  getHistory: async () => {
+    const { data } = await api.get('/api/calc/entrance/history')
+    return data as { id: number; calculation_date: string; door_type: string; width: number; height: number; batch_qty: number; total_cost: number; selling_price: number; notes: string; user_name: string }[]
+  },
+  getSaved: async (id: number) => {
+    const { data } = await api.get(`/api/calc/entrance/history/${id}`)
+    return data as { id: number; params: Record<string, any>; result: EntranceCalculationResponse['result']; price_snapshot: Record<string, unknown> }
+  },
+  getPrices: async () => {
+    const { data } = await api.get('/api/calc/entrance/prices')
+    return data as { key: string; label: string; group: string; unit: string; value: number; is_override: boolean }[]
+  },
+  updatePrice: async (key: string, value: number) => {
+    const { data } = await api.put('/api/calc/entrance/prices', { value }, { params: { key } })
+    return data as { key: string; label: string; group: string; unit: string; value: number; is_override: boolean }
+  },
+  resetPrice: async (key: string) => {
+    const { data } = await api.delete('/api/calc/entrance/prices', { params: { key } })
+    return data as { key: string; label: string; group: string; unit: string; value: number; is_override: boolean }
+  },
+  getPriceHistory: async () => {
+    const { data } = await api.get('/api/calc/entrance/prices/history')
+    return data as { id: number; key: string; old_value: number | null; new_value: number; changed_at: string; changed_by_name?: string; source: string }[]
+  },
 }
 
 export const doorPricesApi = {

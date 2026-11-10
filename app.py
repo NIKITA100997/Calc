@@ -210,7 +210,8 @@ def _pp_select_required(label, options, params, params_key, format_func=None, **
     # type") — приводим явно, это и была настоящая причина краша при проверке.
     def _fmt(x):
         return "— выберите —" if x == _PP_UNSET else (format_func(x) if format_func else str(x))
-    val = st.selectbox(label, opts, index=idx, format_func=_fmt, **kwargs)
+    status = "🟢" if params.get(params_key) is not None else "🔴"
+    val = st.selectbox(f"{status} {label}", opts, index=idx, format_func=_fmt, **kwargs)
     params[params_key] = None if val == _PP_UNSET else val
     return params[params_key]
 
@@ -221,7 +222,8 @@ def _pp_radio_required(label, options, params, params_key, format_func=None, **k
     idx = _idx(opts, params.get(params_key), 0)
     def _fmt(x):
         return "— выберите —" if x == _PP_UNSET else (format_func(x) if format_func else str(x))
-    val = st.radio(label, opts, index=idx, format_func=_fmt, **kwargs)
+    status = "🟢" if params.get(params_key) is not None else "🔴"
+    val = st.radio(f"{status} {label}", opts, index=idx, format_func=_fmt, **kwargs)
     params[params_key] = None if val == _PP_UNSET else val
     return params[params_key]
 
@@ -239,8 +241,8 @@ def _pp_checklist(params):
     items = [
         ("Ширина", bool(params.get('width'))),
         ("Высота", bool(params.get('height'))),
-        ("Открывание", params.get('opening') is not None),
-        ("Сторона петель", params.get('opening_side') is not None),
+        ("Тип открывания", params.get('opening') is not None),
+        ("Позиционирование", params.get('opening_side') is not None),
         ("Толщина металла", params.get('metal_thickness') is not None),
         ("Тип покрытия", params.get('paint_type') is not None),
         ("Цвет покрытия (RAL)", bool((params.get('color_ral') or '').strip())),
@@ -266,6 +268,12 @@ def _pp_checklist(params):
         items.append(("Наличник — петлевая", bool(params.get('nalichnik_width_petlevaya'))))
         if params.get('has_nizhnik', True):
             items.append(("Наличник — нижний", bool(params.get('nalichnik_width_nizhniy'))))
+    if params.get('glazing_type') not in (None, 'none') and params.get('glazing_type') not in _PP_GLAZING_PER_UNIT:
+        items.append(("Видимый размер стекла", bool(params.get('glass_width') and params.get('glass_height'))))
+    if (is_double and params.get('glazing2_type') not in (None, 'none')
+            and params.get('glazing2_type') not in _PP_GLAZING_PER_UNIT):
+        items.append(("Видимый размер стекла (доп. створка)",
+                      bool(params.get('glass2_width') and params.get('glass2_height'))))
     if params.get('lock') == 'own_entry':
         items.append(("Название своего замка", bool((params.get('lock_custom_name') or '').strip())))
     if params.get('handle') == 'own_entry':
@@ -1113,9 +1121,13 @@ def login_page():
             if submitted:
                 user = db.authenticate_user(username, password)
                 if user:
-                    st.session_state.user = user
-                    st.session_state.logged_in = True
-                    st.rerun()
+                    company_access = db.get_user_company_access(user['id'], db.FIRE_COMPANY_CODE)
+                    if company_access:
+                        st.session_state.user = user
+                        st.session_state.logged_in = True
+                        st.rerun()
+                    else:
+                        st.error("❌ У этой учётной записи нет доступа к контуру противопожарных дверей")
                 else:
                     st.error("❌ Неверный логин или пароль")
         
@@ -1125,6 +1137,13 @@ def login_page():
 # ============================================================================
 # ГЛАВНАЯ ФУНКЦИЯ
 # ============================================================================
+def _legacy_streamlit_allows_entrance_interior(user_id):
+    # This legacy UI saves mixed calculator items into shared orders and КП.
+    # Keep the non-PP screens hidden until its persistence layer has explicit
+    # company selection and per-row ownership. Membership alone is not enough.
+    return False
+
+
 def _bootstrap_bitrix_deeplink():
     """Однократный переход на конкретный заказ по ссылке из Bitrix (?order_id=N) —
     работает только в пределах локальной сети (ссылка на LAN-адрес машины, где
@@ -1147,12 +1166,27 @@ def _bootstrap_bitrix_deeplink():
 
 def main_app():
     user = st.session_state.user
+    fire_access = db.get_user_company_access(user['id'], db.FIRE_COMPANY_CODE)
+    if fire_access:
+        user = {**user, 'role': fire_access['role'], 'company_permissions': fire_access['permissions']}
+        st.session_state.user = user
+    has_entrance_interior_access = _legacy_streamlit_allows_entrance_interior(user['id'])
+    if not has_entrance_interior_access and isinstance(st.session_state.get('kp_items'), list):
+        visible_kp_items = [
+            item for item in st.session_state['kp_items']
+            if item.get('calc_kind', 'pp') not in NON_PP_CALC_KINDS
+        ]
+        if len(visible_kp_items) != len(st.session_state['kp_items']):
+            st.session_state['kp_items'] = visible_kp_items
+            st.session_state['_hidden_non_pp_session_items'] = True
     _bootstrap_bitrix_deeplink()
 
     with st.sidebar:
         st.title(f"🚪 Doors CRM")
         st.write(f"**{user['full_name']}**")
         st.caption(f"Роль: {'👑 Администратор' if user['role'] == 'admin' else '👤 Менеджер'}")
+        if st.session_state.pop('_hidden_non_pp_session_items', False):
+            st.warning("Позиции входных/межкомнатных дверей скрыты в контуре ПП. Сохранённые записи остаются в базе и доступны после настройки отдельного рабочего доступа.")
         st.divider()
 
         # Меню сгруппировано по смыслу (Расчёт / Справка / Документы / Прочее) —
@@ -1169,7 +1203,7 @@ def main_app():
             ("Расчёт", ["🚪 Калькулятор", "🪟 Калькулятор стеклопакета", "📋 Заказ стеклопакетов"]),
             ("Справка", ["📋 Прайсы", "📋 История расчётов"]),
             ("Документы", ["👥 Клиенты", "📄 Коммерческое предложение", "🏭 Производство"]),
-            ("Прочее", ["📖 Инструкция", "📚 База знаний"]
+            ("Прочее", (["📖 Инструкция", "📚 База знаний"] if has_entrance_interior_access else [])
                        + (["👥 Управление (админ)"] if user['role'] == 'admin' else [])),
         ]
         all_menu_items = [item for _, items in menu_groups for item in items]
@@ -1182,8 +1216,10 @@ def main_app():
         # общего виджета со своим key, поэтому состояние держим сами).
         if 'current_page' not in st.session_state:
             st.session_state['current_page'] = all_menu_items[0]
+        if st.session_state.get('current_page') not in all_menu_items:
+            st.session_state['current_page'] = all_menu_items[0]
         target_menu = st.session_state.pop('_force_menu', None)
-        if target_menu:
+        if target_menu in all_menu_items:
             st.session_state['current_page'] = target_menu
 
         # Счётчики рядом с пунктами меню (по образцу списков TickTick) — только
@@ -1301,7 +1337,12 @@ def _render_custom_extras(params, params_key, catalog_items=None):
 # 2026-08-05 у menu_groups выше)
 # ============================================================================
 def main_calculator_page():
-    calc_choice = st.radio("Тип двери", ["Противопожарная", "Входная", "Межкомнатная"],
+    calculator_options = ["Противопожарная"]
+    if _legacy_streamlit_allows_entrance_interior(st.session_state.user['id']):
+        calculator_options.extend(["Входная", "Межкомнатная"])
+    if st.session_state.get('main_calc_choice') not in calculator_options:
+        st.session_state['main_calc_choice'] = calculator_options[0]
+    calc_choice = st.radio("Тип двери", calculator_options,
                             horizontal=True, key="main_calc_choice")
     if calc_choice == "Противопожарная":
         calculator_page()
@@ -1312,7 +1353,12 @@ def main_calculator_page():
 
 
 def prices_page():
-    price_choice = st.radio("Прайс", ["НГ ГРУПП (ПП)", "Межкомнатные (БДК)"],
+    price_options = ["НГ ГРУПП (ПП)"]
+    if _legacy_streamlit_allows_entrance_interior(st.session_state.user['id']):
+        price_options.append("Межкомнатные (БДК)")
+    if st.session_state.get('prices_choice') not in price_options:
+        st.session_state['prices_choice'] = price_options[0]
+    price_choice = st.radio("Прайс", price_options,
                              horizontal=True, key="prices_choice")
     if price_choice == "НГ ГРУПП (ПП)":
         price_page()
@@ -1348,8 +1394,8 @@ CALC_HELP_POPOVER_MD = {
   добавит сама (300×400мм видимого → 330×430мм в расчёте).
 - **Толщина металла** — только из фиксированного списка (0.8/1.0/1.2/1.4/1.5/1.8мм),
   свободный ввод не нужен, так и в реальном прокате.
-- **Вес** считается только для 1.2/1.4мм — на остальных толщинах будет «нет данных»,
-  это не ошибка.
+- **Вес** рассчитывается по площади двери и эффективной толщине металла; для толщин
+  между контрольными 1.2/1.4мм используется интерполяция.
 
 Полные наценки и формулы → «📖 Инструкция» → вкладка «🧯 Противопожарные».
 """,
@@ -1624,7 +1670,9 @@ def _ppw_paint_block(params):
             help="Доплата за нестандартный цвет — отдельным полем ниже, в % от стандартной "
                  "комплектации (обычно 0%, если цвет базовый).")
     with c2:
-        params['color_ral'] = st.text_input("Цвет покрытия (RAL)", value=params.get('color_ral', ''),
+        params['color_ral'] = st.text_input(
+            f"{'🟢' if (params.get('color_ral') or '').strip() else '🔴'} Цвет покрытия (RAL)",
+            value=params.get('color_ral', ''),
                                             placeholder="напр. 7035", key="calc_color_ral")
     params['paint_surcharge_pct'] = st.number_input(
         "Доплата за цвет/покрытие, %", min_value=0.0, value=float(params.get('paint_surcharge_pct', 0.0) or 0.0),
@@ -1644,7 +1692,8 @@ def _ppw_paint_block(params):
         bc1, bc2 = st.columns(2)
         with bc1:
             params['box_ral'] = st.text_input(
-                "RAL короба", value=params.get('box_ral', ''), placeholder="напр. 7035", key="pp_box_ral")
+                f"{'🟢' if (params.get('box_ral') or '').strip() else '🔴'} RAL короба",
+                value=params.get('box_ral', ''), placeholder="напр. 7035", key="pp_box_ral")
         with bc2:
             params['box_area_m2'] = st.number_input(
                 "Площадь короба, м²", min_value=0.0, value=float(params.get('box_area_m2', 0.0)),
@@ -1654,7 +1703,8 @@ def _ppw_paint_block(params):
             st.warning(f"⚠️ Площадь короба ({params['box_area_m2']:.2f} м²) больше общей площади "
                        f"двери ({total_area_m2:.2f} м²) — на полотно останется 0.")
         params['leaf_ral'] = st.text_input(
-            "RAL полотна", value=params.get('leaf_ral', ''), placeholder="напр. 9005", key="pp_leaf_ral")
+            f"{'🟢' if (params.get('leaf_ral') or '').strip() else '🔴'} RAL полотна",
+            value=params.get('leaf_ral', ''), placeholder="напр. 9005", key="pp_leaf_ral")
 
 
 def _ppw_screen_construction(params):
@@ -1665,14 +1715,15 @@ def _ppw_screen_construction(params):
     is_double = params['panels'] == 2
 
     with st.container(border=True):
-        st.markdown("**📐 Размеры**")
+        st.subheader("📐 Размеры")
         st.caption("0 — размер не вписан (проверяется перед расчётом). Реальный диапазон — в подсказке.")
         cols = st.columns(3 if is_double else 2)
         with cols[0]:
             # min_value=0 — 2026-10-25, решение пользователя: убраны стандартные
             # значения, 0 = «не заполнено» (реальный диапазон 600-2500 — в
             # подсказке и проверке заполненности, см. _pp_missing_fields).
-            params['width'] = st.number_input("Ширина, мм", 0, 2500, params['width'], step=10,
+            params['width'] = st.number_input(
+                f"{'🟢' if params['width'] else '🔴'} Ширина, мм", 0, 2500, params['width'], step=10,
                                               help="Размер по коробке. Рабочий диапазон 600-2500мм.",
                                               key="calc_width")
         with cols[1]:
@@ -1683,32 +1734,41 @@ def _ppw_screen_construction(params):
                 params['height'] = 2400
             if (st.session_state.get('calc_height') or 0) > 2400:
                 st.session_state['calc_height'] = 2400
-            params['height'] = st.number_input("Высота, мм", 0, 2400, params['height'], step=10,
+            params['height'] = st.number_input(
+                f"{'🟢' if params['height'] else '🔴'} Высота, мм", 0, 2400, params['height'], step=10,
                                                help="Размер по коробке. Рабочий диапазон 1400-2400мм — "
                                                     "по прайс-листу «НГ-ГРУПП» выше этой высоты позиций нет.",
                                                key="calc_height")
         if is_double:
             with cols[2]:
                 params['working_leaf_width'] = st.number_input(
-                    "Ширина основной створки, мм", 0, 2000, params['working_leaf_width'], step=10,
+                    f"{'🟢' if params['working_leaf_width'] else '🔴'} Ширина основной створки, мм",
+                    0, 2000, params['working_leaf_width'], step=10,
                     help="Ширина активного (рабочего) полотна — идёт в КП и наряд-заказ. "
                          "Рабочий диапазон 200-2000мм.",
                     key="calc_working_leaf_width")
 
     with st.container(border=True):
-        st.markdown("**🚪 Полотно и короб**")
-        oc1, oc2 = st.columns(2)
+        st.subheader("🚪 Открывание, порог и конструкция")
+        oc1, oc2, oc3 = st.columns([1, 1, 1.5])
         with oc1:
             opening_options = ['outer', 'inner']
             _pp_radio_required(
-                "Открывание", opening_options, params, 'opening',
+                "Тип открывания", opening_options, params, 'opening',
                 format_func=lambda x: '🚪 Наружное' if x == 'outer' else '🚪 Внутр.',
                 horizontal=True, help="Внутреннее открывание: +300₽ (однопольная) / +500₽ (двупольная)")
         with oc2:
             side_options = ['right', 'left']
             _pp_radio_required(
-                "Сторона петель", side_options, params, 'opening_side',
+                "Позиционирование", side_options, params, 'opening_side',
                 format_func=lambda x: '➡️ Правая' if x == 'right' else '⬅️ Левая', horizontal=True)
+        with oc3:
+            threshold_options = calc.threshold_options_for(params.get('pp_class'), params['panels'])
+            _pp_select_required(
+                "Порог", threshold_options, params, 'threshold',
+                format_func=lambda x: calc.THRESHOLD_LABELS.get(x, x),
+                help="Стандартный, 14 мм и транспортировочная полоса — 0 ₽. Авто и подготовка — по прайсу.",
+                key="calc_threshold_compact")
 
         mc1, mc2, mc3 = st.columns(3)
         with mc1:
@@ -1802,11 +1862,11 @@ def _ppw_screen_construction(params):
                     params['active_leaf_width'] = 900
 
     with st.container(border=True):
-        st.markdown("**🎨 Покрытие**")
+        st.subheader("🎨 Покрытие")
         _ppw_paint_block(params)
 
     with st.container(border=True):
-        st.markdown("**📏 Наличник**")
+        st.subheader("📏 Наличник и добор")
         cw1, cw2 = st.columns([1, 3])
         with cw1:
             params['with_nalichnik'] = st.checkbox("С наличником", value=params['with_nalichnik'],
@@ -1850,9 +1910,7 @@ def _ppw_screen_construction(params):
                 "Нижний, мм", 0, _nal_max, params.get('nalichnik_width_nizhniy', 0), step=5,
                 disabled=nd or not params.get('has_nizhnik', True),
                 help="Рабочий диапазон 40мм — макс.", key="calc_nalichnik_width_nizhniy")
-
-    with st.container(border=True):
-        st.markdown("**➕ Добор + наличник**")
+        st.caption("Добор")
         dc1, dc2 = st.columns(2)
         with dc1:
             params['dobor_mm'] = st.number_input(
@@ -1866,22 +1924,6 @@ def _ppw_screen_construction(params):
                                                        value=params.get('dobor_nonstand', False),
                                                        key="calc_dobor_nonstand")
 
-    with st.container(border=True):
-        st.markdown("**🚪 Порог**")
-        st.caption("В схеме файла отдельного листа нет — вид порога нужен для наряда и расчёта.")
-        # 2026-10-28 — решение пользователя: «все виды порога слить в основной
-        # список» — раньше было 2 отдельных выбора («Порог» + «Профиль порога»,
-        # второй появлялся только при «Порог»=«Стандартный»), теперь один
-        # список на все варианты (calc.THRESHOLDS/THRESHOLD_LABELS).
-        threshold_options = calc.threshold_options_for(params.get('pp_class'), params['panels'])
-        _pp_select_required(
-            "Порог", threshold_options, params, 'threshold',
-            format_func=lambda x: calc.THRESHOLD_LABELS.get(x, x),
-            help="Стандартный/Низкий/Транспортировочная полоса/Порог 14мм — обычный порог, "
-                 "0₽. Авто выпадающий: +1400₽ (1/2 ств.) / +5000₽ (ворота). Подготовка: "
-                 "+300₽ (1-пол.) / +600₽ (2-пол.). «Без порога» — порога физически нет, 0₽.")
-
-
 def _ppw_screen_hardware(params, custom_pp_hw_by_id):
     """Экран «Фурнитура» — лист «Блок X-2»: Замок, Ручки, Цилиндр (после
     ручек), Доводчик, Доп. замок. Каждая строка начинается с галочки «эта
@@ -1894,7 +1936,7 @@ def _ppw_screen_hardware(params, custom_pp_hw_by_id):
     «Доп. замок» убран для противопожарных (ei60/eis60)."""
     is_fire = params['door_type'] in ('ei60', 'eis60')
     with st.container(border=True):
-        st.markdown("**🔐 Фурнитура**")
+        st.subheader("🔐 Фурнитура")
 
         # --- Замок ---
         lock_on = st.checkbox(
@@ -2033,11 +2075,15 @@ def _ppw_glaze_fields(params, kt, kw, kh, kq, kf, ka, kfp, key_prefix):
             st.caption("Размер в свету:")
             gc1, gc2, gc3 = st.columns(3)
             with gc1:
-                params[kw] = st.number_input("Ширина, мм", 0, 2000, params.get(kw, 0), step=10,
+                params[kw] = st.number_input(
+                                             f"{'🟢' if params.get(kw, 0) and params.get(kh, 0) else '🔴'} Видимая ширина, мм",
+                                             0, 2000, params.get(kw, 0), step=10,
                                              help="+30мм к размеру для заказа (тех. зазор)",
                                              key=f"{key_prefix}_w")
             with gc2:
-                params[kh] = st.number_input("Высота, мм", 0, 3000, params.get(kh, 0), step=10,
+                params[kh] = st.number_input(
+                                             f"{'🟢' if params.get(kw, 0) and params.get(kh, 0) else '🔴'} Видимая высота, мм",
+                                             0, 3000, params.get(kh, 0), step=10,
                                              key=f"{key_prefix}_h")
             with gc3:
                 anchor_opts = list(_PP_ANCHOR_LABELS.keys())
@@ -2071,12 +2117,12 @@ def _ppw_screen_glazing(params, second_leaf=False):
         gc1, gc2 = st.columns(2)
         with gc1:
             with st.container(border=True):
-                st.markdown("**🪟 Основная створка**")
+                st.subheader("🪟 Основная створка")
                 _ppw_glaze_fields(params, 'glazing_type', 'glass_width', 'glass_height', 'glazing_qty',
                                   'frame', 'glass_anchor', 'frame_position', 'calc_glazing')
         with gc2:
             with st.container(border=True):
-                st.markdown("**🪟 Доп. створка**")
+                st.subheader("🪟 Доп. створка")
                 same = st.checkbox("= как у основной створки", value=params.get('_g2_same', True),
                                    key="calc_g2_same")
                 params['_g2_same'] = same
@@ -2095,12 +2141,12 @@ def _ppw_screen_glazing(params, second_leaf=False):
                                       'calc_glazing2')
     else:
         with st.container(border=True):
-            st.markdown("**🪟 Остекление полотна**")
+            st.subheader("🪟 Остекление полотна")
             _ppw_glaze_fields(params, 'glazing_type', 'glass_width', 'glass_height', 'glazing_qty',
                               'frame', 'glass_anchor', 'frame_position', 'calc_glazing')
 
     with st.container(border=True):
-        st.markdown("**Фрамуга над дверью**")
+        st.subheader("Фрамуга над дверью")
         st.caption("В схеме файла отдельного листа нет — оставлено, т.к. учитывается в расчёте.")
         framuga_options = list(calc.FRAMUGI.keys())
         params['framuga_type'] = st.selectbox(
@@ -2195,7 +2241,8 @@ def _ppw_screen_other(params):
     base_items = dict(params.get('base_items') or {})
 
     with st.container(border=True):
-        st.markdown("**🧱 База изделия** — входит по умолчанию, в цену не влияет, идёт в наряд")
+        st.subheader("🧱 База изделия")
+        st.caption("Входит по умолчанию, в цену не влияет, идёт в наряд")
         st.caption("Галочка снята — позиции нет вообще. Под пунктами с характеристикой из "
                    "«Базовой комплектации» — редактируемое поле (решение пользователя 2026-10-24).")
         bc1, bc2 = st.columns(2)
@@ -2221,7 +2268,7 @@ def _ppw_screen_other(params):
         params['base_items'] = base_items
 
     with st.container(border=True):
-        st.markdown("**🔲 Вент. решётка**")
+        st.subheader("🔲 Вент. решётка")
         params['vent_grilles'] = st.number_input(
             "Вент. решётки, шт.", 0, 10, params['vent_grilles'],
             help="2000₽/шт (станд) или 8100₽/м² (нестанд)", key="calc_vent_grilles")
@@ -2260,7 +2307,8 @@ def _ppw_screen_other(params):
     # их ветки в calculate_cost() удалены — не считаем дважды, если у старой
     # записи эти флаги остались True.
     with st.container(border=True):
-        st.markdown("**📦 Короб, упаковка, отбойник** _(в схеме X-4 нет — считает движок)_")
+        st.subheader("📦 Короб, упаковка, отбойник")
+        st.caption("В схеме X-4 нет — учитывается в расчёте")
         b1, b2 = st.columns(2)
         with b1:
             params['disassemblable_box'] = st.checkbox("Разборная коробка", help="+3000₽",
@@ -2356,7 +2404,7 @@ def calculator_page_legacy():
 
         # --- Тип и размер (+ быстрый выбор позиции из прайса) ---
         with st.container(border=True):
-            st.markdown("**📐 Конструкция**")
+            st.subheader("📐 Конструкция")
 
             positions = get_price_list_positions()
             c_pick, c_pick_btn = st.columns([4, 1])
@@ -3129,13 +3177,14 @@ def _pp_result_column(params):
     _checklist = _pp_checklist(params)
     _missing = [label for label, filled in _checklist if not filled]
     if _missing:
-        st.warning(f"⚠️ Заполнено {len(_checklist) - len(_missing)} из {len(_checklist)} — "
-                   f"«Рассчитать» заблокирована, пока не заполнено всё.")
-        with st.expander(f"📋 Не заполнено ({len(_missing)})", expanded=True):
-            for label in _missing:
-                st.markdown(f"- ❌ {label}")
+        st.warning(f"Заполнено {len(_checklist) - len(_missing)} из {len(_checklist)} — "
+                   f"расчёт станет доступен, когда все обязательные поля будут заполнены.")
     else:
         st.caption(f"✅ Заполнено {len(_checklist)} из {len(_checklist)}")
+    status_cols = st.columns(2)
+    for index, (label, filled) in enumerate(_checklist):
+        with status_cols[index % 2]:
+            st.caption(f"{'🟢' if filled else '🔴'} {label}")
 
     has_result = 'last_result' in st.session_state
     # Решение пользователя 2026-10-25: добавлена возможность СКРЫТЬ блок
@@ -3402,7 +3451,7 @@ def calculator_page():
     if PP_CLASSES[cls].get('components_only'):
         params['pp_variant'] = params.get('pp_variant') or 'single'
         _pp_apply_class_variant(params)
-        col_form, col_result = st.columns([3, 2])
+        col_form, col_result = st.columns([4, 2])
         with col_form:
             st.info("Комплектующие — позиция без двери. Добавьте нужные позиции ниже.")
             with st.container(border=True):
@@ -3423,7 +3472,7 @@ def calculator_page():
         st.warning("⚠️ Для этого класса нет прайс-модели — расчёт предварительный, "
                    "требует индивидуального просчёта технологом.")
 
-    col_form, col_result = st.columns([3, 2])
+    col_form, col_result = st.columns([4, 2])
     with col_form:
         screens = ["📐 Конструктив", "🔐 Фурнитура"] + (["🪟 Остекление"] if has_glazing_tab else []) + ["🛠 Прочее"]
         if st.session_state.get('calc_pp_screen') not in screens:
@@ -7093,7 +7142,12 @@ def order_detail_page():
         _render_kp_draft_editor()
 
     elif section == SECTION_CALC:
-        calc_choice = st.radio("Калькулятор", ["Противопожарная", "Входная", "Межкомнатная"],
+        calculator_options = ["Противопожарная"]
+        if _legacy_streamlit_allows_entrance_interior(user['id']):
+            calculator_options.extend(["Входная", "Межкомнатная"])
+        if st.session_state.get('order_calc_choice') not in calculator_options:
+            st.session_state['order_calc_choice'] = calculator_options[0]
+        calc_choice = st.radio("Калькулятор", calculator_options,
                                 horizontal=True, key="order_calc_choice", label_visibility="collapsed")
         if calc_choice == "Противопожарная":
             calculator_page()
@@ -8327,7 +8381,7 @@ def naryad_page():
     with c1:
         st.markdown("**Основные**")
         st.caption("Зафиксировано просчётом — поменять можно только в КП/калькуляторе")
-        st.write(f"Сторона открывания: **{auto.get('side', '')}**")
+        st.write(f"Тип открывания: **{auto.get('side', '')}**")
         st.write(f"Позиционирование: **{auto.get('positioning', '')}**")
         st.write(f"Противосъёмы: **{auto.get('antisjem', '')}**")
 
@@ -8358,14 +8412,19 @@ def naryad_page():
         # и текст наряда, и картинку схемы, с потолком по типоразмеру позиции.
         glazing_fixed_size = calc.GLAZING_FIXED_SIZE.get(params.get('glazing_type'))
         is_round = params.get('glazing_type') == 'pp_round_d400'
+        _is_per_unit = params.get('glazing_type') in _PP_GLAZING_PER_UNIT
+        _visible_w_default = params.get('glass_width') or (
+            max(int(auto.get('glass_w', 0) or 0) - (0 if _is_per_unit else calc.GLASS_TECH_GAP), 0))
+        _visible_h_default = params.get('glass_height') or (
+            max(int(auto.get('glass_h', 0) or 0) - (0 if _is_per_unit else calc.GLASS_TECH_GAP), 0))
         c1, c2, c3, c4 = st.columns(4)
         with c1:
             editable['glass_formula'] = st.text_input("Формула стекла", value=auto.get('glass_formula', ''))
         with c2:
             max_h = glazing_fixed_size[1] if glazing_fixed_size else 3000
             editable['glass_h'] = _capped_num_input(
-                "Диаметр стекла, мм" if is_round else "Высота стекла, мм",
-                "naryad_editable_glass_h", max_h, auto.get('glass_h', 0),
+                "Диаметр / видимая высота, мм" if is_round else "Видимая высота, мм",
+                "naryad_editable_glass_h", max_h, _visible_h_default,
                 help=f"не более {max_h} мм — зашито в типе позиции" if glazing_fixed_size else None)
         with c3:
             if is_round:
@@ -8374,7 +8433,7 @@ def naryad_page():
             else:
                 max_w = glazing_fixed_size[0] if glazing_fixed_size else 2000
                 editable['glass_w'] = _capped_num_input(
-                    "Ширина стекла, мм", "naryad_editable_glass_w", max_w, auto.get('glass_w', 0),
+                    "Видимая ширина, мм", "naryad_editable_glass_w", max_w, _visible_w_default,
                     help=f"не более {max_w} мм — зашито в типе позиции" if glazing_fixed_size else None)
         with c4:
             editable['frame_type'] = st.selectbox("Тип рамки", ['плоская', 'объемная'],
@@ -8383,6 +8442,14 @@ def naryad_page():
         # синхронизируем с params, чтобы схема рисовала ровно то же стекло, что уходит в текст наряда
         params['glass_width'] = editable['glass_w']
         params['glass_height'] = editable['glass_h']
+        if not _is_per_unit and editable['glass_w'] and editable['glass_h']:
+            _actual_glass = calc.calculate_glass_order_size(editable['glass_w'], editable['glass_h'])
+            # В Excel пойдут фактические габариты заказа; схема выше строится
+            # по исходным видимым размерам из params.
+            editable['glass_w'] = _actual_glass['order_w']
+            editable['glass_h'] = _actual_glass['order_h']
+            st.caption(f"В наряд уйдёт фактический размер: **{_actual_glass['order_w']}×"
+                       f"{_actual_glass['order_h']} мм** (+{calc.GLASS_TECH_GAP} мм по ширине и высоте)")
 
     # --- Схема полотна: авто-раскладка + ручная коррекция ---
     st.divider()
@@ -9992,6 +10059,9 @@ def steklo_sales_order_page():
 # ИНСТРУКЦИЯ
 # ============================================================================
 def instruction_page():
+    if not db.get_user_company_access(st.session_state.user['id'], 'entrance_interior'):
+        st.error("Раздел доступен только сотрудникам компании входных и межкомнатных дверей")
+        return
     st.title("📖 Инструкция")
 
     tab_basics, tab_process, tab_pp, tab_metal, tab_interior, tab_docs = st.tabs([
@@ -10385,6 +10455,9 @@ def _kb_download_button(kind, label):
 
 
 def knowledge_base_page():
+    if not db.get_user_company_access(st.session_state.user['id'], 'entrance_interior'):
+        st.error("Раздел доступен только сотрудникам компании входных и межкомнатных дверей")
+        return
     st.title("📚 База знаний")
     st.caption("Технологические регламенты производства — как физически делается дверь на "
                "производстве (не путать с «Инструкцией», там про то, как считать цену).")
@@ -10683,6 +10756,7 @@ def _naryad_save_layout(edited_var_df, edited_auto_df, user_id):
 # ============================================================================
 def admin_page():
     st.title("👥 Управление системой")
+    has_entrance_interior_access = _legacy_streamlit_allows_entrance_interior(st.session_state.user['id'])
 
     # Оверрайды применяются здесь тоже (не только на страницах калькуляторов) —
     # иначе вкладки цен показывали бы устаревшие значения, если админ зашёл
@@ -10700,7 +10774,12 @@ def admin_page():
     # причина, что и на странице заказа (см. docstring order_detail_page).
     ADMIN_TABS = ["👤 Пользователи", "📖 Справочник", "📊 История изменений",
                   "🔧 Составы дверей (межкомнатка)", "📥 Импорт цен (1С)", "🏭 Шаблон наряда"]
-    admin_tab = st.radio("Раздел", ADMIN_TABS, horizontal=True, key="admin_tab",
+    visible_admin_tabs = ADMIN_TABS if has_entrance_interior_access else [
+        ADMIN_TABS[0], ADMIN_TABS[1], ADMIN_TABS[2], ADMIN_TABS[5]
+    ]
+    if st.session_state.get('admin_tab') not in visible_admin_tabs:
+        st.session_state['admin_tab'] = visible_admin_tabs[0]
+    admin_tab = st.radio("Раздел", visible_admin_tabs, horizontal=True, key="admin_tab",
                          label_visibility="collapsed")
 
     # ========================================================================
@@ -10708,7 +10787,10 @@ def admin_page():
     # ========================================================================
     if admin_tab == ADMIN_TABS[0]:
         st.subheader("Список пользователей")
-        users = db.get_all_users()
+        users = [
+            u for u in db.get_all_users()
+            if [company['code'] for company in db.get_user_companies(u['id'])] == ['fire_doors']
+        ]
 
         rows = []
         for u in users:
@@ -10784,7 +10866,12 @@ def admin_page():
         st.subheader("📖 Справочник")
         st.caption("Материалы, трудозатраты, комплектующие и нестандартная фурнитура — "
                    "всё в одном месте, по модулям.")
-        ref_module = st.radio("Модуль", ["Входные", "Межкомнатка", "ПП", "Общее", "Bitrix24"],
+        ref_modules = ["ПП", "Bitrix24"]
+        if has_entrance_interior_access:
+            ref_modules = ["Входные", "Межкомнатка", "ПП", "Общее", "Bitrix24"]
+        if st.session_state.get('ref_module_switch') not in ref_modules:
+            st.session_state['ref_module_switch'] = ref_modules[0]
+        ref_module = st.radio("Модуль", ref_modules,
                                horizontal=True, key="ref_module_switch")
 
         if ref_module == "Входные":
@@ -11046,30 +11133,31 @@ def admin_page():
                          'Было': h['old_value'], 'Стало': h['new_value'],
                          'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
                          'Кто': h['user_name'] or 'Система'})
-        for h in db.get_metal_price_history(limit=100):
-            rows.append({'Дата': h['changed_at'][:16], 'Система': 'Входные',
-                         'Параметр': metal_labels.get(h['key'], h['key']),
-                         'Было': h['old_value'], 'Стало': h['new_value'],
-                         'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
-                         'Кто': h['changed_by_name'] or 'Система'})
-        for h in db.get_interior_price_history(limit=100):
-            rows.append({'Дата': h['changed_at'][:16], 'Система': 'Межкомнатка',
-                         'Параметр': interior_labels.get(h['key'], h['key']),
-                         'Было': h['old_value'], 'Стало': h['new_value'],
-                         'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
-                         'Кто': h['changed_by_name'] or 'Система'})
-        for h in db.get_shared_material_history(limit=100):
-            rows.append({'Дата': h['changed_at'][:16], 'Система': 'Общее (материалы)',
-                         'Параметр': shared_mdf_labels.get(h['key'], h['key']),
-                         'Было': h['old_value'], 'Стало': h['new_value'],
-                         'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
-                         'Кто': h['changed_by_name'] or 'Система'})
-        for h in db.get_interior_catalog_history(limit=100):
-            rows.append({'Дата': h['changed_at'][:16], 'Система': 'Межкомнатка (каталог)',
-                         'Параметр': interior_catalog_labels.get(h['key'], h['key']),
-                         'Было': h['old_value'], 'Стало': h['new_value'],
-                         'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
-                         'Кто': h['changed_by_name'] or 'Система'})
+        if has_entrance_interior_access:
+            for h in db.get_metal_price_history(limit=100):
+                rows.append({'Дата': h['changed_at'][:16], 'Система': 'Входные',
+                             'Параметр': metal_labels.get(h['key'], h['key']),
+                             'Было': h['old_value'], 'Стало': h['new_value'],
+                             'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
+                             'Кто': h['changed_by_name'] or 'Система'})
+            for h in db.get_interior_price_history(limit=100):
+                rows.append({'Дата': h['changed_at'][:16], 'Система': 'Межкомнатка',
+                             'Параметр': interior_labels.get(h['key'], h['key']),
+                             'Было': h['old_value'], 'Стало': h['new_value'],
+                             'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
+                             'Кто': h['changed_by_name'] or 'Система'})
+            for h in db.get_shared_material_history(limit=100):
+                rows.append({'Дата': h['changed_at'][:16], 'Система': 'Общее (материалы)',
+                             'Параметр': shared_mdf_labels.get(h['key'], h['key']),
+                             'Было': h['old_value'], 'Стало': h['new_value'],
+                             'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
+                             'Кто': h['changed_by_name'] or 'Система'})
+            for h in db.get_interior_catalog_history(limit=100):
+                rows.append({'Дата': h['changed_at'][:16], 'Система': 'Межкомнатка (каталог)',
+                             'Параметр': interior_catalog_labels.get(h['key'], h['key']),
+                             'Было': h['old_value'], 'Стало': h['new_value'],
+                             'Изменение': f"{h['new_value'] - h['old_value']:+.2f}",
+                             'Кто': h['changed_by_name'] or 'Система'})
 
         if not rows:
             st.info("📭 История пуста")
@@ -11383,6 +11471,12 @@ if 'logged_in' not in st.session_state:
     st.session_state.logged_in = False
 
 if st.session_state.logged_in:
-    main_app()
+    session_user = st.session_state.get('user') or {}
+    if db.get_user_company_access(session_user.get('id'), db.FIRE_COMPANY_CODE):
+        main_app()
+    else:
+        st.session_state.clear()
+        st.error("Доступ к этому рабочему контуру больше не назначен. Войдите под учётной записью с доступом.")
+        login_page()
 else:
     login_page()

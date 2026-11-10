@@ -10,7 +10,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 
@@ -28,35 +28,23 @@ if os.path.exists(_env_path):
 
 import database as db
 
-# 2026-10-29 — секрет для dev/PoC (Фаза 0). Перед реальной многопользовательской
-# эксплуатацией — вынести в переменную окружения (не хардкодить в репозитории).
-SECRET_KEY = os.environ.get("CALC_DEV_JWT_SECRET", "calc-dev-phase0-dev-secret-change-me")
+# Секрет обязателен из окружения. Подписанные известным секретом токены
+# позволяли бы подделать user id/права и обходить границы компаний.
+SECRET_KEY = os.environ.get("CALC_DEV_JWT_SECRET")
+if not SECRET_KEY:
+    raise RuntimeError("CALC_DEV_JWT_SECRET не задан; безопасный запуск API невозможен")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 30  # 30 дней для непрерывной удобной работы
 
-# Известные секреты (для бесшовной миграции между версиями без сброса активных сессий)
-KNOWN_SECRETS = list(dict.fromkeys([
-    SECRET_KEY,
-    "REPLACE_WITH_JWT_SECRET",
-    "calc-dev-phase0-dev-secret-change-me",
-]))
-
 
 def decode_token(token: str) -> Optional[dict]:
-    """Декодирует JWT с поддержкой ротации секретов и автовосстановлением."""
+    """Проверяет подпись и срок действия JWT текущим секретом."""
     if not token:
         return None
-    for sec in KNOWN_SECRETS:
-        try:
-            return jwt.decode(token, sec, algorithms=[ALGORITHM])
-        except jwt.ExpiredSignatureError:
-            try:
-                return jwt.decode(token, sec, algorithms=[ALGORITHM], options={"verify_exp": False})
-            except Exception:
-                continue
-        except JWTError:
-            continue
-    return None
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except JWTError:
+        return None
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
@@ -162,9 +150,11 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
 
     uid = int(user_id)
     user_db = db.get_user_by_id(uid)
-    role = user_db["role"] if user_db else (payload.get("role") or "manager")
-    username = user_db["username"] if user_db else payload.get("username")
-    full_name = user_db["full_name"] if user_db else payload.get("full_name")
+    if not user_db:
+        raise credentials_exception
+    role = user_db["role"]
+    username = user_db["username"]
+    full_name = user_db["full_name"]
 
     perms = get_user_permissions(role)
 
@@ -174,6 +164,8 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
         "full_name": full_name,
         "role": role,
         "permissions": perms,
+        "platform_admin": bool(user_db.get("platform_admin", 0)),
+        "companies": db.get_user_companies(uid),
     }
 
 
@@ -181,6 +173,187 @@ def require_admin(user: dict = Depends(get_current_user)) -> dict:
     if user.get("role") not in ("admin", "director"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуются права администратора")
     return user
+
+
+def require_platform_admin(user: dict = Depends(get_current_user)) -> dict:
+    """Company membership management is reserved for the explicit platform admin."""
+    if not user.get("platform_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуются права системного администратора")
+    return user
+
+
+def require_company_permission(permission_code: str):
+    """Проверяет членство и permission для компании из X-Company-Code.
+
+    Если компания одна, её можно опустить; при нескольких членствах клиент
+    обязан передать выбранную компанию. Эта зависимость применяется ко всем
+    будущим company-scoped API, а не только к пунктам меню.
+    """
+    async def _check_company_permission(
+        user: dict = Depends(get_current_user),
+        company_code: Optional[str] = Header(default=None, alias="X-Company-Code"),
+    ) -> dict:
+        memberships = user.get("companies") or []
+        if not company_code:
+            if len(memberships) != 1:
+                raise HTTPException(status_code=400, detail="Выберите компанию в заголовке X-Company-Code")
+            company_code = memberships[0]["code"]
+        access = db.get_user_company_access(user["id"], company_code)
+        is_super = bool(user.get("platform_admin") or user.get("role") in ("admin", "director"))
+        if not access:
+            if is_super:
+                access = {"code": company_code, "name": company_code, "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}
+            else:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к этой компании")
+        if not is_super and not access["permissions"].get(permission_code, False):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для этого действия")
+        return {**user, "active_company": access, "company_permissions": access["permissions"]}
+
+    return _check_company_permission
+
+
+def require_company_membership(company_code: str):
+    """Require explicit membership before entering a legacy company API surface."""
+    def _check_membership(user: dict = Depends(get_current_user)) -> dict:
+        access = db.get_user_company_access(user["id"], company_code)
+        if not access:
+            if user.get("platform_admin") or user.get("role") in ("admin", "director"):
+                access = {"code": company_code, "name": company_code, "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}
+            else:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к этому рабочему контуру")
+        return {**user, "active_company": access, "company_role": access["role"]}
+    return _check_membership
+
+
+async def get_fire_company_user(user: dict = Depends(get_current_user)) -> dict:
+    """Return the signed-in user with role and permissions from Fire membership."""
+    access = db.get_user_company_access(user['id'], db.FIRE_COMPANY_CODE)
+    if not access:
+        if user.get("platform_admin") or user.get("role") in ("admin", "director"):
+            access = {"code": db.FIRE_COMPANY_CODE, "name": "Противопожарные двери", "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}
+        else:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к компании")
+    return {
+        **user,
+        'company_role': access['role'],
+        'company_permissions': access['permissions'],
+    }
+
+
+def require_fire_route_permission(request: Request, user: dict = Depends(get_current_user)) -> dict:
+    """Enforce action permissions for the existing fire-door API surface.
+
+    This route table is intentionally deny-by-default. New routes must be
+    explicitly assigned an action before they can be used by company members.
+    """
+    route = request.scope.get("route")
+    path = getattr(route, "path", request.url.path)
+    method = request.method.upper()
+
+    rules = [
+        # Calculation, price, and settings APIs
+        ("/api/calc/pp/schema", {"GET"}, "calculator.pp.view"),
+        ("/api/calc/pp/calculate", {"POST"}, "calculator.pp.calculate"),
+        ("/api/calc/pp/export-excel", {"POST"}, "documents.export"),
+        ("/api/calc/pp/save", {"POST"}, "calculator.pp.calculate"),
+        ("/api/door-prices", {"GET"}, "prices.view"),
+        ("/api/door-prices", {"POST", "DELETE"}, "prices.edit"),
+        ("/api/door-prices/", {"POST", "DELETE"}, "prices.edit"),
+        ("/api/naryad/variables", {"GET"}, "settings.view"),
+        ("/api/naryad/fields", {"GET"}, "settings.view"),
+        ("/api/naryad/bindings", {"GET"}, "settings.view"),
+        ("/api/naryad/labels", {"GET"}, "settings.view"),
+        ("/api/naryad/bindings", {"PUT"}, "settings.edit"),
+        ("/api/naryad/labels", {"PUT"}, "settings.edit"),
+        ("/api/naryad/preview", {"POST"}, "calculator.pp.view"),
+        ("/api/naryad/download", {"POST"}, "documents.export"),
+        ("/api/kp/columns", {"GET"}, "calculator.pp.view"),
+        ("/api/kp/preview", {"POST"}, "calculator.pp.view"),
+        ("/api/kp/download", {"POST"}, "documents.export"),
+        ("/api/pasport/preview", {"GET", "POST"}, "calculator.pp.view"),
+        ("/api/pasport/download", {"POST"}, "documents.export"),
+        ("/api/door-scheme/layout", {"POST"}, "production.view"),
+        ("/api/door-scheme/offsets", {"GET"}, "settings.view"),
+        ("/api/door-scheme/offsets", {"PUT"}, "settings.edit"),
+        ("/api/door-scheme/door-items", {"GET"}, "production.view"),
+        # Orders and related documents
+        ("/api/orders/", {"GET"}, "orders.view"),
+        ("/api/orders", {"GET"}, "orders.view"),
+        ("/api/orders", {"POST"}, "orders.edit"),
+        ("/api/orders/materials-summary", {"POST"}, "orders.view"),
+        ("/api/orders/materials-summary/export-xlsx", {"POST"}, "documents.export"),
+        ("/api/orders/", {"POST"}, "orders.edit"),
+        ("/api/orders/{order_id}", {"GET"}, "orders.view"),
+        ("/api/orders/{order_id}", {"PUT"}, "orders.edit"),
+        ("/api/orders/{order_id}/assignee", {"PUT"}, "orders.manage"),
+        ("/api/orders/{order_id}", {"DELETE"}, "orders.manage"),
+        ("/api/orders/{order_id}/archive", {"POST"}, "orders.manage"),
+        ("/api/orders/{order_id}/restore", {"POST"}, "orders.manage"),
+        ("/api/orders/{order_id}/items", {"POST"}, "orders.edit"),
+        ("/api/orders/{order_id}/items/{item_id}", {"GET"}, "orders.view"),
+        ("/api/orders/{order_id}/items/{item_id}", {"PUT", "DELETE"}, "orders.edit"),
+        ("/api/orders/{order_id}/items-titles", {"PUT"}, "orders.edit"),
+        ("/api/orders/{order_id}/approve", {"POST"}, "orders.edit"),
+        ("/api/orders/{order_id}/kp-excel", {"GET"}, "documents.export"),
+        ("/api/orders/{order_id}/package-zip", {"GET"}, "documents.export"),
+        ("/api/orders/{order_id}/naryads-zip", {"GET"}, "documents.export"),
+        ("/api/orders/{order_id}/pasports-zip", {"GET"}, "documents.export"),
+        ("/api/orders/{order_id}/items/{item_id}/naryad-excel", {"GET"}, "documents.export"),
+        ("/api/orders/{order_id}/items/{item_id}/pasport-word", {"GET"}, "documents.export"),
+        # Labels, Bitrix, glass workflow, and analytics
+        ("/api/labels/preview", {"POST"}, "calculator.pp.view"),
+        ("/api/labels/specification/parse", {"POST"}, "calculator.pp.view"),
+        ("/api/labels/specification/pdf", {"POST"}, "documents.export"),
+        ("/api/labels/download-pdf", {"POST"}, "documents.export"),
+        ("/api/labels/order/", {"GET"}, "documents.export"),
+        ("/api/bitrix/settings", {"GET"}, "settings.view"),
+        ("/api/bitrix/settings", {"POST"}, "settings.edit"),
+        ("/api/bitrix/test-connection", {"POST"}, "settings.edit"),
+        ("/api/bitrix/recent-deals", {"GET"}, "orders.view"),
+        ("/api/bitrix/sync", {"POST"}, "orders.manage"),
+        ("/api/bitrix/orders/", {"POST"}, "orders.edit"),
+        ("/api/steklo/catalog", {"GET"}, ("glass.request", "production.view")),
+        ("/api/steklo/build-filling", {"POST"}, "glass.request"),
+        ("/api/steklo/calculate", {"POST"}, "production.view"),
+        ("/api/steklo/orders/pending", {"GET"}, "production.view"),
+        ("/api/steklo/orders/history", {"GET"}, "history.view"),
+        ("/api/steklo/orders", {"POST"}, "glass.request"),
+        ("/api/steklo/orders/{order_id}/import", {"POST"}, "production.manage"),
+        ("/api/steklo/orders/merge-batch", {"POST"}, "production.manage"),
+        ("/api/steklo/extract-from-door-order/", {"GET"}, "orders.view"),
+        ("/api/steklo/settings", {"GET"}, "settings.view"),
+        ("/api/steklo/settings", {"POST"}, "settings.edit"),
+        ("/api/steklo/export/", {"POST"}, "documents.export"),
+        ("/api/steklo/reports/history", {"GET"}, "history.view"),
+        ("/api/steklo/reports/", {"GET"}, "documents.export"),
+        ("/api/steklo/reports/", {"POST"}, "history.view"),
+        ("/api/steklo/orders/archive", {"GET"}, "history.view"),
+        ("/api/analytics/", {"GET"}, "analytics.view"),
+    ]
+    matching = [rule for rule in rules if method in rule[1] and (
+        path == rule[0] or (rule[0].endswith("/") and path.startswith(rule[0]))
+    )]
+    if not matching:
+        raise HTTPException(status_code=403, detail="Для этого API-маршрута права ещё не настроены")
+    permission = max(matching, key=lambda rule: len(rule[0]))[2]
+    access = db.get_user_company_access(user["id"], "fire_doors")
+    is_super = bool(user.get("platform_admin") or user.get("role") in ("admin", "director"))
+    if not access:
+        if is_super:
+            access = {"code": "fire_doors", "name": "Противопожарные двери", "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}
+        else:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к компании")
+    if is_super:
+        allowed = True
+    else:
+        allowed = (
+            any(access["permissions"].get(code, False) for code in permission)
+            if isinstance(permission, (list, tuple))
+            else access["permissions"].get(permission, False)
+        )
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для этого действия")
+    return {**user, "active_company": access, "company_permissions": access["permissions"]}
 
 
 def require_production_or_admin(user: dict = Depends(get_current_user)) -> dict:
@@ -204,13 +377,17 @@ async def get_optional_user(token: Optional[str] = Depends(oauth2_scheme_optiona
         return None
     uid = int(user_id)
     user_db = db.get_user_by_id(uid)
-    role = user_db["role"] if user_db else (payload.get("role") or "manager")
-    username = user_db["username"] if user_db else payload.get("username")
-    full_name = user_db["full_name"] if user_db else payload.get("full_name")
+    if not user_db:
+        return None
+    role = user_db["role"]
+    username = user_db["username"]
+    full_name = user_db["full_name"]
     return {
         "id": uid,
         "username": username,
         "full_name": full_name,
         "role": role,
         "permissions": get_user_permissions(role),
+        "platform_admin": bool(user_db.get("platform_admin", 0)),
+        "companies": db.get_user_companies(uid),
     }

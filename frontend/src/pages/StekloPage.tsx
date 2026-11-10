@@ -57,7 +57,14 @@ const { Title, Text, Paragraph } = Typography
 
 export default function StekloPage() {
   const [searchParams] = useSearchParams()
-  const [activeTab, setActiveTab] = useState('sales')
+  const [activeTab, setActiveTab] = useState(() => {
+    const access = getCurrentUser()?.companies?.find((company: any) => company.code === 'fire_doors')
+    const permissions = access?.permissions || {}
+    return permissions['glass.request'] ? 'sales'
+      : permissions['production.view'] ? 'production'
+        : permissions['history.view'] ? 'history'
+          : 'settings'
+  })
   const [loading, setLoading] = useState(false)
   const [catalog, setCatalog] = useState<StekloCatalog | null>(null)
 
@@ -85,8 +92,12 @@ export default function StekloPage() {
 
   // Текущий пользователь и права доступа
   const [currentUser] = useState<any>(getCurrentUser())
-  const isManager = currentUser?.role === 'manager'
-  const canViewProdCalc = currentUser?.permissions?.view_prod_calc ?? !isManager
+  const stekloCompany = currentUser?.companies?.find((company: any) => company.code === 'fire_doors')
+  const hasStekloPermission = (permission: string) => !!stekloCompany?.permissions?.[permission]
+  const canRequestGlass = hasStekloPermission('glass.request')
+  const canViewProdCalc = hasStekloPermission('production.view')
+  const canViewHistory = hasStekloPermission('history.view')
+  const canViewSettings = hasStekloPermission('settings.view')
 
   // --- Состояние вкладки «Калькулятор (Производство)» ---
   const [pendingOrders, setPendingOrders] = useState<any[]>([])
@@ -133,12 +144,16 @@ export default function StekloPage() {
   const loadInitialData = async () => {
     setLoading(true)
     try {
-      const cat = await stekloApi.getCatalog()
-      setCatalog(cat)
-      await loadPendingOrders()
-      await loadSettings()
-      await loadReportsHistory()
-      await loadOrdersArchive()
+      if (canRequestGlass || canViewProdCalc) {
+        const cat = await stekloApi.getCatalog()
+        setCatalog(cat)
+      }
+      if (canViewProdCalc) await loadPendingOrders()
+      if (canViewSettings) await loadSettings()
+      if (canViewHistory) {
+        await loadReportsHistory()
+        await loadOrdersArchive()
+      }
     } catch (err: any) {
       message.error('Ошибка загрузки данных стеклопакетов: ' + (err.response?.data?.detail || err.message))
     } finally {
@@ -190,6 +205,7 @@ export default function StekloPage() {
   }
 
   useEffect(() => {
+    if (!canRequestGlass || !hasStekloPermission('orders.view')) return
     const doorOrderId = searchParams.get('order_id')
     if (doorOrderId) {
       const oid = Number(doorOrderId)
@@ -207,7 +223,7 @@ export default function StekloPage() {
     loadInitialData()
     // Восстановление рабочего расчёта при перезагрузке страницы
     const saved = localStorage.getItem('steklo_prod_rows')
-    if (saved) {
+    if (canViewProdCalc && saved) {
       try {
         const parsed = JSON.parse(saved)
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -230,7 +246,7 @@ export default function StekloPage() {
 
   // Обновление формулы при изменении параметров конструктора
   useEffect(() => {
-    if (!catalog) return
+    if (!catalog || !canRequestGlass) return
     const updateFormula = async () => {
       try {
         const res = await stekloApi.buildFilling({
@@ -1914,7 +1930,7 @@ export default function StekloPage() {
   }
 
   const tabItems = [
-    {
+    ...(canRequestGlass ? [{
       key: 'sales',
       label: (
         <span>
@@ -1922,7 +1938,7 @@ export default function StekloPage() {
         </span>
       ),
       children: renderSalesTab(),
-    },
+    }] : []),
     ...(canViewProdCalc
       ? [
           {
@@ -1944,6 +1960,10 @@ export default function StekloPage() {
             ),
             children: renderLayoutTab(),
           },
+        ]
+      : []),
+    ...(canViewHistory
+      ? [
           {
             key: 'history',
             label: (
@@ -1953,6 +1973,10 @@ export default function StekloPage() {
             ),
             children: renderHistoryTab(),
           },
+        ]
+      : []),
+    ...(canViewSettings
+      ? [
           {
             key: 'settings',
             label: (
