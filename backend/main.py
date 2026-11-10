@@ -47,6 +47,7 @@ from backend.routers import (
     naryad,
     orders,
     pasport,
+    planning,
     steklo,
 )
 
@@ -80,6 +81,7 @@ app.include_router(steklo.router, dependencies=_fire_company_access)
 app.include_router(door_prices.router, dependencies=_fire_company_access)
 app.include_router(bitrix.router, dependencies=_fire_company_access)
 app.include_router(analytics.router, dependencies=_fire_company_access)
+app.include_router(planning.router, dependencies=_fire_company_access)
 
 
 class LoginResponse(BaseModel):

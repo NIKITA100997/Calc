@@ -13,9 +13,11 @@ import {
   MenuOutlined,
   CloseOutlined,
   TagOutlined,
+  CalendarOutlined,
 } from '@ant-design/icons'
 import { authApi, type User } from './api'
 
+const ProductionPlanningPage = lazy(() => import('./pages/ProductionPlanningPage'))
 const DoorSchemeEditorPage = lazy(() => import('./pages/DoorSchemeEditorPage'))
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const NaryadEditorPage = lazy(() => import('./pages/NaryadEditorPage'))
@@ -134,6 +136,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   // Show only modules permitted by the active Fire company membership.
   let navItems: { path: string; label: string; icon: React.ReactNode }[] = []
   if (hasFirePermission('orders.view', currentUser)) navItems.push({ path: '/orders', label: isManager ? '📁 Заказы клиентов' : 'Заказы и партии', icon: <ShoppingOutlined /> })
+  if (hasFirePermission('orders.view', currentUser) || hasFirePermission('production.view', currentUser)) navItems.push({ path: '/planning', label: '📅 График цеха', icon: <CalendarOutlined /> })
   if (hasFirePermission('calculator.pp.view', currentUser)) navItems.push({ path: '/calculator', label: 'Калькулятор ПП', icon: <FireOutlined /> })
   if (hasFirePermission('calculator.pp.view', currentUser)) navItems.push({ path: '/quick-labels', label: 'Быстрые этикетки', icon: <TagOutlined /> })
   if (hasEntrancePermission('calculator.entrance.view', currentUser)) navItems.push({ path: '/calculator/entrance', label: 'Калькулятор входных дверей', icon: <CalculatorOutlined /> })
@@ -272,6 +275,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Suspense fallback={pageLoader}><LoginPage /></Suspense>} />
       <Route path="/orders" element={<FirePermissionGate permission="orders.view"><OrdersPage /></FirePermissionGate>} />
+      <Route path="/planning" element={<FirePermissionGate permission="orders.view"><Suspense fallback={pageLoader}><ProductionPlanningPage /></Suspense></FirePermissionGate>} />
       <Route path="/calculator" element={<FirePermissionGate permission="calculator.pp.view"><PPCalculatorPage /></FirePermissionGate>} />
       <Route path="/quick-labels" element={<FirePermissionGate permission="calculator.pp.view"><QuickLabelsPage /></FirePermissionGate>} />
       <Route path="/calculator/entrance" element={<EntrancePermissionGate permission="calculator.entrance.view"><EntranceCalculatorPage /></EntrancePermissionGate>} />

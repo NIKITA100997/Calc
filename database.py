@@ -802,6 +802,31 @@ def init_db():
                 (legacy_owner_migration,),
             )
 
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS production_schedule (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                order_item_id INTEGER NOT NULL,
+                schedule_date TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                notes TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                company_code TEXT NOT NULL DEFAULT 'fire_doors',
+                FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+                FOREIGN KEY (order_item_id) REFERENCES order_items(id) ON DELETE CASCADE
+            )
+        ''')
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS production_daily_capacity (
+                date TEXT PRIMARY KEY,
+                capacity INTEGER NOT NULL DEFAULT 45,
+                notes TEXT DEFAULT '',
+                company_code TEXT NOT NULL DEFAULT 'fire_doors'
+            )
+        ''')
+
         conn.commit()
 
         # Создаем админа по умолчанию, если его нет
@@ -3338,6 +3363,183 @@ def update_order_item(item_id, item_data, order_id=None):
                 width = ?, height = ?, panels = ?, unit_cost = ?, params_json = ?
             WHERE id = ? AND company_code = ?
         ''', (qty, unit_price, total_price, notes, desc, client_marking, width, height, panels, unit_cost, params_json, item_id, FIRE_COMPANY_CODE))
+        conn.commit()
+        return True
+
+
+# ============================================================================
+# ПЛАНИРОВАНИЕ И ГРАФИК ПРОИЗВОДСТВА
+# ============================================================================
+
+def get_unassigned_production_items():
+    """Возвращает строчки заказов, запущенных в производство, с остатком нераспределенных дверей."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT
+                oi.id AS order_item_id,
+                oi.order_id,
+                oi.item_number,
+                oi.door_description,
+                oi.width,
+                oi.height,
+                oi.panels,
+                oi.quantity AS total_quantity,
+                oi.params_json,
+                o.title AS order_title,
+                o.invoice_num,
+                o.launch_date,
+                o.ready_date,
+                o.ship_date,
+                c.name AS client_name,
+                COALESCE((
+                    SELECT SUM(ps.quantity)
+                    FROM production_schedule ps
+                    WHERE ps.order_item_id = oi.id
+                ), 0) AS scheduled_quantity
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            JOIN clients c ON c.id = o.client_id
+            WHERE o.company_code = 'fire_doors'
+              AND o.stage IN ('in_production', 'approved', 'ready')
+              AND o.archived_at IS NULL
+            ORDER BY o.id DESC, oi.item_number ASC
+        ''')
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            total = int(d['total_quantity'] or 0)
+            sched = int(d['scheduled_quantity'] or 0)
+            d['remaining_quantity'] = max(0, total - sched)
+            try:
+                params = json.loads(d.get('params_json') or '{}')
+            except Exception:
+                params = {}
+            d['color_ral'] = params.get('color_ral') or ''
+            d['glazing_type'] = params.get('glazing_type') or 'none'
+            d['has_glazing'] = bool(params.get('has_glazing') or (params.get('glazing_type') and params.get('glazing_type') != 'none'))
+            d['glass_width'] = params.get('glass_width') or 0
+            d['glass_height'] = params.get('glass_height') or 0
+            d['opening'] = params.get('opening') or ''
+            d['opening_side'] = params.get('opening_side') or ''
+            result.append(d)
+        return result
+
+
+def get_production_schedule_range(start_date: str, end_date: str):
+    """Возвращает распределённые по дням партии дверей в диапазоне дат."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT
+                ps.id AS schedule_id,
+                ps.schedule_date,
+                ps.quantity,
+                ps.notes,
+                ps.created_at,
+                oi.id AS order_item_id,
+                oi.item_number,
+                oi.door_description,
+                oi.width,
+                oi.height,
+                oi.panels,
+                oi.quantity AS item_total_quantity,
+                oi.params_json,
+                o.id AS order_id,
+                o.title AS order_title,
+                o.invoice_num,
+                c.name AS client_name
+            FROM production_schedule ps
+            JOIN order_items oi ON oi.id = ps.order_item_id
+            JOIN orders o ON o.id = ps.order_id
+            JOIN clients c ON c.id = o.client_id
+            WHERE ps.schedule_date >= ? AND ps.schedule_date <= ?
+              AND ps.company_code = 'fire_doors'
+            ORDER BY ps.schedule_date ASC, ps.id ASC
+        ''', (start_date, end_date))
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            try:
+                params = json.loads(d.get('params_json') or '{}')
+            except Exception:
+                params = {}
+            d['color_ral'] = params.get('color_ral') or ''
+            d['glazing_type'] = params.get('glazing_type') or 'none'
+            d['has_glazing'] = bool(params.get('has_glazing') or (params.get('glazing_type') and params.get('glazing_type') != 'none'))
+            result.append(d)
+        return result
+
+
+def get_daily_capacities(start_date: str, end_date: str):
+    """Возвращает дневные лимиты производительности в диапазоне дат."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT date, capacity, notes
+            FROM production_daily_capacity
+            WHERE date >= ? AND date <= ? AND company_code = 'fire_doors'
+        ''', (start_date, end_date))
+        rows = {r['date']: {'capacity': r['capacity'], 'notes': r['notes']} for r in cursor.fetchall()}
+        return rows
+
+
+def set_daily_capacity(date_str: str, capacity: int, notes: str = ''):
+    """Устанавливает или обновляет лимит производительности на конкретный день."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO production_daily_capacity (date, capacity, notes, company_code)
+            VALUES (?, ?, ?, 'fire_doors')
+            ON CONFLICT(date) DO UPDATE SET capacity = excluded.capacity, notes = excluded.notes
+        ''', (date_str, capacity, notes))
+        conn.commit()
+        return True
+
+
+def add_production_schedule_batch(order_id: int, order_item_id: int, schedule_date: str, quantity: int, notes: str = '', user_id: int = None):
+    """Добавляет партию дверей в график на указанную дату."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO production_schedule (order_id, order_item_id, schedule_date, quantity, notes, created_by, company_code)
+            VALUES (?, ?, ?, ?, ?, ?, 'fire_doors')
+        ''', (order_id, order_item_id, schedule_date, quantity, notes, user_id))
+        new_id = cursor.lastrowid
+        conn.commit()
+        return new_id
+
+
+def update_production_schedule_batch(schedule_id: int, quantity: int, notes: str = None):
+    """Обновляет количество или комментарий в запланированной строчке."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if notes is not None:
+            cursor.execute('''
+                UPDATE production_schedule
+                SET quantity = ?, notes = ?
+                WHERE id = ? AND company_code = 'fire_doors'
+            ''', (quantity, notes, schedule_id))
+        else:
+            cursor.execute('''
+                UPDATE production_schedule
+                SET quantity = ?
+                WHERE id = ? AND company_code = 'fire_doors'
+            ''', (quantity, schedule_id))
+        conn.commit()
+        return True
+
+
+def delete_production_schedule_batch(schedule_id: int):
+    """Удаляет строчку из графика производства (двери возвращаются в пул)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            DELETE FROM production_schedule
+            WHERE id = ? AND company_code = 'fire_doors'
+        ''', (schedule_id,))
         conn.commit()
         return True
 

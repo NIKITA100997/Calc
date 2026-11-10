@@ -329,6 +329,13 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/steklo/reports/", {"POST"}, "history.view"),
         ("/api/steklo/orders/archive", {"GET"}, "history.view"),
         ("/api/analytics/", {"GET"}, "analytics.view"),
+        # Planning / Production calendar
+        ("/api/planning/unassigned", {"GET"}, "orders.view"),
+        ("/api/planning/schedule", {"GET"}, "orders.view"),
+        ("/api/planning/schedule", {"POST"}, "orders.edit"),
+        ("/api/planning/schedule/{schedule_id}", {"PUT", "DELETE"}, "orders.edit"),
+        ("/api/planning/capacity", {"POST"}, "production.manage"),
+        ("/api/planning/export-excel", {"GET"}, "documents.export"),
     ]
     matching = [rule for rule in rules if method in rule[1] and (
         path == rule[0] or (rule[0].endswith("/") and path.startswith(rule[0]))
