@@ -18,7 +18,8 @@ import {
 
   FileExcelOutlined, BookOutlined, DownloadOutlined, CheckCircleOutlined,
 
-  WarningOutlined, EyeOutlined, ClearOutlined, ShoppingOutlined, PictureOutlined, TagOutlined, DownOutlined
+  WarningOutlined, EyeOutlined, ClearOutlined, ShoppingOutlined, PictureOutlined, TagOutlined,
+  ArrowRightOutlined, ArrowLeftOutlined
 
 } from '@ant-design/icons'
 
@@ -2129,7 +2130,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
   return (
 
-    <div style={{
+    <div className="pp-calculator-page" style={{
 
       height: '100%',
 
@@ -2185,7 +2186,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       {/* 1. КОМПАКТНАЯ ШАПКА КАЛЬКУЛЯТОРА */}
 
-      <div className="pp-calculator-page" style={{
+      <div className="pp-calculator-header" style={{
 
         background: '#ffffff',
 
@@ -2798,6 +2799,24 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                   </Card>
 
+                  {/* Кнопка перехода к следующему шагу */}
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'flex-end',
+                    paddingTop: 12,
+                    borderTop: '1px solid #e2e8f0',
+                  }}>
+                    <Button
+                      type="primary"
+                      size="middle"
+                      icon={<ArrowRightOutlined />}
+                      onClick={() => setActiveTab('finishing')}
+                      style={{ borderRadius: 6, fontWeight: 500 }}
+                    >
+                      Далее: Покрытие и наличники →
+                    </Button>
+                  </div>
+
                 </div>
 
               )}
@@ -3285,6 +3304,33 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                   </Card>
 
+                  {/* Навигационные кнопки внизу вкладки */}
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    paddingTop: 12,
+                    borderTop: '1px solid #e2e8f0',
+                  }}>
+                    <Button
+                      size="middle"
+                      icon={<ArrowLeftOutlined />}
+                      onClick={() => setActiveTab('dimensions')}
+                      style={{ borderRadius: 6 }}
+                    >
+                      ← Назад: Размеры
+                    </Button>
+                    <Button
+                      type="primary"
+                      size="middle"
+                      icon={<ArrowRightOutlined />}
+                      onClick={() => setActiveTab(hasGlazing ? 'glazing' : 'hardware')}
+                      style={{ borderRadius: 6, fontWeight: 500 }}
+                    >
+                      Далее: {hasGlazing ? 'Остекление' : 'Фурнитура и замки'} →
+                    </Button>
+                  </div>
+
                 </div>
 
               )}
@@ -3670,6 +3716,33 @@ const [activeTab, setActiveTab] = useState('dimensions')
                     </Row>
 
                   </Card>
+
+                  {/* Навигационные кнопки внизу вкладки */}
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    paddingTop: 12,
+                    borderTop: '1px solid #e2e8f0',
+                  }}>
+                    <Button
+                      size="middle"
+                      icon={<ArrowLeftOutlined />}
+                      onClick={() => setActiveTab('finishing')}
+                      style={{ borderRadius: 6 }}
+                    >
+                      ← Назад: Покрытие
+                    </Button>
+                    <Button
+                      type="primary"
+                      size="middle"
+                      icon={<ArrowRightOutlined />}
+                      onClick={() => setActiveTab('hardware')}
+                      style={{ borderRadius: 6, fontWeight: 500 }}
+                    >
+                      Далее: Фурнитура и замки →
+                    </Button>
+                  </div>
 
                 </div>
 
@@ -4114,6 +4187,33 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                   </Card>
 
+                  {/* Навигационные кнопки внизу вкладки */}
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    paddingTop: 12,
+                    borderTop: '1px solid #e2e8f0',
+                  }}>
+                    <Button
+                      size="middle"
+                      icon={<ArrowLeftOutlined />}
+                      onClick={() => setActiveTab(hasGlazing ? 'glazing' : 'finishing')}
+                      style={{ borderRadius: 6 }}
+                    >
+                      ← Назад: {hasGlazing ? 'Остекление' : 'Покрытие'}
+                    </Button>
+                    <Button
+                      type="primary"
+                      size="middle"
+                      icon={<ArrowRightOutlined />}
+                      onClick={() => setActiveTab('base_items')}
+                      style={{ borderRadius: 6, fontWeight: 500 }}
+                    >
+                      Далее: Базовая комплектация наряда →
+                    </Button>
+                  </div>
+
                 </div>
 
               )}
@@ -4264,6 +4364,39 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                   </Row>
 
+                  {/* Навигационные кнопки внизу вкладки */}
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    paddingTop: 14,
+                    borderTop: '1px solid #e2e8f0',
+                  }}>
+                    <Button
+                      size="middle"
+                      icon={<ArrowLeftOutlined />}
+                      onClick={() => setActiveTab('hardware')}
+                      style={{ borderRadius: 6 }}
+                    >
+                      ← Назад: Фурнитура и замки
+                    </Button>
+                    <Button
+                      type="primary"
+                      size="middle"
+                      icon={<ShoppingOutlined />}
+                      onClick={handleOpenAddToOrder}
+                      disabled={!checklist.isComplete}
+                      style={{
+                        borderRadius: 6,
+                        fontWeight: 600,
+                        background: checklist.isComplete ? '#10b981' : undefined,
+                        borderColor: checklist.isComplete ? '#10b981' : undefined,
+                      }}
+                    >
+                      {queryItemId ? '💾 Сохранить изменения в заказе' : (queryOrderId ? `➕ Сохранить в Заказ #${queryOrderId}` : '➕ Добавить дверь в заказ')}
+                    </Button>
+                  </div>
+
                 </div>
 
               )}
@@ -4378,6 +4511,62 @@ const [activeTab, setActiveTab] = useState('dimensions')
             >
               {queryItemId ? `💾 Сохранить изменения в поз. #${editingItem?.item_number || ''}` : (queryOrderId ? `➕ Сохранить дверь в Заказ #${queryOrderId}` : '➕ Добавить дверь в заказ')}
             </Button>
+
+            {/* ЕДИНАЯ ПАНЕЛЬ ДЕЙСТВИЙ (ВСЕ КНОПКИ В ОДНОМ МЕСТЕ, БЕЗ ЛИШНИХ ДВИЖЕНИЙ МЫШЬЮ) */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 8 }}>
+              <Dropdown menu={{ items: documentMenuItems }} trigger={['click']} disabled={!checklist.isComplete}>
+                <Button
+                  size="middle"
+                  icon={<FileExcelOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
+                  disabled={!checklist.isComplete}
+                  style={{
+                    height: 36,
+                    fontSize: 12,
+                    fontWeight: 500,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <span>Документы ▾</span>
+                </Button>
+              </Dropdown>
+
+              <Button
+                size="middle"
+                icon={<TagOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
+                onClick={() => setIsLabelModalOpen(true)}
+                disabled={!checklist.isComplete}
+                style={{ height: 36, fontSize: 12, fontWeight: 500 }}
+              >
+                Этикетка 100×40
+              </Button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              <Button
+                size="small"
+                icon={<SaveOutlined />}
+                onClick={handleSaveCalculation}
+                loading={loading}
+                disabled={!checklist.isComplete}
+                style={{ flex: 1, height: 30, fontSize: 11, color: '#475569' }}
+              >
+                💾 Черновик
+              </Button>
+              <Button
+                size="small"
+                icon={<PictureOutlined style={{ color: '#2563eb' }} />}
+                onClick={() => {
+                  localStorage.setItem('calc_last_params', JSON.stringify(params))
+                  navigate(`/door-scheme?context=calc_preview&params=${encodeURIComponent(JSON.stringify(params))}`)
+                }}
+                style={{ flex: 1, height: 30, fontSize: 11 }}
+              >
+                📐 Чертеж
+              </Button>
+            </div>
           </div>
 
           {/* 2. СКРОЛЛИРУЕМАЯ ЧАСТЬ: ЧЕРТЁЖ, ЧЕК-ЛИСТ, НАЦЕНКИ, ДОКУМЕНТЫ, СЕБЕСТОИМОСТЬ */}
@@ -4507,49 +4696,6 @@ const [activeTab, setActiveTab] = useState('dimensions')
                   />
                 </Col>
               </Row>
-            </div>
-
-            {/* ДОКУМЕНТЫ И ПЕЧАТЬ */}
-            <div style={{ background: '#ffffff', borderRadius: 8, padding: 10, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                Документы и экспорт
-              </div>
-
-              <Dropdown menu={{ items: documentMenuItems }} trigger={['click']} disabled={!checklist.isComplete}>
-                <Button
-                  block
-                  size="middle"
-                  icon={<FileExcelOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
-                  disabled={!checklist.isComplete}
-                  style={{ height: 36, fontSize: 12, fontWeight: 500, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-                >
-                  <span>📄 Документы заказа (КП, наряд, паспорт)</span>
-                  <DownOutlined style={{ fontSize: 10, color: '#94a3b8' }} />
-                </Button>
-              </Dropdown>
-
-              <Button
-                block
-                size="middle"
-                icon={<TagOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
-                onClick={() => setIsLabelModalOpen(true)}
-                disabled={!checklist.isComplete}
-                style={{ height: 34, fontSize: 12 }}
-              >
-                🏷️ Термоэтикетка 100×40 (Godex 500)
-              </Button>
-
-              <Button
-                block
-                size="small"
-                icon={<SaveOutlined />}
-                onClick={handleSaveCalculation}
-                loading={loading}
-                disabled={!checklist.isComplete}
-                style={{ height: 30, fontSize: 11, color: '#64748b' }}
-              >
-                💾 Сохранить как черновик просчёта
-              </Button>
             </div>
 
             {/* СТРУКТУРА СЕБЕСТОИМОСТИ (СВОРАЧИВАЕМАЯ) */}
