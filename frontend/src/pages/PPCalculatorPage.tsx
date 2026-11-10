@@ -4,11 +4,11 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import {
 
-  Alert, Button, Card, Col, Collapse, Divider, Dropdown, Form, Input, InputNumber,
+  Alert, Button, Card, Col, Divider, Dropdown, Form, Input, InputNumber,
 
   Row, Select, Space, Spin, Switch, Table, Tag, Typography, message,
 
-  Segmented, Tabs, Modal
+  Segmented, Tabs, Modal, Progress
 
 } from 'antd'
 
@@ -2400,13 +2400,15 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-        {/* ЛЕВАЯ КОЛОНКА: ВКЛАДКИ КОНФИГУРАТОРА */}
+        {/* ЛЕВАЯ КОЛОНКА (50% ЭКРАНА): ВКЛАДКИ КОНФИГУРАТОРА */}
 
         <div style={{
 
-          flex: 1,
+          flex: '0 0 50%',
 
-          minWidth: 0,
+          width: '50%',
+
+          maxWidth: '50%',
 
           display: 'flex',
 
@@ -4411,10 +4413,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-        {/* ПРАВАЯ КОЛОНКА: ИТОГОВАЯ ЦЕНА, СОХРАНЕНИЕ, ЧЕРТЁЖ ДВЕРИ И ДОКУМЕНТЫ */}
+        {/* ПРАВАЯ КОЛОНКА (50% ЭКРАНА): ИТОГИ, ПАНЕЛЬ КНОПОК, ЧЕРТЁЖ И СЕБЕСТОИМОСТЬ */}
         <div style={{
-          width: 400,
-          flexShrink: 0,
+          flex: '0 0 50%',
+          width: '50%',
+          maxWidth: '50%',
           display: 'flex',
           flexDirection: 'column',
           background: '#f8fafc',
@@ -4423,221 +4426,204 @@ const [activeTab, setActiveTab] = useState('dimensions')
           overflow: 'hidden',
         }}>
 
-          {/* 1. ФИКСИРОВАННЫЙ ВЕРХНИЙ БЛОК: ИТОГОВАЯ ЦЕНА И ГЛАВНАЯ КНОПКА (ВСЕГДА НА ВИДУ) */}
+          {/* 1. ВЕРХНЯЯ ЗАКРЕПЛЁННАЯ КОНСОЛЬ: ИТОГОВАЯ ЦЕНА + ЕДИНЫЙ БЛОК ВСЕХ КНОПОК */}
           <div style={{
-            padding: '12px 14px',
+            padding: '10px 14px',
             background: '#ffffff',
             borderBottom: '1px solid #e2e8f0',
             flexShrink: 0,
             boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
           }}>
+            {/* Карточка цены и маржи */}
             <div style={{
               background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)',
-              padding: '12px 14px',
+              padding: '10px 14px',
               borderRadius: 8,
               color: '#ffffff',
               boxShadow: '0 4px 12px rgba(15, 23, 42, 0.15)',
               marginBottom: 10,
             }}>
-              <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.8, color: 'rgba(255,255,255,0.75)' }}>
-                Итоговая цена клиенту
-              </div>
-              <div style={{ fontSize: 28, fontWeight: 700, lineHeight: 1.15, margin: '2px 0 6px', color: '#ffffff' }}>
-                {calcResult ? `${calcResult.selling_price.toLocaleString()} ₽` : '...'}
-              </div>
-              {calcResult?.designation && (
-                <div style={{
-                  display: 'inline-block',
-                  background: 'rgba(56, 189, 248, 0.2)',
-                  border: '1px solid rgba(56, 189, 248, 0.45)',
-                  borderRadius: 6,
-                  padding: '3px 8px',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  color: '#38bdf8',
-                  letterSpacing: 0.5,
-                  marginBottom: 6,
-                }}>
-                  🏷️ {calcResult.designation}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div>
+                  <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.8, color: 'rgba(255,255,255,0.75)' }}>
+                    Итоговая цена клиенту
+                  </div>
+                  <div style={{ fontSize: 28, fontWeight: 800, lineHeight: 1.15, margin: '2px 0 4px', color: '#ffffff' }}>
+                    {calcResult ? `${calcResult.selling_price.toLocaleString()} ₽` : '...'}
+                  </div>
                 </div>
-              )}
 
-              {/* Сетка 2x2 показателей */}
-              <Row gutter={[8, 4]} style={{ fontSize: 11 }}>
-                <Col span={12}>
+                {calcResult?.designation && (
+                  <div style={{
+                    background: 'rgba(56, 189, 248, 0.2)',
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                    borderRadius: 6,
+                    padding: '4px 10px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#38bdf8',
+                    letterSpacing: 0.5,
+                  }}>
+                    🏷️ {calcResult.designation}
+                  </div>
+                )}
+              </div>
+
+              {/* Метрики в 1 строку (Себестоимость, Маржа, Вес, Площадь) */}
+              <div style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(4, 1fr)',
+                gap: 8,
+                marginTop: 6,
+                paddingTop: 8,
+                borderTop: '1px solid rgba(255,255,255,0.15)',
+                fontSize: 11,
+              }}>
+                <div>
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Себестоимость:</div>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: '#ffffff' }}>
                     {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : '—'}
                   </div>
-                </Col>
-                <Col span={12}>
-                  <div style={{ color: 'rgba(255,255,255,0.7)' }}>Маржа (прибыль):</div>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#4ade80' }}>
+                </div>
+                <div>
+                  <div style={{ color: 'rgba(255,255,255,0.7)' }}>Прибыль / маржа:</div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: '#4ade80' }}>
                     {calcResult ? `+${calcResult.profit.toLocaleString()} ₽` : '—'}
                   </div>
-                </Col>
-                <Col span={12}>
+                </div>
+                <div>
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Вес изделия:</div>
-                  <div style={{ fontSize: 11, fontWeight: 500, color: '#ffffff' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>
                     {calcResult?.weight_kg ? `${calcResult.weight_kg} кг` : '—'}
                   </div>
-                </Col>
-                <Col span={12}>
+                </div>
+                <div>
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Площадь:</div>
-                  <div style={{ fontSize: 11, fontWeight: 500, color: '#ffffff' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>
                     {calcResult?.area_m2 ? `${calcResult.area_m2} м²` : '—'}
                   </div>
-                </Col>
-              </Row>
+                </div>
+              </div>
             </div>
 
-            {/* Главная кнопка действия всегда на виду в шапке */}
-            <Button
-              type="primary"
-              size="large"
-              icon={<ShoppingOutlined />}
-              onClick={handleOpenAddToOrder}
-              loading={loading}
-              disabled={!checklist.isComplete}
-              block
-              style={{
-                height: 40,
-                fontWeight: 600,
-                fontSize: 13,
-                background: checklist.isComplete ? '#10b981' : undefined,
-                borderColor: checklist.isComplete ? '#10b981' : undefined,
-                borderRadius: 6,
-              }}
-            >
-              {queryItemId ? `💾 Сохранить изменения в поз. #${editingItem?.item_number || ''}` : (queryOrderId ? `➕ Сохранить дверь в Заказ #${queryOrderId}` : '➕ Добавить дверь в заказ')}
-            </Button>
+            {/* ЕДИНЫЙ ЦЕНТР ДЕЙСТВИЙ (ВСЕ КНОПКИ В ОДНОМ МЕСТЕ) */}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {/* Главная кнопка действия */}
+              <Button
+                type="primary"
+                size="middle"
+                icon={<ShoppingOutlined />}
+                onClick={handleOpenAddToOrder}
+                loading={loading}
+                disabled={!checklist.isComplete}
+                style={{
+                  flex: 2,
+                  height: 38,
+                  fontWeight: 600,
+                  fontSize: 13,
+                  background: checklist.isComplete ? '#10b981' : undefined,
+                  borderColor: checklist.isComplete ? '#10b981' : undefined,
+                  borderRadius: 6,
+                }}
+              >
+                {queryItemId ? `💾 Сохранить изменения в поз. #${editingItem?.item_number || ''}` : (queryOrderId ? `➕ Сохранить в Заказ #${queryOrderId}` : '➕ Добавить дверь в заказ')}
+              </Button>
 
-            {/* ЕДИНАЯ ПАНЕЛЬ ДЕЙСТВИЙ (ВСЕ КНОПКИ В ОДНОМ МЕСТЕ, БЕЗ ЛИШНИХ ДВИЖЕНИЙ МЫШЬЮ) */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 8 }}>
+              {/* Выпадающее меню документов */}
               <Dropdown menu={{ items: documentMenuItems }} trigger={['click']} disabled={!checklist.isComplete}>
                 <Button
                   size="middle"
                   icon={<FileExcelOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
                   disabled={!checklist.isComplete}
                   style={{
-                    height: 36,
+                    height: 38,
                     fontSize: 12,
                     fontWeight: 500,
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
                     gap: 4,
+                    borderRadius: 6,
                   }}
                 >
                   <span>Документы ▾</span>
                 </Button>
               </Dropdown>
 
+              {/* Этикетка Godex */}
               <Button
                 size="middle"
                 icon={<TagOutlined style={{ color: checklist.isComplete ? '#d97706' : '#94a3b8' }} />}
                 onClick={() => setIsLabelModalOpen(true)}
                 disabled={!checklist.isComplete}
-                style={{ height: 36, fontSize: 12, fontWeight: 500 }}
+                style={{ height: 38, fontSize: 12, fontWeight: 500, borderRadius: 6 }}
+                title="Печать термоэтикетки 100x40 для наклеивания на дверь"
               >
                 Этикетка 100×40
               </Button>
-            </div>
 
-            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              {/* Черновик */}
               <Button
-                size="small"
+                size="middle"
                 icon={<SaveOutlined />}
                 onClick={handleSaveCalculation}
                 loading={loading}
                 disabled={!checklist.isComplete}
-                style={{ flex: 1, height: 30, fontSize: 11, color: '#475569' }}
+                style={{ height: 38, fontSize: 12, color: '#475569', borderRadius: 6 }}
+                title="Сохранить расчет в базу расчетов"
               >
-                💾 Черновик
+                Черновик
               </Button>
+
+              {/* Сброс */}
               <Button
-                size="small"
-                icon={<PictureOutlined style={{ color: '#2563eb' }} />}
-                onClick={() => {
-                  localStorage.setItem('calc_last_params', JSON.stringify(params))
-                  navigate(`/door-scheme?context=calc_preview&params=${encodeURIComponent(JSON.stringify(params))}`)
-                }}
-                style={{ flex: 1, height: 30, fontSize: 11 }}
+                size="middle"
+                icon={<ClearOutlined />}
+                onClick={handleResetForNewOrder}
+                style={{ height: 38, fontSize: 12, borderRadius: 6 }}
+                title="Очистить для нового заказа"
               >
-                📐 Чертеж
+                Сброс
               </Button>
             </div>
-          </div>
 
-          {/* 2. СКРОЛЛИРУЕМАЯ ЧАСТЬ: ЧЕРТЁЖ, ЧЕК-ЛИСТ, НАЦЕНКИ, ДОКУМЕНТЫ, СЕБЕСТОИМОСТЬ */}
-          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-
-            {/* ЧЕРТЁЖ ДВЕРИ */}
-            <div style={{ background: '#ffffff', borderRadius: 8, padding: 8, border: '1px solid #e2e8f0' }}>
-              <DoorBlueprint
-                width={params.width}
-                height={params.height}
-                panels={params.panels || 1}
-                workingLeafWidth={params.working_leaf_width}
-                opening={params.opening}
-                openingSide={params.opening_side}
-                colorRal={params.color_ral || '7035'}
-                hasGlazing={hasGlazing}
-                glazingType={params.glazing_type}
-                glassWidth={params.glass_width}
-                glassHeight={params.glass_height}
-                extraHinges={params.extra_hinges}
-                ventGrilles={params.vent_grilles || 0}
-                ventWidth={params.vent_width_mm || 300}
-                ventHeight={params.vent_height_mm || 150}
-                ventPosBottom={params.vent_pos_bottom_mm || 150}
-                ventAnchor={params.vent_anchor || 'center'}
-                bumper={params.bumper || 'none'}
-                framugaType={params.framuga_type || 'none'}
-                framugaHeight={params.framuga_height_mm || 300}
-                withNalichnik={params.with_nalichnik ?? true}
-                hasNizhnik={params.has_nizhnik ?? false}
-                glazing2Type={params._g2_same ? params.glazing_type : params.glazing2_type}
-                glass2Width={params._g2_same ? params.glass_width : (params.glass2_width || params.glass_width || 300)}
-                glass2Height={params._g2_same ? params.glass_height : (params.glass2_height || params.glass_height || 500)}
-                g2Same={params._g2_same ?? true}
-              />
-              <div style={{ marginTop: 6, display: 'flex', justifyContent: 'flex-end' }}>
-                <Button
-                  size="small"
-                  icon={<PictureOutlined style={{ color: '#2563eb' }} />}
-                  onClick={() => {
-                    localStorage.setItem('calc_last_params', JSON.stringify(params))
-                    navigate(`/door-scheme?context=calc_preview&params=${encodeURIComponent(JSON.stringify(params))}`)
-                  }}
-                  style={{ fontSize: 11 }}
-                >
-                  Интерактивный редактор схемы
-                </Button>
-              </div>
-            </div>
-
-            {/* ЧЕК-ЛИСТ ЗАПОЛНЕННОСТИ */}
+            {/* НОРМАЛЬНОЕ ВИДЕНИЕ НЕЗАПОЛНЕННЫХ ПОЛЕЙ */}
             {!checklist.isComplete ? (
-              <Alert
-                type="warning"
-                showIcon
-                message={`Не заполнено обязательных полей: ${checklist.missing.length}`}
-                description={
-                  <div style={{ maxHeight: 80, overflowY: 'auto', fontSize: 11, marginTop: 4 }}>
-                    {checklist.missing.map((item) => (
-                      <div key={item.key}>
-                        • <a onClick={() => setActiveTab(item.tabKey)} style={{ color: '#d97706', textDecoration: 'underline' }}>
-                          {item.label} (вкладка: {item.tab})
-                        </a>
-                      </div>
-                    ))}
-                  </div>
-                }
-                style={{ padding: '6px 10px', fontSize: 11 }}
-              />
+              <div style={{
+                marginTop: 8,
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                borderRadius: 6,
+                padding: '8px 10px',
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontWeight: 600, color: '#dc2626', fontSize: 12 }}>
+                    ⚠️ Не заполнено обязательных полей: {checklist.missing.length} из {checklist.total}
+                  </span>
+                  <Progress percent={checklist.pct} size="small" style={{ width: 120, margin: 0 }} strokeColor="#ef4444" />
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  {checklist.missing.map((item) => (
+                    <Tag
+                      key={item.key}
+                      color="error"
+                      style={{
+                        cursor: 'pointer',
+                        padding: '2px 7px',
+                        borderRadius: 4,
+                        fontSize: 11,
+                        fontWeight: 500,
+                        margin: 0,
+                      }}
+                      onClick={() => setActiveTab(item.tabKey)}
+                    >
+                      • {item.label} <span style={{ opacity: 0.75 }}>({item.tab}) →</span>
+                    </Tag>
+                  ))}
+                </div>
+              </div>
             ) : (
               <div style={{
+                marginTop: 8,
                 background: '#f0fdf4',
                 border: '1px solid #bbf7d0',
                 borderRadius: 6,
@@ -4646,77 +4632,152 @@ const [activeTab, setActiveTab] = useState('dimensions')
                 color: '#15803d',
                 display: 'flex',
                 alignItems: 'center',
-                gap: 6,
+                justifyContent: 'space-between',
               }}>
-                <CheckCircleOutlined /> Все обязательные параметры заполнены
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                  <CheckCircleOutlined />
+                  <span>Все обязательные параметры заполнены (12 из 12) — готово к заказу</span>
+                </div>
+                <Tag color="success" style={{ margin: 0, fontWeight: 600, fontSize: 11 }}>100% заполнено</Tag>
               </div>
             )}
+          </div>
 
-            {/* База полотна и наценки */}
-            <div style={{ background: '#ffffff', borderRadius: 8, padding: 10, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 600, color: '#334155', marginBottom: 3 }}>
-                  База полотна:
+          {/* 2. ОСНОВНАЯ РАБОЧАЯ ОБЛАСТЬ: ЧЕРТЁЖ СЛЕВА, СЕБЕСТОИМОСТЬ СПРАВА (ВСЕГДА НА ВИДУ!) */}
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '10px 14px' }}>
+            <Row gutter={10} style={{ minHeight: '100%' }}>
+
+              {/* ЛЕВАЯ ПОЛОВИНА ИТОГОВ: ЧЕРТЁЖ ДВЕРИ И НАЦЕНКИ */}
+              <Col xs={24} lg={11} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+
+                {/* ЧЕРТЁЖ ДВЕРИ */}
+                <div style={{ background: '#ffffff', borderRadius: 8, padding: 8, border: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                      📐 Чертёж изделия
+                    </span>
+                    <Button
+                      size="small"
+                      icon={<PictureOutlined style={{ color: '#2563eb' }} />}
+                      onClick={() => {
+                        localStorage.setItem('calc_last_params', JSON.stringify(params))
+                        navigate(`/door-scheme?context=calc_preview&params=${encodeURIComponent(JSON.stringify(params))}`)
+                      }}
+                      style={{ fontSize: 11 }}
+                    >
+                      Интерактивный чертёж
+                    </Button>
+                  </div>
+
+                  <DoorBlueprint
+                    width={params.width}
+                    height={params.height}
+                    panels={params.panels || 1}
+                    workingLeafWidth={params.working_leaf_width}
+                    opening={params.opening}
+                    openingSide={params.opening_side}
+                    colorRal={params.color_ral || '7035'}
+                    hasGlazing={hasGlazing}
+                    glazingType={params.glazing_type}
+                    glassWidth={params.glass_width}
+                    glassHeight={params.glass_height}
+                    extraHinges={params.extra_hinges}
+                    ventGrilles={params.vent_grilles || 0}
+                    ventWidth={params.vent_width_mm || 300}
+                    ventHeight={params.vent_height_mm || 150}
+                    ventPosBottom={params.vent_pos_bottom_mm || 150}
+                    ventAnchor={params.vent_anchor || 'center'}
+                    bumper={params.bumper || 'none'}
+                    framugaType={params.framuga_type || 'none'}
+                    framugaHeight={params.framuga_height_mm || 300}
+                    withNalichnik={params.with_nalichnik ?? true}
+                    hasNizhnik={params.has_nizhnik ?? false}
+                    glazing2Type={params._g2_same ? params.glazing_type : params.glazing2_type}
+                    glass2Width={params._g2_same ? params.glass_width : (params.glass2_width || params.glass_width || 300)}
+                    glass2Height={params._g2_same ? params.glass_height : (params.glass2_height || params.glass_height || 500)}
+                    g2Same={params._g2_same ?? true}
+                  />
                 </div>
-                <Segmented
-                  block
-                  size="small"
-                  value={params.use_pricelist_base ? 'price' : 'calc'}
-                  onChange={(val) => updateParam('use_pricelist_base', val === 'price')}
-                  options={[
-                    { label: '🧮 По калькулятору', value: 'calc' },
-                    { label: '💰 По прайсу НГ', value: 'price' },
-                  ]}
-                />
-              </div>
 
-              <Row gutter={8}>
-                <Col span={12}>
-                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>Наценка к с/с:</div>
-                  <InputNumber
-                    size="small"
-                    min={0}
-                    max={100}
-                    value={params.margin_percent}
-                    onChange={(v) => updateParam('margin_percent', v || 15)}
-                    addonAfter="%"
-                    style={{ width: '100%' }}
-                  />
-                </Col>
-                <Col span={12}>
-                  <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>Доп. наценка:</div>
-                  <InputNumber
-                    size="small"
-                    min={0}
-                    max={50}
-                    value={params.extra_markup_percent}
-                    onChange={(v) => updateParam('extra_markup_percent', v || 0)}
-                    addonAfter="%"
-                    style={{ width: '100%' }}
-                  />
-                </Col>
-              </Row>
-            </div>
+                {/* База полотна и наценки */}
+                <div style={{ background: '#ffffff', borderRadius: 8, padding: 10, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 11, fontWeight: 600, color: '#334155', marginBottom: 3 }}>
+                      База полотна:
+                    </div>
+                    <Segmented
+                      block
+                      size="small"
+                      value={params.use_pricelist_base ? 'price' : 'calc'}
+                      onChange={(val) => updateParam('use_pricelist_base', val === 'price')}
+                      options={[
+                        { label: '🧮 По калькулятору', value: 'calc' },
+                        { label: '💰 По прайсу НГ', value: 'price' },
+                      ]}
+                    />
+                  </div>
 
-            {/* СТРУКТУРА СЕБЕСТОИМОСТИ (СВОРАЧИВАЕМАЯ) */}
-            <div style={{ background: '#ffffff', borderRadius: 8, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-              <Collapse
-                ghost
-                size="small"
-                items={[
-                  {
-                    key: 'cost_details',
-                    label: (
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingRight: 4 }}>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>
-                          📊 Структура себестоимости
-                        </span>
-                        <Tag color="blue" style={{ margin: 0, fontWeight: 600, fontSize: 11 }}>
-                          {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : ''}
-                        </Tag>
-                      </div>
-                    ),
-                    children: calcResult?.articles_list ? (
+                  <Row gutter={8}>
+                    <Col span={12}>
+                      <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>Наценка к с/с:</div>
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        max={100}
+                        value={params.margin_percent}
+                        onChange={(v) => updateParam('margin_percent', v || 15)}
+                        addonAfter="%"
+                        style={{ width: '100%' }}
+                      />
+                    </Col>
+                    <Col span={12}>
+                      <div style={{ fontSize: 11, color: '#334155', marginBottom: 2 }}>Доп. наценка:</div>
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        max={50}
+                        value={params.extra_markup_percent}
+                        onChange={(v) => updateParam('extra_markup_percent', v || 0)}
+                        addonAfter="%"
+                        style={{ width: '100%' }}
+                      />
+                    </Col>
+                  </Row>
+                </div>
+
+              </Col>
+
+              {/* ПРАВАЯ ПОЛОВИНА ИТОГОВ: СТРУКТУРА СЕБЕСТОИМОСТИ (ВСЕГДА ВИДНА!) */}
+              <Col xs={24} lg={13} style={{ display: 'flex', flexDirection: 'column' }}>
+                <div style={{
+                  background: '#ffffff',
+                  borderRadius: 8,
+                  border: '1px solid #e2e8f0',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  minHeight: 380,
+                }}>
+                  {/* Заголовок блока себестоимости */}
+                  <div style={{
+                    padding: '8px 12px',
+                    background: '#f1f5f9',
+                    borderBottom: '1px solid #e2e8f0',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: '#1e293b' }}>
+                      📊 Себестоимость изделия
+                    </span>
+                    <Tag color="blue" style={{ margin: 0, fontWeight: 700, fontSize: 12 }}>
+                      {calcResult ? `${calcResult.total_cost.toLocaleString()} ₽` : '0 ₽'}
+                    </Tag>
+                  </div>
+
+                  {/* Таблица статей себестоимости */}
+                  <div style={{ flex: 1, overflowY: 'auto' }}>
+                    {calcResult?.articles_list ? (
                       <Table
                         size="small"
                         pagination={false}
@@ -4724,7 +4785,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                         rowKey="name"
                         columns={[
                           {
-                            title: 'Статья',
+                            title: 'Статья затрат',
                             dataIndex: 'name',
                             key: 'name',
                             render: (name: string, row: any) => (
@@ -4740,10 +4801,10 @@ const [activeTab, setActiveTab] = useState('dimensions')
                             title: 'Сумма',
                             dataIndex: 'sum',
                             key: 'sum',
-                            width: 90,
+                            width: 85,
                             align: 'right',
                             render: (val: number) => (
-                              <span style={{ fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
+                              <span style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>
                                 {val ? `${val.toLocaleString()} ₽` : '0 ₽'}
                               </span>
                             ),
@@ -4752,22 +4813,26 @@ const [activeTab, setActiveTab] = useState('dimensions')
                             title: '%',
                             dataIndex: 'pct',
                             key: 'pct',
-                            width: 48,
+                            width: 50,
                             align: 'center',
                             render: (pct: string) => (
-                              <Tag color="blue" style={{ fontSize: 9, padding: '0 3px', margin: 0 }}>
+                              <Tag color="blue" style={{ fontSize: 10, padding: '0 4px', margin: 0, fontWeight: 600 }}>
                                 {pct}
                               </Tag>
                             ),
                           },
                         ]}
                       />
-                    ) : null,
-                  },
-                ]}
-              />
-            </div>
+                    ) : (
+                      <div style={{ padding: 20, textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>
+                        Расчёт себестоимости выполняется...
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </Col>
 
+            </Row>
           </div>
         </div>
 
