@@ -2065,7 +2065,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
   }
 
-  const documentMenuItems = useMemo(() => [
+  const documentMenuItems = [
     {
       key: 'kp_group',
       type: 'group' as const,
@@ -2125,7 +2125,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
         },
       ],
     },
-  ], [checklist.isComplete, loading, params])
+  ]
 
   return (
 
