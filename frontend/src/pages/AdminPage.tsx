@@ -822,11 +822,13 @@ export default function AdminPage() {
                 rowKey="key"
                 pagination={false}
                 size="small"
+                tableLayout="fixed"
                 columns={[
                   {
                     title: 'Наименование позиции (редактируемое)',
                     dataIndex: 'name',
                     key: 'name',
+                    width: 280,
                     render: (_: string, item: any) => {
                       const val = editedNames[cat.id]?.[item.key] ?? item.name
                       const isCustom = item.is_custom
@@ -851,44 +853,46 @@ export default function AdminPage() {
                     title: 'Код (ID)',
                     dataIndex: 'key',
                     key: 'key',
-                    width: 160,
+                    width: 140,
                     render: (k: string) => <Tag style={{ fontFamily: 'monospace' }}>{k}</Tag>,
                   },
                   {
                     title: 'Цена в расчёте',
                     dataIndex: 'price',
                     key: 'price',
-                    width: 165,
+                    width: 150,
                     render: (_: any, item: any) => (
                       <InputNumber
                         min={0}
                         step={50}
                         value={editedPrices[cat.id]?.[item.key] ?? item.price}
                         onChange={(v) => handlePriceChange(cat.id, item.key, v)}
-                        style={{ width: 140 }}
+                        style={{ width: 130 }}
                         addonAfter="₽"
                       />
                     ),
                   },
-                  { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 85 },
+                  { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 75 },
                   ...(!['raw_materials', 'base_constructions'].includes(cat.id)
                     ? [
                         {
                           title: 'Типы дверей',
                           key: 'door_types',
-                          width: 220,
+                          width: 210,
                           render: (_: any, item: any) => {
                             const currentTypes = editedDoorTypes[cat.id]?.[item.key] ?? item.door_types ?? []
                             return (
                               <Select
                                 mode="multiple"
                                 size="small"
-                                placeholder="Все двери (по умолч.)"
+                                placeholder="Все двери"
                                 value={currentTypes}
                                 onChange={(vals) => handleDoorTypesChange(cat.id, item.key, vals)}
                                 options={DOOR_TYPE_OPTIONS}
-                                style={{ width: '100%', minWidth: 190 }}
-                                maxTagCount="responsive"
+                                style={{ width: '100%' }}
+                                maxTagCount={1}
+                                maxTagPlaceholder={(omitted) => `+${omitted.length}`}
+                                popupMatchSelectWidth={false}
                                 allowClear
                               />
                             )
@@ -897,19 +901,21 @@ export default function AdminPage() {
                         {
                           title: 'Польность',
                           key: 'leaf_types',
-                          width: 180,
+                          width: 160,
                           render: (_: any, item: any) => {
                             const currentLeaves = editedLeafTypes[cat.id]?.[item.key] ?? item.leaf_types ?? []
                             return (
                               <Select
                                 mode="multiple"
                                 size="small"
-                                placeholder="Любая (1п и 2п)"
+                                placeholder="Любая (1п/2п)"
                                 value={currentLeaves}
                                 onChange={(vals) => handleLeafTypesChange(cat.id, item.key, vals)}
                                 options={LEAF_TYPE_OPTIONS}
-                                style={{ width: '100%', minWidth: 160 }}
-                                maxTagCount="responsive"
+                                style={{ width: '100%' }}
+                                maxTagCount={1}
+                                maxTagPlaceholder={(omitted) => `+${omitted.length}`}
+                                popupMatchSelectWidth={false}
                                 allowClear
                               />
                             )
