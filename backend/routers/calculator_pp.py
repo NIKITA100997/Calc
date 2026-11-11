@@ -240,6 +240,8 @@ DEFAULT_PP_PARAMS = {
     "kontur_korobka_profile": "D-9×8",
     "zaklepki_painter_qty": 8,
     "zaklepki_assembler_qty": 2,
+    # Дополнительные решения (множественный выбор)
+    "extra_solutions": [],
     # Экономика
     "use_pricelist_base": False,
     "margin_percent": 15.0,
@@ -277,6 +279,18 @@ def get_pp_schema():
             {"key": "none", "label": "❌ Без отбойников"},
             {"key": "1side_h300", "label": "С одной стороны Н-300 мм"},
             {"key": "2side_h300", "label": "С двух сторон Н-300 мм"},
+            {"key": "glass_border_stainless", "label": "Обрамление стеклопакета нерж. (5 000 ₽)"},
+        ],
+        "extra_solutions": [
+            {
+                "key": k,
+                "name": v["name"],
+                "price_1p": v["price_1p"],
+                "price_2p": v["price_2p"],
+                "unit": v["unit"],
+                "desc": v.get("desc", ""),
+            }
+            for k, v in calc.EXTRA_SOLUTIONS.items()
         ],
         "anchors": [
             {"key": "center", "label": "По центру"},

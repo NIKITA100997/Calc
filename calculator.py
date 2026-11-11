@@ -118,9 +118,13 @@ def _get_price(key, default):
     except Exception:
         return default
 
-def get_metal_price(): return _get_price('metal_price', 69)
-def get_minplita_price(): return _get_price('minplita_price', 8100)
-def get_paint_price(): return _get_price('paint_price', 500)
+def get_metal_price(): return _get_price('metal_price', 71)
+def get_metal_galvanized_price(): return _get_price('metal_galvanized_price', 87)
+def get_minplita_price(): return _get_price('minplita_price', 10000)
+def get_minplita_150_price(): return _get_price('minplita_150_price', 11000)
+def get_paint_price(): return _get_price('paint_price', 420)
+def get_glue_price(): return _get_price('glue_price', 390)
+def get_hardware_base_kit(): return _get_price('hardware_base_kit', 540)
 def get_overhead(): return _get_price('overhead', 2000)
 def get_default_margin(): return _get_price('margin_default', 0.15)
 def get_default_labor(): return _get_price('labor_default', 1449)
@@ -197,15 +201,15 @@ def get_pp60_metal_spec(panels, width, height, with_nalichnik=True, leaf_depth=6
 # ПРАЙС НГ-ГРУПП
 # ============================================================================
 PRICE_TABLES = {
-    'tech_single': {'any': 11000},
-    'tech_double': {'any': 14200},
+    'tech_single': {'any': 10900},
+    'tech_double': {'any': 14800},
     'tech_1p': [
         (800, 2130, 13950), (900, 2130, 14400), (990, 2130, 15000),
         (1050, 2130, 15600), (1100, 2130, 16050),
         (1170, 2430, 7600), (1270, 2800, 8400),
     ],
     'tech_2p': [
-        (1300, 2130, 22150),
+        (1300, 2130, 22600),
         (1500, 2430, 7700), (1650, 2430, 7900), (1800, 2430, 8200),
     ],
     'ei60_1p': [
@@ -215,7 +219,7 @@ PRICE_TABLES = {
         (1170, 2430, 8200), (1270, 2800, 8500),
     ],
     'ei60_2p': [
-        (1300, 2130, 22650),
+        (1300, 2130, 23100),
         (1500, 2430, 7800), (1650, 2430, 8000),
         (1800, 2430, 8300), (2000, 2430, 9100),
     ],
@@ -226,7 +230,7 @@ PRICE_TABLES = {
         (1170, 2430, 8250), (1270, 2800, 8550),
     ],
     'eis60_2p': [
-        (1300, 2130, 22850),
+        (1300, 2130, 23250),
         (1500, 2430, 7850), (1650, 2430, 8050),
         (1800, 2430, 8350), (2000, 2430, 9150),
     ],
@@ -385,63 +389,192 @@ def threshold_options_for(pp_class, panels):
 # этого каталога читаются через lock_price()/handle_price()/cylinder_price()
 # (переопределяемы в админке, см. _get_price) — решение пользователя: «чтобы
 # все цены можно было поменять [в настройках]».
+# Каталоги замка/ручки/цилиндра/доводчика/доп. решений (ПРАЙС НОВЫЙ 29.10.2026)
 HANDLES = {
     'doorlock_black': 0,
-    'doorlock_chrome': 0,
-    'separate_chrome': 900,
+    'fire_gray_chrome': 600,
     'separate_black': 500,
-    'doorlock_black_no_cyl': 0,
+    'separate_chrome': 900,
     'doorlock_chrome_no_cyl': 900,
-    'antipanik_rod': 8000,
-    'own_entry': 0,   # «Своя ручка» — цена вписывается вручную (handle_custom_price), не через админку
+    'skoba_200': 1500,
+    'skoba_300': 1800,
+    'skoba_800': 5000,
+    'skoba_1000': 6000,
+    'antipanik_doorlock_1leaf': 13000,
+    'antipanik_doorlock_2leaf': 30000,
+    'antipanik_rod_1leaf': 8000,
+    'antipanik_rod_2leaf': 12000,
+    'falling_handle': 300,
+    'antipanik_rod': 8000,  # Совместимость со старыми записями
+    'own_entry': 0,   # «Своя ручка» — цена вписывается вручную
 }
 HANDLE_LABELS = {
-    'doorlock_black': 'Doorloock черн на планке',
-    'doorlock_chrome': 'Doorloock хром на планке',
-    'separate_chrome': 'Ручка раздельная хром',
-    'separate_black': 'Ручка раздельная черн',
-    'doorlock_black_no_cyl': 'Doorloock черн на планке без отверстия под цилиндр',
-    'doorlock_chrome_no_cyl': 'Doorloock хром на планке без отверстия под цилиндр',
-    'antipanik_rod': 'Ручка штанга антипаника',
+    'doorlock_black': 'Doorlock черная на планке (базовая)',
+    'fire_gray_chrome': 'Ручка пожарная серая / хром (600 ₽)',
+    'separate_black': 'Ручка пожарная раздельная чёрная (500 ₽)',
+    'separate_chrome': 'Ручка пожарная раздельная хром (900 ₽)',
+    'doorlock_chrome_no_cyl': 'Ручка хром без отверстия под цилиндр (900 ₽)',
+    'skoba_200': 'Ручка-скоба хром 200 мм (1 500 ₽)',
+    'skoba_300': 'Ручка-скоба хром 300 мм (1 800 ₽)',
+    'skoba_800': 'Ручка-скоба хром 800 мм (5 000 ₽)',
+    'skoba_1000': 'Ручка-скоба хром 1000 мм (6 000 ₽)',
+    'antipanik_doorlock_1leaf': 'Антипаника Дорлок на раб. створку (13 000 ₽ / 130 €)',
+    'antipanik_doorlock_2leaf': 'Антипаника Дорлок на 2 створки (30 000 ₽ / 300 €)',
+    'antipanik_rod_1leaf': 'Антипаника штанга на раб. створку (8 000 ₽)',
+    'antipanik_rod_2leaf': 'Антипаника штанга на обе створки (12 000 ₽)',
+    'falling_handle': 'Ручка падающая (300 ₽)',
+    'antipanik_rod': 'Ручка штанга антипаника (8 000 ₽)',
     'own_entry': 'Своя ручка (своя цена)',
 }
 
 LOCKS = {
     'doorlock_pp': 0,
     'apex_1900zn': 700,
-    'mettem_zv4': 0,
+    'doorlock_1769c': 700,
+    'apex_30r': 700,
+    'mettem_zkp2': 2000,
     'antipanik': 750,
-    'prep_electro': 1000,
-    'prep_skud': 1000,
-    'prep_antipanik': 1000,
-    'own_entry': 0,   # «Свой замок» — цена вписывается вручную (lock_custom_price)
+    'mettem_zv4': 0,
+    'shield_lock': 0,
+    'own_entry': 0,   # «Свой замок» — цена вписывается вручную
 }
 LOCK_LABELS = {
-    'doorlock_pp': 'Doorloock п/п',
-    'apex_1900zn': 'Апекс 1900ZN п/п под раздельную ручку',
+    'doorlock_pp': 'Doorlock п/п (базовый)',
+    'apex_1900zn': 'Апекс 1900ZN п/п под раздельную ручку (700 ₽)',
+    'doorlock_1769c': 'Doorlock 1769C под раздельную ручку (700 ₽)',
+    'apex_30r': 'Апекс 30-R под ручку-скобу (700 ₽)',
+    'mettem_zkp2': 'Кодовый замок Меттэм ЖКП2 (2 000 ₽)',
+    'antipanik': 'Замок антипаника (750 ₽)',
     'mettem_zv4': 'Меттэм ЗВ4 713.0.0',
-    'antipanik': 'Замок антипаника',
-    'prep_electro': 'Подготовка под электромеханический замок',
-    'prep_skud': 'Подготовка под СКУД, под кабель канал',
-    'prep_antipanik': 'Подготовка под систему антипаники',
+    'shield_lock': 'Замок щитовой со скрытой ручкой',
     'own_entry': 'Свой замок (своя цена)',
 }
 
-# Цилиндры — новый отдельный раздел (решение пользователя 2026-10-24),
-# показывается в конструкторе ПОСЛЕ ручек. Дубликат «40/40 кл/верт» из
-# присланного списка убран пользователем («убери») — остались 4 позиции.
+# Цилиндры
 CYLINDERS = {
     'kl_kl_40_40': 0,
-    'kl_vert_40_40': 0,
+    'kl_vert_40_40': 300,
     'kl_kl_45_45': 0,
     'no_cylinder': 0,
 }
 CYLINDER_LABELS = {
-    'kl_kl_40_40': 'Цилиндр 40/40 кл/кл',
-    'kl_vert_40_40': 'Цилиндр 40/40 кл/верт',
+    'kl_kl_40_40': 'Цилиндр 40/40 кл/кл (базовый)',
+    'kl_vert_40_40': 'Цилиндр 40/40 ключ/вертушка (300 ₽)',
     'kl_kl_45_45': 'Цилиндр 45/45 кл/кл',
     'no_cylinder': 'Без отверстия под цилиндр',
 }
+
+CLOSERS = {
+    'none': 0,
+    'standard': 2000,
+    'recessed': 13500,
+    'coordinator_fuaro': 3200,
+    'auto_shpingalet': 6500,
+    'hidden_hinge': 3500,
+}
+CLOSER_LABELS = {
+    'none': '❌ Нет доводчика',
+    'standard': 'Доводчик дверной навесной (2 000 ₽)',
+    'recessed': 'Доводчик врезной (13 500 ₽)',
+    'coordinator_fuaro': 'Координатор Fuaro Dc-1002 inox (3 200 ₽)',
+    'auto_shpingalet': 'Торцевые автошпингалеты 2шт (6 500 ₽)',
+    'hidden_hinge': 'Скрытая петля (только для ДТМ) за шт (3 500 ₽)',
+}
+
+# ============================================================================
+# ДОПОЛНИТЕЛЬНЫЕ РЕШЕНИЯ (Множественный выбор, ПРАЙС НОВЫЙ 29.10.2026 Лист1)
+# ============================================================================
+EXTRA_SOLUTIONS = {
+    'prep_antipanic': {
+        'name': 'Подготовка под систему антипаника',
+        'price_1p': 1000,
+        'price_2p': 1000,
+        'unit': '₽/изд',
+        'desc': 'Закладные под систему антипаника',
+    },
+    'prep_domofon': {
+        'name': 'Подготовка под домофон / электромагнитный замок',
+        'price_1p': 1000,
+        'price_2p': 1000,
+        'unit': '₽/изд',
+        'desc': 'Канал и усиление под электромагнитный замок',
+    },
+    'prep_skud': {
+        'name': 'Подготовка под СКУД, под кабель-канал',
+        'price_1p': 1000,
+        'price_2p': 1000,
+        'unit': '₽/изд',
+        'desc': 'Канал под кабель для системы контроля доступа',
+    },
+    'prep_recessed_closer': {
+        'name': 'Подготовка под врезной доводчик',
+        'price_1p': 1500,
+        'price_2p': 1500,
+        'unit': '₽/изд',
+        'desc': 'Фрезеровка и усиление короба и полотна под врезной доводчик',
+    },
+    'disassemblable_box': {
+        'name': 'Разборная коробка (болтовое соединение)',
+        'price_1p': 3000,
+        'price_2p': 3000,
+        'unit': '₽/изд',
+        'desc': 'Разборный профиль на болтовых соединениях',
+    },
+    'padlock_ears': {
+        'name': 'Уши под навесной замок',
+        'price_1p': 200,
+        'price_2p': 200,
+        'unit': '₽/изд',
+        'desc': 'Приварные проушины под навесной замок',
+    },
+    'grounding_bolt': {
+        'name': 'Болт под заземление',
+        'price_1p': 200,
+        'price_2p': 200,
+        'unit': '₽/изд',
+        'desc': 'Медный/омедненный болт заземления с гайкой',
+    },
+    'extended_box': {
+        'name': 'Расширенная коробка',
+        'price_1p': 500,
+        'price_2p': 1000,
+        'unit': '₽/изд',
+        'desc': 'Расширенный профиль короба (500 ₽ 1-пол. / 1000 ₽ 2-пол.)',
+    },
+    'extra_seal_contour': {
+        'name': 'Дополнительный контур уплотнения',
+        'price_1p': 0,
+        'price_2p': 0,
+        'unit': 'в базовой ком-ции',
+        'desc': 'Дополнительный резиновый уплотнитель (в базовой комплектации)',
+    },
+    'oversize_packaging': {
+        'name': 'Упаковка негабаритных конструкций',
+        'price_1p': 500,
+        'price_2p': 500,
+        'unit': '₽/изд',
+        'desc': 'Усиленная упаковка конструкций свыше стандарта',
+    },
+    'stretch_wrap': {
+        'name': 'Обертывание полотна в стретч-пленку',
+        'price_1p': 200,
+        'price_2p': 400,
+        'unit': '₽/изд',
+        'desc': 'Защитная упаковка полотна в стретч (200 ₽ 1-пол. / 400 ₽ 2-пол.)',
+    },
+}
+
+
+def get_extra_solution_price(key, panels=1):
+    item = EXTRA_SOLUTIONS.get(key)
+    if not item:
+        return 0
+    if key in ('extended_box', 'stretch_wrap'):
+        sub_key = f"{key}_{panels}p"
+        default = item['price_2p'] if panels == 2 else item['price_1p']
+        return _get_price(f'extra::{sub_key}', default)
+    default = item['price_1p']
+    return _get_price(f'extra::{key}', default)
 
 
 def lock_price(key):
@@ -460,21 +593,8 @@ def threshold_price(key):
     return _get_price(f'threshold::{key}', THRESHOLDS.get(key, 0))
 
 
-CLOSERS = {
-    'none': 0,
-    'standard': 2000,
-    'recessed': 13500,
-    'prep': 1500,  # Усиление под доводчик — решение пользователя 2026-10-24:
-                   # 3-й пункт ВЫБОРА доводчика (было отдельным чекбоксом
-                   # prep_recessed_closer на экране «Прочее» — убран, чтобы не
-                   # давать выбрать одновременно и реальный доводчик, и подготовку).
-                   # Переименован 2026-10-28 в «Усиление под доводчик» — так называется
-                   # в реальном наряде/КП (см. B29 шаблона наряда и примечания КП);
-                   # «Подготовка под доводчик» в наряде — другая, отдельная позиция
-                   # (строка сварщика, автоматически при любом выбранном доводчике).
-}
-CLOSER_LABELS = {'none': 'Нет', 'standard': 'Навесной', 'recessed': 'Врезной',
-                  'prep': 'Усиление под доводчик'}
+def closer_price(key):
+    return _get_price(f'closer::{key}', CLOSERS.get(key, 0))
 
 BUMPERS_1LEAF = ['none', '1side_h300', '2side_h300']
 BUMPERS_2LEAF = ['none', '2leaf_h300', '2leaf_2side_h300']
@@ -493,6 +613,7 @@ BUMPERS = {
     '2side_h300': 3000,
     '2leaf_h300': 3000,
     '2leaf_2side_h300': 6000,
+    'glass_border_stainless': 5000,
 }
 
 BOX_EXTRAS = {
@@ -576,11 +697,11 @@ PACKAGING = {
 # ============================================================================
 BASE_CONSUMABLES = 1668.8
 TERMO_TAPE_PRICE = 273.7       # уплотнитель терморасширяющийся — только ei60/eis60
-GLUE_PER_LEAF = 174.5          # клей полиуретановый, 0.5кг × 349₽/кг на створку
+GLUE_PER_LEAF = 195.0          # клей полиуретановый Макромер, 0.5кг × 390₽/кг на створку (ЦЕНЫ 26.10.2026)
 HINGE_UNIT_PRICE = 50          # петля приварная, за 1 шт
 HINGE_BASE_PER_LEAF = 150      # = 3 × HINGE_UNIT_PRICE — для двупольных (не меняется этим фиксом)
 EDGE_BOLT_2P = 160             # торцевая задвижка нерабочей створки, только 2п
-HARDWARE_BASE_KIT = 455        # пожарный комплект: замок+ручка+цилиндр
+HARDWARE_BASE_KIT = 540        # пожарный комплект: замок(230) + ручка(210) + цилиндр(100) (ЦЕНЫ 26.10.2026)
 
 
 def get_hinges_1p_count(width, height):
@@ -974,12 +1095,30 @@ def calculate_cost(params, custom_hardware=None):
                 rate = DOBOARY['2p_zinc'] if zinc else DOBOARY['2p_no_zinc']
         dobor_cost = dobor_mm * rate
     
-    # === 10. КОРОБКА ДОП. ===
+    # === 10. ДОПОЛНИТЕЛЬНЫЕ РЕШЕНИЯ (Множественный выбор, ПРАЙС НОВЫЙ 29.10.2026 Лист1) ===
+    extra_solutions = list(params.get('extra_solutions') or [])
+    
+    # Обратная совместимость с ранее сохранёнными заказами (булевы флаги)
+    if params.get('disassemblable_box') and 'disassemblable_box' not in extra_solutions:
+        extra_solutions.append('disassemblable_box')
+    if params.get('extended_box') and 'extended_box' not in extra_solutions:
+        extra_solutions.append('extended_box')
+    if params.get('nonstand_packaging') and 'oversize_packaging' not in extra_solutions:
+        extra_solutions.append('oversize_packaging')
+    if params.get('stretch_film') and 'stretch_wrap' not in extra_solutions:
+        extra_solutions.append('stretch_wrap')
+
+    # Расчёт стоимости дополнительных решений
+    extra_solutions_cost = 0
+    extra_solutions_details = []
+    for sol_key in extra_solutions:
+        s_price = get_extra_solution_price(sol_key, panels)
+        extra_solutions_cost += s_price
+        s_name = EXTRA_SOLUTIONS.get(sol_key, {}).get('name', sol_key)
+        extra_solutions_details.append(f"{s_name} (+{s_price}₽)")
+
+    # === 11. КОРОБКА ДОП. (остальные опции короба) ===
     box_cost = 0
-    if params.get('disassemblable_box'):
-        box_cost += BOX_EXTRAS['disassemblable']
-    if params.get('extended_box'):
-        box_cost += BOX_EXTRAS['extended_1p'] if panels == 1 else BOX_EXTRAS['extended_2p']
     if params.get('stainless_threshold'):
         box_cost += BOX_EXTRAS['stainless_threshold_1p'] if panels == 1 else BOX_EXTRAS['stainless_threshold_2p']
     nal_zinc_price = 0
@@ -987,17 +1126,6 @@ def calculate_cost(params, custom_hardware=None):
         nal_zinc_price = round(float(params.get('nalichnik_zinc_price') or (800 if panels == 1 else 1200)))
         box_cost += nal_zinc_price
     
-    # === 11. ПОДГОТОВКИ ===
-    # Весь раздел «Подготовки» убран 2026-10-24/25 по просьбе пользователя:
-    # «Под антипанику»/«Под домофон»/«Под СКУД» переехали в выпадающий список
-    # «Замок» (lock='prep_antipanik'/'prep_electro'/'prep_skud', см.
-    # lock_price()); «Подготовка под доводчик» — в сам выбор доводчика
-    # (closer='prep', см. CLOSERS); «Под герконы»/«Болт заземления»/«Уши под
-    # навесной замок»/«Координатор закрывания» — убраны вовсе, теперь
-    # добавляются вручную через «➕ Доп. позиции» (params['custom_extras']).
-    # Ветки НЕ оставлены "на всякий случай" — у старой записи со старыми
-    # флагами=True они не должны тихо продолжать считаться без возможности
-    # снять галочку в мастере.
     prep_cost = 0
 
     # === 12. НАДБАВКА ЗА МЕТАЛЛ ===
@@ -1105,7 +1233,7 @@ def calculate_cost(params, custom_hardware=None):
 
     addons_cost = ((hardware_cost - HARDWARE_BASE_KIT) + paint_surcharge +
                    glazing_cost + framuga_cost + bumper_cost + dobor_cost +
-                   box_cost + prep_cost + metal_surcharge + inner_opening_cost +
+                   box_cost + extra_solutions_cost + prep_cost + metal_surcharge + inner_opening_cost +
                    packaging_cost + custom_extras_cost)
 
     # Допы (фурнитура/остекление/фрамуга/доп.опции и т.п.) — это уже готовые
@@ -1170,6 +1298,7 @@ def calculate_cost(params, custom_hardware=None):
             'Отбойники': {'sum': bumper_cost, 'unit': bumper},
             'Доборы': {'sum': dobor_cost, 'unit': f'{dobor_mm} мм'},
             'Коробка доп.': {'sum': box_cost, 'unit': ''},
+            'Дополнительные решения': {'sum': extra_solutions_cost, 'unit': '; '.join(extra_solutions_details) if extra_solutions_details else 'не выбраны'},
             'Подготовки': {'sum': prep_cost, 'unit': ''},
             (f'Надбавка металл (кор.{box_t}/пол.{leaf_t}мм)' if box_t != leaf_t else f'Надбавка металл {box_t}мм'): {'sum': metal_surcharge, 'unit': ''},
             'Внутр. открыв.': {'sum': inner_opening_cost, 'unit': ''},

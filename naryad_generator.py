@@ -608,15 +608,12 @@ def get_auto_params(params):
 
 
 
-    # Короб: разборная/расширенная — раньше нигде не было в наряде.
-
-    auto['disassemblable_box_on'] = bool(params.get('disassemblable_box'))
-
-    auto['extended_box_on'] = bool(params.get('extended_box'))
-
-    auto['stretch_film_on'] = bool(params.get('stretch_film'))
-
-    auto['nonstand_packaging_on'] = bool(params.get('nonstand_packaging'))
+    # Короб: разборная/расширенная, упаковка — поддержка как прямых флагов, так и extra_solutions
+    _extra_sols = set(params.get('extra_solutions') or [])
+    auto['disassemblable_box_on'] = bool(params.get('disassemblable_box') or ('disassemblable_box' in _extra_sols))
+    auto['extended_box_on'] = bool(params.get('extended_box') or ('extended_box' in _extra_sols))
+    auto['stretch_film_on'] = bool(params.get('stretch_film') or ('stretch_film' in _extra_sols) or ('stretch_wrap' in _extra_sols))
+    auto['nonstand_packaging_on'] = bool(params.get('nonstand_packaging') or ('nonstand_packaging' in _extra_sols) or ('oversize_packaging' in _extra_sols))
 
 
 
@@ -2789,13 +2786,18 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
         construct_bits.append(_framuga_txt)
 
+    _extra_sols = set(params.get('extra_solutions') or [])
     if auto.get('disassemblable_box_on'):
-
         construct_bits.append("Короб: разборный (болтовое соединение)")
-
     if auto.get('extended_box_on'):
-
         construct_bits.append("Короб: расширенный")
+
+    for sol_key in _extra_sols:
+        if sol_key in ('disassemblable_box', 'extended_box', 'stretch_film', 'stretch_wrap', 'nonstand_packaging', 'oversize_packaging'):
+            continue
+        sol_def = getattr(calc, 'EXTRA_SOLUTIONS', {}).get(sol_key)
+        if sol_def:
+            construct_bits.append(sol_def.get('name', sol_key))
 
 
 

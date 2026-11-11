@@ -1952,6 +1952,8 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       base_items: {},
 
+      extra_solutions: [],
+
     })
 
     setCalcResult(null)
@@ -4187,6 +4189,78 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                     )}
 
+                  </Card>
+
+                  {/* ДОПОЛНИТЕЛЬНЫЕ РЕШЕНИЯ (МНОЖЕСТВЕННЫЙ ВЫБОР) */}
+                  <Card
+                    size="small"
+                    title={
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Space>
+                          <span style={{ fontSize: 14, fontWeight: 600 }}>⚡ Дополнительные решения (из прайса)</span>
+                          <Tag color="blue">Множественный выбор</Tag>
+                        </Space>
+                        {(params.extra_solutions || []).length > 0 && (
+                          <Tag color="cyan" style={{ fontWeight: 600 }}>
+                            Выбрано: {(params.extra_solutions || []).length}
+                          </Tag>
+                        )}
+                      </div>
+                    }
+                    style={{ border: '1px solid #bfdbfe', background: '#f8fafc' }}
+                  >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <Row gutter={[10, 10]}>
+                        {(schema?.extra_solutions || []).map((sol: any) => {
+                          const isSelected = (params.extra_solutions || []).includes(sol.key)
+                          const solPrice = isDouble ? sol.price_2p : sol.price_1p
+                          return (
+                            <Col span={12} key={sol.key}>
+                              <div
+                                onClick={() => {
+                                  const current = params.extra_solutions || []
+                                  const next = isSelected
+                                    ? current.filter((k: string) => k !== sol.key)
+                                    : [...current, sol.key]
+                                  updateParam('extra_solutions', next)
+                                }}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  padding: '8px 12px',
+                                  borderRadius: 6,
+                                  border: isSelected ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                                  background: isSelected ? '#eff6ff' : '#ffffff',
+                                  cursor: 'pointer',
+                                  transition: 'all 0.15s ease',
+                                  userSelect: 'none',
+                                }}
+                              >
+                                <Space>
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={() => {}}
+                                    style={{ cursor: 'pointer', accentColor: '#2563eb' }}
+                                  />
+                                  <span style={{ fontSize: 13, fontWeight: isSelected ? 600 : 400, color: isSelected ? '#1e40af' : '#1e293b' }}>
+                                    {sol.name}
+                                  </span>
+                                </Space>
+                                {solPrice === 0 ? (
+                                  <Tag color="default" style={{ margin: 0 }}>В базе (0 ₽)</Tag>
+                                ) : (
+                                  <Tag color={isSelected ? 'blue' : 'geekblue'} style={{ margin: 0, fontWeight: 500 }}>
+                                    +{solPrice.toLocaleString('ru-RU')} ₽
+                                  </Tag>
+                                )}
+                              </div>
+                            </Col>
+                          )
+                        })}
+                      </Row>
+                    </div>
                   </Card>
 
                   {/* Навигационные кнопки внизу вкладки */}

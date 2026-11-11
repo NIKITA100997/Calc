@@ -76,6 +76,8 @@ export default function AdminPage() {
   const [customItems, setCustomItems] = useState<CustomDoorItem[]>([])
   const [editedPrices, setEditedPrices] = useState<Record<string, Record<string, number>>>({})
   const [savingCategory, setSavingCategory] = useState<string | null>(null)
+  const [selectedPriceCategory, setSelectedPriceCategory] = useState<string>('all')
+  const [priceSearchQuery, setPriceSearchQuery] = useState<string>('')
   const [isAddCustomItemModalOpen, setIsAddCustomItemModalOpen] = useState(false)
   const [addCustomForm] = Form.useForm()
 
@@ -209,6 +211,23 @@ export default function AdminPage() {
       const categoryOverrides = editedPrices[categoryId] || {}
       await doorPricesApi.updateCategory(categoryId, categoryOverrides)
       message.success('Цены успешно сохранены!')
+      const data = await doorPricesApi.getAll()
+      setCategories(data.categories || [])
+    } catch (err: any) {
+      message.error('Ошибка сохранения цен: ' + (err.response?.data?.detail || err.message))
+    } finally {
+      setSavingCategory(null)
+    }
+  }
+
+  const handleSaveAllCategories = async () => {
+    setSavingCategory('all')
+    try {
+      for (const cat of categories) {
+        const categoryOverrides = editedPrices[cat.id] || {}
+        await doorPricesApi.updateCategory(cat.id, categoryOverrides)
+      }
+      message.success('Все разделы прайс-листа успешно сохранены!')
       const data = await doorPricesApi.getAll()
       setCategories(data.categories || [])
     } catch (err: any) {
@@ -538,73 +557,159 @@ export default function AdminPage() {
 
   // --- Вкладка 3: Прайс-лист дверей ---
   const renderPricesTab = () => {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text type="secondary">
-            Базовые цены полотен, надбавки за стеклопакеты, замки, ручки и доводчики.
-          </Text>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => setIsAddCustomItemModalOpen(true)}
-          >
-            Добавить новую опцию
-          </Button>
-        </div>
+    // Фильтрация категорий по вкладке и поисковому запросу
+    const q = priceSearchQuery.trim().toLowerCase()
+    const filteredCategories = categories
+      .filter((cat) => selectedPriceCategory === 'all' || cat.id === selectedPriceCategory)
+      .map((cat) => {
+        if (!q) return cat
+        const filteredItems = cat.items.filter(
+          (it) =>
+            it.name.toLowerCase().includes(q) ||
+            it.key.toLowerCase().includes(q) ||
+            (it.desc && it.desc.toLowerCase().includes(q))
+        )
+        return { ...cat, items: filteredItems }
+      })
+      .filter((cat) => cat.items.length > 0 || !q)
 
-        {categories.map((cat) => (
-          <Card
-            key={cat.id}
-            title={cat.title}
-            size="small"
-            extra={
+    const categoryTabItems = [
+      { key: 'all', label: `Все категории (${categories.length})` },
+      ...categories.map((cat) => ({
+        key: cat.id,
+        label: `${cat.title.split(' ')[0]} ${cat.title.split(' ').slice(1, 3).join(' ')} (${cat.items.length})`,
+      })),
+      ...(customItems.length > 0 ? [{ key: 'custom', label: `➕ Пользовательские (${customItems.length})` }] : []),
+    ]
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <Card size="small" style={{ background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+          <Row gutter={[12, 12]} align="middle" justify="space-between">
+            <Col xs={24} md={10}>
+              <Input.Search
+                placeholder="🔍 Поиск по прайсам (замок, остекление, металл, доборы)..."
+                value={priceSearchQuery}
+                onChange={(e) => setPriceSearchQuery(e.target.value)}
+                allowClear
+                style={{ width: '100%' }}
+              />
+            </Col>
+            <Col xs={24} md={14} style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <Button
                 type="primary"
-                size="small"
                 icon={<SaveOutlined />}
-                loading={savingCategory === cat.id}
-                onClick={() => handleSaveCategoryPrices(cat.id)}
+                loading={savingCategory === 'all'}
+                onClick={handleSaveAllCategories}
+                style={{ background: '#16a34a', borderColor: '#16a34a' }}
               >
-                Сохранить раздел
+                Сохранить все разделы
               </Button>
-            }
-          >
-            <Table
-              dataSource={cat.items}
-              rowKey="key"
-              pagination={false}
+              <Button
+                type="default"
+                icon={<PlusOutlined />}
+                onClick={() => setIsAddCustomItemModalOpen(true)}
+              >
+                Добавить новую опцию
+              </Button>
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={loadData}
+                loading={loading}
+              >
+                Обновить
+              </Button>
+            </Col>
+          </Row>
+        </Card>
+
+        {/* Быстрый переключатель категорий прайса */}
+        <Tabs
+          type="card"
+          size="small"
+          activeKey={selectedPriceCategory}
+          onChange={setSelectedPriceCategory}
+          items={categoryTabItems}
+          style={{ marginBottom: 0 }}
+        />
+
+        {selectedPriceCategory !== 'custom' &&
+          filteredCategories.map((cat) => (
+            <Card
+              key={cat.id}
+              title={
+                <Space>
+                  <span>{cat.title}</span>
+                  <Tag color="blue">{cat.items.length} поз.</Tag>
+                </Space>
+              }
               size="small"
-              columns={[
-                { title: 'Наименование позиции', dataIndex: 'name', key: 'name' },
-                { title: 'Код', dataIndex: 'key', key: 'key', width: 140, render: (k) => <Tag>{k}</Tag> },
-                {
-                  title: 'Цена в расчёте',
-                  dataIndex: 'price',
-                  key: 'price',
-                  width: 180,
-                  render: (_: any, item: any) => (
-                    <InputNumber
-                      min={0}
-                      step={50}
-                      value={editedPrices[cat.id]?.[item.key] ?? item.price}
-                      onChange={(v) => handlePriceChange(cat.id, item.key, v)}
-                      style={{ width: 140 }}
-                    />
-                  ),
-                },
-                { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 90 },
-                { title: 'Описание', dataIndex: 'desc', key: 'desc', render: (d) => <Text type="secondary">{d || '—'}</Text> },
-              ]}
-            />
-          </Card>
-        ))}
-        {customItems.length > 0 && (
+              extra={
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<SaveOutlined />}
+                  loading={savingCategory === cat.id}
+                  onClick={() => handleSaveCategoryPrices(cat.id)}
+                >
+                  Сохранить раздел
+                </Button>
+              }
+            >
+              <Table
+                dataSource={cat.items}
+                rowKey="key"
+                pagination={false}
+                size="small"
+                columns={[
+                  {
+                    title: 'Наименование позиции',
+                    dataIndex: 'name',
+                    key: 'name',
+                    render: (t: string) => <span style={{ fontWeight: 500 }}>{t}</span>,
+                  },
+                  {
+                    title: 'Код (ID)',
+                    dataIndex: 'key',
+                    key: 'key',
+                    width: 160,
+                    render: (k: string) => <Tag style={{ fontFamily: 'monospace' }}>{k}</Tag>,
+                  },
+                  {
+                    title: 'Цена в расчёте',
+                    dataIndex: 'price',
+                    key: 'price',
+                    width: 170,
+                    render: (_: any, item: any) => (
+                      <InputNumber
+                        min={0}
+                        step={50}
+                        value={editedPrices[cat.id]?.[item.key] ?? item.price}
+                        onChange={(v) => handlePriceChange(cat.id, item.key, v)}
+                        style={{ width: 140 }}
+                        addonAfter="₽"
+                      />
+                    ),
+                  },
+                  { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 90 },
+                  {
+                    title: 'Описание / Прайс-источник',
+                    dataIndex: 'desc',
+                    key: 'desc',
+                    render: (d: string) => <Text type="secondary">{d || '—'}</Text>,
+                  },
+                ]}
+              />
+            </Card>
+          ))}
+
+        {(selectedPriceCategory === 'all' || selectedPriceCategory === 'custom') && customItems.length > 0 && (
           <Card
             title={
               <Space>
                 <PlusOutlined style={{ color: '#1890ff' }} />
                 <span>Пользовательские дополнительные позиции и опции</span>
+                <Tag color="cyan">{customItems.length} поз.</Tag>
               </Space>
             }
             size="small"
