@@ -132,6 +132,7 @@ _PP_GLAZING_LABELS = {
 }
 
 BASE_ITEMS = [
+    {"key": "usilenie_dovodchik", "label": "Усиление под доводчик (в полотне)"},
     {"key": "uteplitel", "label": "Утеплитель полотна (негорючая минплита)"},
     {"key": "uteplenie_korobki", "label": "Утепление коробки минеральной ватой"},
     {"key": "montaj_ushi", "label": "Монтажные пластины (уши)", "field": "montaj_ushi_size_mm", "field_label": "Размер, мм", "default": 150},

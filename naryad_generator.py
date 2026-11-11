@@ -219,42 +219,33 @@ def get_auto_params(params):
     # минплиты, которые не зависят от этой галочки).
 
     _BASE_KEYS_WITH_OWN_GATED_ROW = {
-
         'protivosjem', 'otvetnaya_planka', 'uteplenie_korobki', 'termo_lenta',
-
         'montaj_ushi', 'zaglushki_anker', 'kontur_polotno', 'kontur_korobka', 'zaklepki',
-
+        'usilenie_dovodchik',
     }
-
     _base_keys_for_notes = [k for k in _base_keys if k not in _BASE_KEYS_WITH_OWN_GATED_ROW]
-
     auto['base_included'] = [_base_label_with_value(k) for k in _base_keys_for_notes if bi.get(k, True)]
-
     auto['base_excluded'] = [_BASE_LABELS[k] for k in _base_keys_for_notes if not bi.get(k, True)]
 
-
-
     # 2026-10-25: раньше antisjem/antisjem_qty считались, но НИГДЕ не писались
-
     # в файл (мёртвый код) — строка «Противосъёмы» в наряде показывала
-
     # статичное «ДА» независимо от галочки в «База изделия». Теперь реально
-
     # используется (см. generate_naryad_excel) и явно учитывает галочку.
-
     auto['antisjem_on'] = bi.get('protivosjem', True)
-
     auto['antisjem'] = 'ДА' if auto['antisjem_on'] else 'НЕТ'
-
     auto['antisjem_qty'] = (2 if params.get('panels', 1) == 1 else 4) if auto['antisjem_on'] else 0
 
+    has_closer = params.get('closer', 'none') not in ('none', '', None)
+    extra_sols = set(params.get('extra_solutions') or [])
+    has_prep_closer = has_closer or ('prep_closer' in extra_sols) or ('prep_recessed_closer' in extra_sols) or bool(params.get('prep_closer'))
 
+    # Подготовка под доводчик (в коробе / сварщику) — только при выборе доводчика или опции подготовки
+    auto['prep_closer_box_on'] = has_prep_closer
+    auto['prep_closer_box'] = 'ДА' if has_prep_closer else 'НЕТ'
 
-    has_closer = params.get('closer', 'none') != 'none'
-
-    auto['prep_closer_box'] = 'ДА' if has_closer else 'НЕТ'
-
-    auto['prep_closer_weld'] = 'ДА' if has_closer else 'НЕТ'
+    # Усиление под доводчик — базовая комплектация полотна, идёт всегда в наряде
+    auto['prep_closer_weld_on'] = bi.get('usilenie_dovodchik', True)
+    auto['prep_closer_weld'] = 'ДА' if auto['prep_closer_weld_on'] else 'НЕТ'
 
     # Тип доводчика — решение пользователя 2026-10-25: наряд должен показывать
 
@@ -2283,10 +2274,8 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
 
     # --- Подготовка под доводчик, в коробе (строка 12) ---
-
-    has_closer = params.get('closer', 'none') != 'none'
-
-    _pick(ws, 'H12', 'J12', has_closer)
+    has_closer = params.get('closer', 'none') not in ('none', '', None)
+    _pick(ws, 'H12', 'J12', auto.get('prep_closer_box_on', False))
 
 
 
@@ -2436,7 +2425,8 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     _pick(ws, 'D27', 'D28', auto.get('minplita_density') == 90)
 
-    _highlight(ws, 'C29', has_closer and door_type != 'tech_single')
+    # Усиление под доводчик — базовая комплектация полотна, идёт всегда
+    _highlight(ws, 'C29', auto.get('prep_closer_weld_on', True))
 
     _pick(ws, 'C30', 'D30', auto.get('has_glazing', False))
 
@@ -2464,7 +2454,8 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
         _append(ws, 'D34', str(auto.get('hinges_2p_add', 0)))
 
-    _pick(ws, 'C35', 'D35', has_closer)
+    # Подготовка под доводчик — только при выборе доводчика или опции подготовки
+    _pick(ws, 'C35', 'D35', auto.get('prep_closer_box_on', False))
 
     # «Утепление коробки» — 2026-10-25: раньше зависело ТОЛЬКО от наличия
 
