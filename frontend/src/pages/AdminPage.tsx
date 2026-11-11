@@ -18,6 +18,7 @@ import {
   Row,
   Col,
   Tooltip,
+  Radio,
 } from 'antd'
 import {
   KeyOutlined,
@@ -62,11 +63,6 @@ const DOOR_TYPE_OPTIONS = [
   { value: 'dtm_single', label: 'ДТМ (1-лист)' },
   { value: 'lpm_ei60', label: 'ЛПМ (люк п/п)' },
   { value: 'ltm', label: 'ЛТМ (люк техн.)' },
-]
-
-const LEAF_TYPE_OPTIONS = [
-  { value: '1p', label: '1' },
-  { value: '2p', label: '2' },
 ]
 
 export default function AdminPage() {
@@ -341,6 +337,12 @@ export default function AdminPage() {
 
   const handleAddItem = async (values: any) => {
     try {
+      const leafTypes =
+        values.leaf_types_choice === '1p'
+          ? ['1p']
+          : values.leaf_types_choice === '2p'
+          ? ['2p']
+          : (values.leaf_types || [])
       await doorPricesApi.addItem({
         category: values.category,
         name: values.name,
@@ -350,7 +352,7 @@ export default function AdminPage() {
         unit: values.unit,
         desc: values.desc,
         door_types: values.door_types || [],
-        leaf_types: values.leaf_types || [],
+        leaf_types: leafTypes,
       })
       message.success(`Позиция «${values.name}» успешно добавлена в раздел!`)
       setIsAddCustomItemModalOpen(false)
@@ -837,13 +839,13 @@ export default function AdminPage() {
                 pagination={false}
                 size="small"
                 tableLayout="fixed"
-                scroll={{ x: !['raw_materials', 'base_constructions'].includes(cat.id) ? 1240 : 960 }}
+                scroll={{ x: !['raw_materials', 'base_constructions'].includes(cat.id) ? 1320 : 980 }}
                 columns={[
                   {
                     title: 'Наименование позиции',
                     dataIndex: 'name',
                     key: 'name',
-                    width: 380,
+                    width: 420,
                     render: (_: string, item: any) => {
                       const val = editedNames[cat.id]?.[item.key] ?? item.name
                       const isCustom = item.is_custom
@@ -869,7 +871,7 @@ export default function AdminPage() {
                     title: 'Код (ID)',
                     dataIndex: 'key',
                     key: 'key',
-                    width: 110,
+                    width: 105,
                     render: (k: string) => <Tag style={{ fontFamily: 'monospace', margin: 0 }}>{k}</Tag>,
                   },
                   {
@@ -892,7 +894,7 @@ export default function AdminPage() {
                     title: 'Ед.',
                     dataIndex: 'unit',
                     key: 'unit',
-                    width: 85,
+                    width: 80,
                     align: 'center' as const,
                     render: (u: string) => (
                       <span style={{ whiteSpace: 'nowrap', fontWeight: 500 }}>{u || 'шт.'}</span>
@@ -903,7 +905,7 @@ export default function AdminPage() {
                         {
                           title: 'Типы дверей',
                           key: 'door_types',
-                          width: 175,
+                          width: 180,
                           render: (_: any, item: any) => {
                             const currentTypes = editedDoorTypes[cat.id]?.[item.key] ?? item.door_types ?? []
                             return (
@@ -925,28 +927,69 @@ export default function AdminPage() {
                         },
                         {
                           title: (
-                            <Tooltip title="Польность (створки): 1 или 2 (пусто = любая)">
-                              <span style={{ cursor: 'help' }}>1 / 2</span>
+                            <Tooltip title="Створки: 1 (только 1 створка), 2 (только 2 створки), 1/2 (любая)">
+                              <span style={{ cursor: 'help' }}>Створки</span>
                             </Tooltip>
                           ),
                           key: 'leaf_types',
-                          width: 85,
+                          width: 130,
                           align: 'center' as const,
                           render: (_: any, item: any) => {
                             const currentLeaves = editedLeafTypes[cat.id]?.[item.key] ?? item.leaf_types ?? []
+                            const currentVal =
+                              currentLeaves.length === 1 && currentLeaves[0] === '1p'
+                                ? '1p'
+                                : currentLeaves.length === 1 && currentLeaves[0] === '2p'
+                                ? '2p'
+                                : 'all'
+
                             return (
-                              <Select
-                                mode="multiple"
+                              <Radio.Group
                                 size="small"
-                                placeholder="1/2"
-                                value={currentLeaves}
-                                onChange={(vals) => handleLeafTypesChange(cat.id, item.key, vals)}
-                                options={LEAF_TYPE_OPTIONS}
-                                style={{ width: '100%' }}
-                                maxTagCount={2}
-                                popupMatchSelectWidth={false}
-                                allowClear
-                              />
+                                buttonStyle="solid"
+                                value={currentVal}
+                                onChange={(e) => {
+                                  const val = e.target.value
+                                  const newLeaves = val === '1p' ? ['1p'] : val === '2p' ? ['2p'] : []
+                                  handleLeafTypesChange(cat.id, item.key, newLeaves)
+                                }}
+                                style={{ display: 'inline-flex', whiteSpace: 'nowrap' }}
+                              >
+                                <Tooltip title="Только 1-польные (1 створка)">
+                                  <Radio.Button
+                                    value="1p"
+                                    style={{
+                                      padding: '0 8px',
+                                      fontWeight: currentVal === '1p' ? 700 : 400,
+                                    }}
+                                  >
+                                    1
+                                  </Radio.Button>
+                                </Tooltip>
+                                <Tooltip title="Только 2-польные (2 створки)">
+                                  <Radio.Button
+                                    value="2p"
+                                    style={{
+                                      padding: '0 8px',
+                                      fontWeight: currentVal === '2p' ? 700 : 400,
+                                    }}
+                                  >
+                                    2
+                                  </Radio.Button>
+                                </Tooltip>
+                                <Tooltip title="Для любых дверей (1 и 2 створки)">
+                                  <Radio.Button
+                                    value="all"
+                                    style={{
+                                      padding: '0 7px',
+                                      fontSize: 11,
+                                      fontWeight: currentVal === 'all' ? 700 : 400,
+                                    }}
+                                  >
+                                    1/2
+                                  </Radio.Button>
+                                </Tooltip>
+                              </Radio.Group>
                             )
                           },
                         },
@@ -1446,13 +1489,12 @@ export default function AdminPage() {
                       allowClear
                     />
                   </Form.Item>
-                  <Form.Item name="leaf_types" label="Створки / Польность (1 или 2, пусто = любая)">
-                    <Select
-                      mode="multiple"
-                      placeholder="1 / 2 (по умолчанию любая)"
-                      options={LEAF_TYPE_OPTIONS}
-                      allowClear
-                    />
+                  <Form.Item name="leaf_types_choice" label="Створки / Польность" initialValue="all">
+                    <Radio.Group buttonStyle="solid">
+                      <Radio.Button value="all">1/2 (для любых)</Radio.Button>
+                      <Radio.Button value="1p">1 (только 1 створка)</Radio.Button>
+                      <Radio.Button value="2p">2 (только 2 створки)</Radio.Button>
+                    </Radio.Group>
                   </Form.Item>
                 </>
               )
