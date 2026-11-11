@@ -462,6 +462,7 @@ DOOR_TYPE_CHOICES = [
     {"key": "dtm_single", "label": "ДТМ (1-лист)"},
     {"key": "lpm_ei60", "label": "ЛПМ (люк п/п)"},
     {"key": "ltm", "label": "ЛТМ (люк техн.)"},
+    {"key": "framuga", "label": "Фрамуга"},
 ]
 
 LEAF_TYPE_CHOICES = [

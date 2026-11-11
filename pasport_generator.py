@@ -120,6 +120,24 @@ def get_door_designation(params, include_dims=True):
     - ЛПМ1-н-EI60-725х770
     """
     door_type = str(params.get('door_type', 'ei60')).lower()
+    pp_class = str(params.get('pp_class', '')).lower()
+
+    if door_type == 'framuga' or pp_class == 'framuga':
+        var = str(params.get('pp_variant', 'framuga_deaf'))
+        glazing = params.get('glazing_type', 'none')
+        has_glazing = glazing not in ('none', '', None)
+        if var == 'framuga_glazed' or has_glazing:
+            kind_str = "со стеклом"
+        elif var == 'framuga_vent':
+            kind_str = "с вент. решёткой"
+        else:
+            kind_str = "глухая"
+        w = params.get('width', 900)
+        h = params.get('height', 300)
+        if include_dims:
+            return f"Фрамуга {kind_str} {h}х{w}"
+        return f"Фрамуга {kind_str}"
+
     is_luke = is_luke_product(params)
     glazing = params.get('glazing_type', 'none')
     has_glazing = glazing not in ('none', '', None)

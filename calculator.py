@@ -782,6 +782,12 @@ def get_base_price(door_type, panels, width, height, galvanized=False):
         if rate is not None:
             return rate, True, True
 
+    if door_type == 'framuga':
+        area = (width / 1000) * (height / 1000)
+        if area <= 0.6:
+            return FRAMUGI.get('deaf_up_to_06', 7100.0), False, False
+        return FRAMUGI.get('deaf_nonstand', 7100.0), True, False
+
     if door_type == 'tech_single':
         return PRICE_TABLES['tech_single']['any'], False, False
     if door_type == 'tech_double':
@@ -840,7 +846,13 @@ def calculate_cost(params, custom_hardware=None):
         metal_spec = get_pp60_metal_spec(panels, width, height, with_nalichnik,
                                           leaf_depth, active_leaf_width)
 
-    if metal_spec:
+    if door_type == 'framuga':
+        area_m2 = (width / 1000) * (height / 1000)
+        sheets = max(0.4, round(area_m2 * 1.5, 1))
+        sheet_weight = SHEET_2200_WEIGHT_12 * (metal_thickness / 1.2)
+        metal_kg = round(sheets * sheet_weight, 1)
+        sheets_desc = f'{sheets:.1f} л (фрамуга)'
+    elif metal_spec:
         # {длина_листа_м: кол-во} -> вес = длина×1.25(ширина листа)×толщина(м)×плотность
         metal_kg = sum(count * length_m * 1.25 * (metal_thickness / 1000) * STEEL_DENSITY
                         for length_m, count in metal_spec.items())
@@ -917,10 +929,14 @@ def calculate_cost(params, custom_hardware=None):
     # === 5. ФУРНИТУРА ===
     # «Стороны» (доплата за ручку с 2 сторон полотна) убрана по просьбе
     # пользователя 2026-10-24 — больше не умножаем цену ручки.
-    hardware_cost = HARDWARE_BASE_KIT
-    hardware_details = []
+    if door_type == 'framuga':
+        hardware_cost = 0
+        hardware_details = []
+    else:
+        hardware_cost = HARDWARE_BASE_KIT
+        hardware_details = []
 
-    handle = params.get('handle') or 'none'
+    handle = 'none' if door_type == 'framuga' else (params.get('handle') or 'none')
     # 'none' — ручек нет вообще (галочка «Ручки» снята в мастере ПП).
     if handle == 'own_entry':
         _hp = round(params.get('handle_custom_price', 0) or 0)
@@ -1069,10 +1085,10 @@ def calculate_cost(params, custom_hardware=None):
         glazing_type = (f"{glazing_type} + {glazing2_type}" if glazing_type != 'none'
                         else glazing2_type)
 
-    # === 7. ФРАМУГА ===
+    # === 7. ФРАМУГА (надстройка над дверью, если это не отдельная фрамуга) ===
     framuga_cost = 0
     framuga_type = params.get('framuga_type', 'none')
-    if framuga_type != 'none':
+    if door_type != 'framuga' and framuga_type != 'none':
         if framuga_type == 'deaf_up_to_06':
             framuga_cost = FRAMUGI['deaf_up_to_06']
         else:
@@ -1159,32 +1175,48 @@ def calculate_cost(params, custom_hardware=None):
     # Перенесено ВЫШЕ покраски (было "16") — нужны для base_door_cost/base_used
     # ДО расчёта наценки за цвет (см. следующий шаг: наценка считается от цены
     # полотна, а не от сырой стоимости краски — решение пользователя 2026-08-13).
-    base_consumables_cost = round(BASE_CONSUMABLES)
-    glue_cost = round(GLUE_PER_LEAF * panels)
-    if panels == 1:
-        hinges_count_desc = f'{get_hinges_1p_count(width, height)}шт'
-        hinge_base_cost = round(get_hinges_1p_count(width, height) * HINGE_UNIT_PRICE)
+    if door_type == 'framuga':
+        base_consumables_cost = round(BASE_CONSUMABLES * 0.4)
+        glue_cost = 0
+        hinges_count_desc = 'без петель (фрамуга)'
+        hinge_base_cost = 0
+        edge_bolt_cost = 0
+        termo_tape_cost = 0
+        base_door_cost = (metal_cost + minplita_cost + paint_cost_base + labor + base_consumables_cost)
+        
+        # Базовая цена продажи фрамуги по прайсу (7100 до 0.6м2 или 7100/м2, решетка 15500/м2)
+        fr_variant = params.get('pp_variant', 'framuga_deaf')
+        fr_type = params.get('framuga_type', 'none')
+        area = (width / 1000) * (height / 1000)
+        if fr_variant == 'framuga_vent' or fr_type == 'with_vent':
+            base_price = round(FRAMUGI.get('with_vent', 15500.0) * area)
+        elif fr_variant == 'framuga_glazed' or fr_type == 'with_glass':
+            base_price = round(FRAMUGI.get('with_glass', 7100.0) * area)
+        else: # глухая
+            if area <= 0.6:
+                base_price = round(FRAMUGI.get('deaf_up_to_06', 7100.0))
+            else:
+                base_price = round(FRAMUGI.get('deaf_nonstand', 7100.0) * area)
+        has_galvanized_rate = False
     else:
-        hinges_count_desc = f'{panels} створ. × 3шт'
-        hinge_base_cost = round(HINGE_BASE_PER_LEAF * panels)
-    edge_bolt_cost = EDGE_BOLT_2P if panels == 2 else 0
-    # терморасширяющаяся лента — только на ei60/eis60, на технических дверях
-    # (tech_insulated/tech_single/tech_double) не ставится вообще (наряд это уже
-    # отражал через termo_tape, себестоимость теперь тоже это учитывает)
-    termo_tape_cost = round(TERMO_TAPE_PRICE) if door_type in ('ei60', 'eis60') else 0
+        base_consumables_cost = round(BASE_CONSUMABLES)
+        glue_cost = round(GLUE_PER_LEAF * panels)
+        if panels == 1:
+            hinges_count_desc = f'{get_hinges_1p_count(width, height)}шт'
+            hinge_base_cost = round(get_hinges_1p_count(width, height) * HINGE_UNIT_PRICE)
+        else:
+            hinges_count_desc = f'{panels} створ. × 3шт'
+            hinge_base_cost = round(HINGE_BASE_PER_LEAF * panels)
+        edge_bolt_cost = EDGE_BOLT_2P if panels == 2 else 0
+        termo_tape_cost = round(TERMO_TAPE_PRICE) if door_type in ('ei60', 'eis60') else 0
 
-    # === 15. БАЗА ПОЛОТНА ===
-    # "База двери" — то, что зависит только от типа/размера/толщины и не считается
-    # опцией (металл, минплита, базовая краска, базовый комплект фурнитуры 455₽,
-    # трудозатраты, базовые расходники, клей, базовые петли, торцевая задвижка на 2п).
-    # Если выбрана цена по прайсу — эта часть заменяется ею целиком, а все допы
-    # (см. addons_cost) добавляются сверху в любом случае.
-    base_door_cost = (metal_cost + minplita_cost + paint_cost_base + labor +
-                       HARDWARE_BASE_KIT + base_consumables_cost + glue_cost +
-                       hinge_base_cost + edge_bolt_cost + termo_tape_cost)
+        # === 15. БАЗА ПОЛОТНА ===
+        base_door_cost = (metal_cost + minplita_cost + paint_cost_base + labor +
+                           HARDWARE_BASE_KIT + base_consumables_cost + glue_cost +
+                           hinge_base_cost + edge_bolt_cost + termo_tape_cost)
 
-    base_price, has_galvanized_rate = calculate_base_price(door_type, panels, width, height,
-                                                             galvanized=galvanized_steel)
+        base_price, has_galvanized_rate = calculate_base_price(door_type, panels, width, height,
+                                                                 galvanized=galvanized_steel)
     use_pricelist_base = params.get('use_pricelist_base', False)
     overhead = params.get('overhead', get_overhead())
     margin_percent = params.get('margin_percent', get_default_margin())
@@ -1240,10 +1272,14 @@ def calculate_cost(params, custom_hardware=None):
     custom_extras = params.get('custom_extras', [])
     custom_extras_cost = round(sum(e.get('price', 0) * e.get('qty', 1) for e in custom_extras))
 
-    addons_cost = ((hardware_cost - HARDWARE_BASE_KIT) + paint_surcharge +
-                   glazing_cost + framuga_cost + bumper_cost + dobor_cost +
-                   box_cost + extra_solutions_cost + prep_cost + metal_surcharge + inner_opening_cost +
-                   packaging_cost + custom_extras_cost)
+    if door_type == 'framuga':
+        addons_cost = (paint_surcharge + glazing_cost + extra_solutions_cost +
+                       metal_surcharge + packaging_cost + custom_extras_cost)
+    else:
+        addons_cost = ((hardware_cost - HARDWARE_BASE_KIT) + paint_surcharge +
+                       glazing_cost + framuga_cost + bumper_cost + dobor_cost +
+                       box_cost + extra_solutions_cost + prep_cost + metal_surcharge + inner_opening_cost +
+                       packaging_cost + custom_extras_cost)
 
     # Допы (фурнитура/остекление/фрамуга/доп.опции и т.п.) — это уже готовые
     # продажные цены (тоже из прайса), свою маржу калькулятора на них не

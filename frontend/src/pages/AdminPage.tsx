@@ -63,6 +63,7 @@ const DOOR_TYPE_OPTIONS = [
   { value: 'dtm_single', label: 'ДТМ (1-лист)' },
   { value: 'lpm_ei60', label: 'ЛПМ (люк п/п)' },
   { value: 'ltm', label: 'ЛТМ (люк техн.)' },
+  { value: 'framuga', label: 'Фрамуга' },
 ]
 
 export default function AdminPage() {

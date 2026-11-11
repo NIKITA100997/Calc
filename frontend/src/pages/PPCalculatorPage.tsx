@@ -46,6 +46,8 @@ interface BlueprintProps {
 
   panels: number
 
+  isFramuga?: boolean
+
   workingLeafWidth: number
 
   opening: string
@@ -94,7 +96,18 @@ interface BlueprintProps {
 
 }
 
-
+const RAL_HEX_MAP: Record<string, string> = {
+  '7035': '#d2d6d9',
+  '7040': '#9da3a6',
+  '7024': '#474a51',
+  '7016': '#383e42',
+  '9005': '#2c2d30',
+  '8017': '#4a2f26',
+  '9016': '#f4f5f5',
+  '9006': '#a5a8a6',
+  '5005': '#1b4f72',
+  '3000': '#922b21',
+}
 
 function DoorBlueprint({
 
@@ -146,7 +159,59 @@ function DoorBlueprint({
 
   g2Same = true,
 
+  isFramuga = false,
+
 }: BlueprintProps) {
+
+  if (isFramuga) {
+    const fw = Math.max(width || 900, 200)
+    const fh = Math.max(height || 400, 150)
+    const fScale = Math.min(180 / fw, 170 / fh)
+    const sW = Math.round(fw * fScale)
+    const sH = Math.round(fh * fScale)
+    const pad = 24
+    const ralKey = (colorRal || '7035').replace(/[^\d]/g, '')
+    const fillColor = RAL_HEX_MAP[ralKey] || '#94a3b8'
+
+    return (
+      <div style={{ textAlign: 'center', padding: '10px 0' }}>
+        <svg
+          width={sW + pad * 2}
+          height={sH + pad * 2}
+          style={{ overflow: 'visible' }}
+        >
+          <g stroke="#94a3b8" strokeWidth={1} fill="none">
+            <line x1={pad} y1={pad - 6} x2={pad + sW} y2={pad - 6} />
+            <line x1={pad} y1={pad - 10} x2={pad} y2={pad - 2} />
+            <line x1={pad + sW} y1={pad - 10} x2={pad + sW} y2={pad - 2} />
+            <line x1={pad - 6} y1={pad} x2={pad - 6} y2={pad + sH} />
+            <line x1={pad - 10} y1={pad} x2={pad - 2} y2={pad} />
+            <line x1={pad - 10} y1={pad + sH} x2={pad - 2} y2={pad + sH} />
+          </g>
+          <text x={pad + sW / 2} y={pad - 9} fill="#64748b" fontSize={9} textAnchor="middle">{fw} мм</text>
+          <text x={pad - 9} y={pad + sH / 2} fill="#64748b" fontSize={9} textAnchor="middle" transform={`rotate(-90 ${pad - 9} ${pad + sH / 2})`}>{fh} мм</text>
+
+          <rect x={pad} y={pad} width={sW} height={sH} fill="#334155" rx={1} />
+          
+          {hasGlazing ? (
+            <g>
+              <rect x={pad + 6} y={pad + 6} width={Math.max(10, sW - 12)} height={Math.max(10, sH - 12)} fill="#bae6fd" stroke="#0284c7" strokeWidth={1} />
+              <text x={pad + sW / 2} y={pad + sH / 2 + 3} fill="#0369a1" fontSize={8} textAnchor="middle">
+                Стекло {Math.max(glassWidth || fw - 150, 100)}×{Math.max(glassHeight || fh - 150, 80)} мм
+              </text>
+            </g>
+          ) : (
+            <g>
+              <rect x={pad + 4} y={pad + 4} width={Math.max(10, sW - 8)} height={Math.max(10, sH - 8)} fill={fillColor} />
+              <text x={pad + sW / 2} y={pad + sH / 2 + 3} fill="#ffffff" fontSize={8} textAnchor="middle">
+                Фрамуга {fw}×{fh}
+              </text>
+            </g>
+          )}
+        </svg>
+      </div>
+    )
+  }
 
   const isDouble = panels === 2
 
@@ -197,32 +262,7 @@ function DoorBlueprint({
 
 
   // Цвет полотна по RAL
-
-  const ralHexMap: Record<string, string> = {
-
-    '7035': '#d2d6d9',
-
-    '7040': '#9da3a6',
-
-    '7024': '#474a51',
-
-    '7016': '#383e42',
-
-    '9005': '#2c2d30',
-
-    '8017': '#4a2f26',
-
-    '9016': '#f4f5f5',
-
-    '9006': '#a5a8a6',
-
-    '5005': '#1b4f72',
-
-    '3000': '#922b21',
-
-  }
-
-  const leafColor = ralHexMap[colorRal] || '#e2e8f0'
+  const leafColor = RAL_HEX_MAP[colorRal] || '#e2e8f0'
 
 
 
@@ -1229,7 +1269,9 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-  const isDouble = (schema?.variants?.[params.pp_variant]?.panels || 1) === 2
+  const isFramuga = params.pp_class === 'framuga'
+
+  const isDouble = !isFramuga && ((schema?.variants?.[params.pp_variant]?.panels || 1) === 2)
 
   const hasGlazing = schema?.variants?.[params.pp_variant]?.has_glazing ?? false
 
@@ -1246,6 +1288,20 @@ const [activeTab, setActiveTab] = useState('dimensions')
     }
 
   }, [hasGlazing, activeTab])
+
+
+
+  // Автоматический перенос с вкладки фурнитуры, если выбрана фрамуга (для фрамуги фурнитура не нужна)
+
+  useEffect(() => {
+
+    if (isFramuga && activeTab === 'hardware') {
+
+      setActiveTab('dimensions')
+
+    }
+
+  }, [isFramuga, activeTab])
 
 
 
@@ -1291,33 +1347,49 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
   const checklist = useMemo(() => {
 
-    const items: Array<{ key: string; label: string; tab: string; tabKey: string; ok: boolean }> = [
+    const items: Array<{ key: string; label: string; tab: string; tabKey: string; ok: boolean }> = isFramuga
 
-      { key: 'size_w', label: 'Ширина двери (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.width) > 0 },
+      ? [
 
-      { key: 'size_h', label: 'Высота двери (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.height) > 0 },
+          { key: 'size_w', label: 'Ширина фрамуги (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.width) > 0 },
 
-      { key: 'opening', label: 'Тип открывания', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening) },
+          { key: 'size_h', label: 'Высота фрамуги (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.height) > 0 },
 
-      { key: 'opening_side', label: 'Позиционирование', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening_side) },
+          { key: 'box_metal', label: 'Толщина стали короба/рамы', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.box_metal_thickness) },
 
-      { key: 'box_metal', label: 'Толщина стали короба', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.box_metal_thickness) },
+          { key: 'paint_type', label: 'Тип покрытия', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean(params.paint_type) },
 
-      { key: 'leaf_metal', label: 'Толщина стали полотна', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.leaf_metal_thickness) },
+          { key: 'color_ral', label: 'Цвет по RAL', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean((params.color_ral || '').trim()) },
 
-      { key: 'paint_type', label: 'Тип покрытия', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean(params.paint_type) },
+        ]
 
-      { key: 'color_ral', label: 'Цвет по RAL', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean((params.color_ral || '').trim()) },
+      : [
 
-      { key: 'threshold', label: 'Тип порога', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.threshold) },
+          { key: 'size_w', label: 'Ширина двери (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.width) > 0 },
 
-      { key: 'lock', label: 'Основной замок', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.lock) },
+          { key: 'size_h', label: 'Высота двери (>0 мм)', tab: 'Размеры', tabKey: 'dimensions', ok: Number(params.height) > 0 },
 
-      { key: 'handle', label: 'Ручка (нажимной гарнитур)', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.handle) },
+          { key: 'opening', label: 'Тип открывания', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening) },
 
-      { key: 'cylinder', label: 'Цилиндровый механизм', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.cylinder) },
+          { key: 'opening_side', label: 'Позиционирование', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.opening_side) },
 
-    ]
+          { key: 'box_metal', label: 'Толщина стали короба', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.box_metal_thickness) },
+
+          { key: 'leaf_metal', label: 'Толщина стали полотна', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.leaf_metal_thickness) },
+
+          { key: 'paint_type', label: 'Тип покрытия', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean(params.paint_type) },
+
+          { key: 'color_ral', label: 'Цвет по RAL', tab: 'Покрытие', tabKey: 'finishing', ok: Boolean((params.color_ral || '').trim()) },
+
+          { key: 'threshold', label: 'Тип порога', tab: 'Размеры', tabKey: 'dimensions', ok: Boolean(params.threshold) },
+
+          { key: 'lock', label: 'Основной замок', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.lock) },
+
+          { key: 'handle', label: 'Ручка (нажимной гарнитур)', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.handle) },
+
+          { key: 'cylinder', label: 'Цилиндровый механизм', tab: 'Фурнитура', tabKey: 'hardware', ok: Boolean(params.cylinder) },
+
+        ]
 
 
 
@@ -2017,20 +2089,19 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
   // Опции выбора варианта исполнения
-
   const variantOptions = useMemo(() => {
-
     if (!schema?.variants) return []
-
-    return Object.entries(schema.variants).map(([key, info]: [string, any]) => ({
-
-      value: key,
-
-      label: info.label,
-
-    }))
-
-  }, [schema])
+    const isFramuga = params.pp_class === 'framuga'
+    return Object.entries(schema.variants)
+      .filter(([_, info]: [string, any]) => {
+        if (isFramuga) return info.for_class === 'framuga'
+        return info.for_class !== 'framuga'
+      })
+      .map(([key, info]: [string, any]) => ({
+        value: key,
+        label: info.label,
+      }))
+  }, [schema, params.pp_class])
 
 
 
@@ -2267,81 +2338,66 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
           {/* Класс двери */}
-
           <Select
-
             value={params.pp_class}
-
             onChange={(val) => {
-
               updateParam('pp_class', val)
-
               if (schema.classes[val]) {
-
                 updateParam('door_type', schema.classes[val].door_type)
-
               }
-
+              if (val === 'framuga') {
+                updateParam('panels', 1)
+                updateParam('lock', 'none')
+                updateParam('handle', 'none')
+                updateParam('closer', 'none')
+                updateParam('cylinder', 'none')
+                updateParam('threshold', 'none')
+                updateParam('pp_variant', 'framuga_deaf')
+                updateParam('height', 400)
+                updateParam('width', 900)
+                if (activeTab === 'hardware') {
+                  setActiveTab('dimensions')
+                }
+              } else {
+                if (params.pp_variant && params.pp_variant.startsWith('framuga_')) {
+                  updateParam('pp_variant', 'single')
+                  updateParam('height', 2100)
+                  updateParam('width', 900)
+                }
+              }
             }}
-
             style={{ width: 175 }}
-
             size="middle"
-
             options={classOptions}
-
           />
 
-
-
           {/* Вариант исполнения */}
-
           <Select
-
             value={params.pp_variant}
-
             onChange={(val) => {
-
               updateParam('pp_variant', val)
-
               const v = schema.variants[val]
-
               if (v) {
-
                 updateParam('panels', v.panels)
-
-                // Если выбрана глухая - сразу сбрасываем остекление
-
-                if (!v.has_glazing) {
-
+                if (val === 'framuga_glazed') {
+                  updateParam('glazing_type', 'pp_small_300x400')
+                  updateParam('glass_width', Math.min(params.width - 150, 400))
+                  updateParam('glass_height', Math.min(params.height - 150, 300))
+                } else if (!v.has_glazing) {
                   updateParam('glazing_type', 'none')
-
                   updateParam('glazing2_type', 'none')
-
                   updateParam('glass_width', 0)
-
                   updateParam('glass_height', 0)
-
                 } else if (params.glazing_type === 'none') {
-
                   updateParam('glazing_type', 'ei60_24')
-
                   updateParam('glass_width', 300)
-
                   updateParam('glass_height', 500)
-
                 }
-
               }
-
             }}
-
             style={{ width: 220 }}
-
             size="middle"
-
             options={variantOptions}
-
           />
 
         </div>
@@ -2479,17 +2535,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
             }}
 
             items={[
-
-              { key: 'dimensions', label: '📐 Размеры и открывание' },
-
+              { key: 'dimensions', label: isFramuga ? '📐 Размеры фрамуги' : '📐 Размеры и открывание' },
               { key: 'finishing', label: '🎨 Покрытие и наличники' },
-
               ...(hasGlazing ? [{ key: 'glazing', label: '🪟 Остекление' }] : []),
-
-              { key: 'hardware', label: '🔐 Фурнитура и замки' },
-
+              ...(!isFramuga ? [{ key: 'hardware', label: '🔐 Фурнитура и замки' }] : []),
               { key: 'base_items', label: '📋 База наряда' },
-
             ]}
 
           />
@@ -2508,228 +2558,123 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
 
-                  <Card size="small" title="Габариты коробки (проема)">
-
+                  <Card size="small" title={isFramuga ? "Габариты фрамуги" : "Габариты коробки (проема)"}>
                     <Row gutter={12}>
-
                       <Col span={isDouble ? 8 : 12}>
-
-                        <Form.Item className={requiredFieldClass('size_h')} label={requiredLabel('size_h', 'Высота двери, мм')} style={{ marginBottom: 6 }}>
-
+                        <Form.Item className={requiredFieldClass('size_h')} label={requiredLabel('size_h', isFramuga ? 'Высота фрамуги, мм' : 'Высота двери, мм')} style={{ marginBottom: 6 }}>
                           <InputNumber
-
-                            min={1200}
-
-                            max={2400}
-
+                            min={isFramuga ? 200 : 1200}
+                            max={isFramuga ? 1500 : 2400}
                             step={10}
-
                             value={params.height}
-
-                            onChange={(v) => updateParam('height', v || 2100)}
-
+                            onChange={(v) => updateParam('height', v || (isFramuga ? 400 : 2100))}
                             style={{ width: '100%' }}
-
                           />
-
                         </Form.Item>
-
                       </Col>
-
                       <Col span={isDouble ? 8 : 12}>
-
-                        <Form.Item className={requiredFieldClass('size_w')} label={requiredLabel('size_w', 'Ширина двери, мм')} style={{ marginBottom: 6 }}>
-
+                        <Form.Item className={requiredFieldClass('size_w')} label={requiredLabel('size_w', isFramuga ? 'Ширина фрамуги, мм' : 'Ширина двери, мм')} style={{ marginBottom: 6 }}>
                           <InputNumber
-
-                            min={600}
-
-                            max={2500}
-
+                            min={isFramuga ? 300 : 600}
+                            max={isFramuga ? 3000 : 2500}
                             step={10}
-
                             value={params.width}
-
                             onChange={(v) => updateParam('width', v || 900)}
-
                             style={{ width: '100%' }}
-
                           />
-
                         </Form.Item>
-
                       </Col>
-
-                      {isDouble && (
-
+                      {!isFramuga && isDouble && (
                         <Col span={8}>
-
                           <Form.Item className={requiredFieldClass('work_leaf')} label={requiredLabel('work_leaf', 'Рабочая створка, мм')} style={{ marginBottom: 6 }}>
-
                             <InputNumber
-
                               min={300}
-
                               max={Math.max((params.width || 1200) - 200, 300)}
-
                               step={10}
-
                               value={params.working_leaf_width}
-
                               onChange={(v) => updateParam('working_leaf_width', v || 900)}
-
                               style={{ width: '100%' }}
-
                             />
-
                           </Form.Item>
-
                         </Col>
-
                       )}
-
                     </Row>
-
                     <div style={{ fontSize: 12, color: '#64748b' }}>
-
-                      Площадь полотна: <b>{(((params.width || 0) * (params.height || 0)) / 1000000).toFixed(2)} м²</b>
-
+                      Площадь {isFramuga ? 'фрамуги' : 'полотна'}: <b>{(((params.width || 0) * (params.height || 0)) / 1000000).toFixed(2)} м²</b>
                     </div>
-
                   </Card>
 
-
-
-                  <Card size="small" title="Тип открывания, позиционирование и порог">
-
-                    <Row gutter={12}>
-
-                      <Col span={8}>
-
-                        <Form.Item className={requiredFieldClass('opening')} label={requiredLabel('opening', 'Тип открывания')} style={{ marginBottom: 6 }}>
-
-                          <Segmented
-
-                            value={params.opening}
-
-                            onChange={(v) => updateParam('opening', v)}
-
-                            options={[
-
-                              { label: 'Наружное (0 ₽)', value: 'outer' },
-
-                              { label: 'Внутреннее (+доплата)', value: 'inner' },
-
-                            ]}
-
-                          />
-
-                        </Form.Item>
-
-                      </Col>
-
-                      <Col span={8}>
-
-                        <Form.Item className={requiredFieldClass('opening_side')} label={requiredLabel('opening_side', 'Позиционирование')} style={{ marginBottom: 6 }}>
-
-                          <Segmented
-
-                            value={params.opening_side}
-
-                            onChange={(v) => updateParam('opening_side', v)}
-
-                            options={[
-
-                              { label: 'Правое', value: 'right' },
-
-                              { label: 'Левое', value: 'left' },
-
-                            ]}
-
-                          />
-
-                        </Form.Item>
-
-                      </Col>
-
-                      <Col span={8}>
-
-                        <Form.Item className={requiredFieldClass('threshold')} label={requiredLabel('threshold', 'Тип порога')} style={{ marginBottom: 6 }}>
-
-                          <Select
-                            size="small"
-                            placeholder="Выберите порог"
-                            value={params.threshold}
-                            onChange={(v) => updateParam('threshold', v)}
-                            options={(isDouble ? (schema.thresholds_2p || schema.thresholds || []) : (schema.thresholds_1p || schema.thresholds || [])).map((t: any) => ({ value: t.key, label: t.label }))}
-                            style={{ width: '100%' }}
-                          />
-
-                        </Form.Item>
-
-                      </Col>
-
-                    </Row>
-
-
-
-                    <Row gutter={12} style={{ marginTop: 6 }}>
-
-                      <Col span={12}>
-
-                        <Form.Item label="Дополнительные петли" style={{ marginBottom: 0 }}>
-
-                          <InputNumber
-
-                            min={0}
-
-                            max={6}
-
-                            value={params.extra_hinges}
-
-                            onChange={(v) => updateParam('extra_hinges', v || 0)}
-
-                            addonAfter="шт"
-
-                            style={{ width: '100%' }}
-
-                          />
-
-                        </Form.Item>
-
-                      </Col>
-
-                      <Col span={12}>
-
-                        <Form.Item label="Толщина полотна" style={{ marginBottom: 0 }}>
-
-                          <Select
-
-                            value={params.leaf_depth}
-
-                            onChange={(v) => updateParam('leaf_depth', v)}
-
-                            disabled={params.with_nalichnik || isDouble}
-
-                            options={[
-
-                              { value: 63, label: '63 мм (стандарт)' },
-
-                              { value: 53, label: '53 мм (без наличника)' },
-
-                            ]}
-
-                            style={{ width: '100%' }}
-
-                          />
-
-                        </Form.Item>
-
-                      </Col>
-
-                    </Row>
-
-                  </Card>
+                  {!isFramuga && (
+                    <Card size="small" title="Тип открывания, позиционирование и порог">
+                      <Row gutter={12}>
+                        <Col span={8}>
+                          <Form.Item className={requiredFieldClass('opening')} label={requiredLabel('opening', 'Тип открывания')} style={{ marginBottom: 6 }}>
+                            <Segmented
+                              value={params.opening}
+                              onChange={(v) => updateParam('opening', v)}
+                              options={[
+                                { label: 'Наружное (0 ₽)', value: 'outer' },
+                                { label: 'Внутреннее (+доплата)', value: 'inner' },
+                              ]}
+                            />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item className={requiredFieldClass('opening_side')} label={requiredLabel('opening_side', 'Позиционирование')} style={{ marginBottom: 6 }}>
+                            <Segmented
+                              value={params.opening_side}
+                              onChange={(v) => updateParam('opening_side', v)}
+                              options={[
+                                { label: 'Правое', value: 'right' },
+                                { label: 'Левое', value: 'left' },
+                              ]}
+                            />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item className={requiredFieldClass('threshold')} label={requiredLabel('threshold', 'Тип порога')} style={{ marginBottom: 6 }}>
+                            <Select
+                              size="small"
+                              placeholder="Выберите порог"
+                              value={params.threshold}
+                              onChange={(v) => updateParam('threshold', v)}
+                              options={(isDouble ? (schema.thresholds_2p || schema.thresholds || []) : (schema.thresholds_1p || schema.thresholds || [])).map((t: any) => ({ value: t.key, label: t.label }))}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+
+                      <Row gutter={12} style={{ marginTop: 6 }}>
+                        <Col span={12}>
+                          <Form.Item label="Дополнительные петли" style={{ marginBottom: 0 }}>
+                            <InputNumber
+                              min={0}
+                              max={6}
+                              value={params.extra_hinges}
+                              onChange={(v) => updateParam('extra_hinges', v || 0)}
+                              addonAfter="шт"
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </Col>
+                        <Col span={12}>
+                          <Form.Item label="Толщина полотна" style={{ marginBottom: 0 }}>
+                            <Select
+                              value={params.leaf_depth}
+                              onChange={(v) => updateParam('leaf_depth', v)}
+                              disabled={params.with_nalichnik || isDouble}
+                              options={[
+                                { value: 63, label: '63 мм (стандарт)' },
+                                { value: 53, label: '53 мм (без наличника)' },
+                              ]}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                    </Card>
+                  )}
 
 
 
@@ -2992,93 +2937,52 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-                    <div style={{ background: '#f8fafc', padding: 10, borderRadius: 6, border: '1px solid #e2e8f0' }}>
+                    {!isFramuga && (
+                      <div style={{ background: '#f8fafc', padding: 10, borderRadius: 6, border: '1px solid #e2e8f0' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: params.diff_colors ? 10 : 0 }}>
+                          <Switch
+                            checked={params.diff_colors}
+                            onChange={(v) => updateParam('diff_colors', v)}
+                          />
+                          <Typography.Text strong>Короб и полотно разных цветов</Typography.Text>
+                          <Tag color="blue">+2 500 / 3 500 ₽</Tag>
+                        </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: params.diff_colors ? 10 : 0 }}>
-
-                        <Switch
-
-                          checked={params.diff_colors}
-
-                          onChange={(v) => updateParam('diff_colors', v)}
-
-                        />
-
-                        <Typography.Text strong>Короб и полотно разных цветов</Typography.Text>
-
-                        <Tag color="blue">+2 500 / 3 500 ₽</Tag>
-
+                        {params.diff_colors && (
+                          <Row gutter={10} style={{ marginTop: 8 }}>
+                            <Col span={8}>
+                              <Form.Item className={requiredFieldClass('box_ral')} label={requiredLabel('box_ral', 'RAL короба')} style={{ marginBottom: 0 }}>
+                                <Input
+                                  value={params.box_ral}
+                                  onChange={(e) => updateParam('box_ral', e.target.value)}
+                                  placeholder="напр. 7035"
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col span={8}>
+                              <Form.Item className={requiredFieldClass('box_area')} label={requiredLabel('box_area', 'Площадь короба (м²)')} style={{ marginBottom: 0 }}>
+                                <InputNumber
+                                  min={0}
+                                  step={0.05}
+                                  value={params.box_area_m2}
+                                  onChange={(v) => updateParam('box_area_m2', v || 0)}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col span={8}>
+                              <Form.Item label="RAL полотна" style={{ marginBottom: 0 }}>
+                                <Input
+                                  value={params.leaf_ral}
+                                  onChange={(e) => updateParam('leaf_ral', e.target.value)}
+                                  placeholder="напр. 9005"
+                                />
+                              </Form.Item>
+                            </Col>
+                          </Row>
+                        )}
                       </div>
-
-
-
-                      {params.diff_colors && (
-
-                        <Row gutter={10} style={{ marginTop: 8 }}>
-
-                          <Col span={8}>
-
-                            <Form.Item className={requiredFieldClass('box_ral')} label={requiredLabel('box_ral', 'RAL короба')} style={{ marginBottom: 0 }}>
-
-                              <Input
-
-                                value={params.box_ral}
-
-                                onChange={(e) => updateParam('box_ral', e.target.value)}
-
-                                placeholder="напр. 7035"
-
-                              />
-
-                            </Form.Item>
-
-                          </Col>
-
-                          <Col span={8}>
-
-                            <Form.Item className={requiredFieldClass('box_area')} label={requiredLabel('box_area', 'Площадь короба (м²)')} style={{ marginBottom: 0 }}>
-
-                              <InputNumber
-
-                                min={0}
-
-                                step={0.05}
-
-                                value={params.box_area_m2}
-
-                                onChange={(v) => updateParam('box_area_m2', v || 0)}
-
-                                style={{ width: '100%' }}
-
-                              />
-
-                            </Form.Item>
-
-                          </Col>
-
-                          <Col span={8}>
-
-                            <Form.Item label="RAL полотна" style={{ marginBottom: 0 }}>
-
-                              <Input
-
-                                value={params.leaf_ral}
-
-                                onChange={(e) => updateParam('leaf_ral', e.target.value)}
-
-                                placeholder="напр. 9005"
-
-                              />
-
-                            </Form.Item>
-
-                          </Col>
-
-                        </Row>
-
-                      )}
-
-                    </div>
+                    )}
 
                   </Card>
 
@@ -3671,89 +3575,50 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-                  <Card size="small" title="Фрамуга над дверью">
-
-                    <Row gutter={12}>
-
-                      <Col span={10}>
-
-                        <Form.Item label="Тип фрамуги">
-
-                          <Select
-
-                            value={params.framuga_type}
-
-                            onChange={(v) => updateParam('framuga_type', v)}
-
-                            options={(schema.framugas || []).map((fr: any) => ({ value: fr.key, label: fr.label }))}
-
-                            style={{ width: '100%' }}
-
-                          />
-
-                        </Form.Item>
-
-                      </Col>
-
-                      {params.framuga_type !== 'none' && params.framuga_type !== 'deaf_up_to_06' && (
-
-                        <>
-
-                          <Col span={7}>
-
-                            <Form.Item label="Ширина фрамуги (мм)">
-
-                              <InputNumber
-
-                                min={0}
-
-                                max={3000}
-
-                                step={10}
-
-                                value={params.framuga_width_mm}
-
-                                onChange={(v) => updateParam('framuga_width_mm', v || 0)}
-
-                                style={{ width: '100%' }}
-
-                              />
-
-                            </Form.Item>
-
-                          </Col>
-
-                          <Col span={7}>
-
-                            <Form.Item label="Высота фрамуги (мм)">
-
-                              <InputNumber
-
-                                min={0}
-
-                                max={1500}
-
-                                step={10}
-
-                                value={params.framuga_height_mm}
-
-                                onChange={(v) => updateParam('framuga_height_mm', v || 0)}
-
-                                style={{ width: '100%' }}
-
-                              />
-
-                            </Form.Item>
-
-                          </Col>
-
-                        </>
-
-                      )}
-
-                    </Row>
-
-                  </Card>
+                  {!isFramuga && (
+                    <Card size="small" title="Фрамуга над дверью">
+                      <Row gutter={12}>
+                        <Col span={10}>
+                          <Form.Item label="Тип фрамуги">
+                            <Select
+                              value={params.framuga_type}
+                              onChange={(v) => updateParam('framuga_type', v)}
+                              options={(schema.framugas || []).map((fr: any) => ({ value: fr.key, label: fr.label }))}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </Col>
+                        {params.framuga_type !== 'none' && params.framuga_type !== 'deaf_up_to_06' && (
+                          <>
+                            <Col span={7}>
+                              <Form.Item label="Ширина фрамуги (мм)">
+                                <InputNumber
+                                  min={0}
+                                  max={3000}
+                                  step={10}
+                                  value={params.framuga_width_mm}
+                                  onChange={(v) => updateParam('framuga_width_mm', v || 0)}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col span={7}>
+                              <Form.Item label="Высота фрамуги (мм)">
+                                <InputNumber
+                                  min={0}
+                                  max={1500}
+                                  step={10}
+                                  value={params.framuga_height_mm}
+                                  onChange={(v) => updateParam('framuga_height_mm', v || 0)}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                            </Col>
+                          </>
+                        )}
+                      </Row>
+                    </Card>
+                  )}
 
                   {/* Навигационные кнопки внизу вкладки */}
                   <div style={{
@@ -4781,6 +4646,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                     width={params.width}
                     height={params.height}
                     panels={params.panels || 1}
+                    isFramuga={isFramuga}
                     workingLeafWidth={params.working_leaf_width}
                     opening={params.opening}
                     openingSide={params.opening_side}

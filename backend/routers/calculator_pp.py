@@ -71,6 +71,13 @@ PP_CLASSES = {
         "badge": "ЛПМ",
         "icon": "fire",
     },
+    "framuga": {
+        "door_type": "framuga",
+        "label": "Фрамуга",
+        "desc": "Отдельная металлическая фрамуга (глухая, со стеклом или с вентрешёткой)",
+        "badge": "Фрамуга",
+        "icon": "border",
+    },
 }
 
 PP_VARIANTS = {
@@ -79,24 +86,49 @@ PP_VARIANTS = {
         "has_glazing": False,
         "label": "Однопольная глухая",
         "desc": "Стандартное глухое металлическое полотно",
+        "for_class": "door",
     },
     "double": {
         "panels": 2,
         "has_glazing": False,
         "label": "Двупольная глухая",
         "desc": "Рабочая и притворная (вторая) глухие створки",
+        "for_class": "door",
     },
     "single_glazed": {
         "panels": 1,
         "has_glazing": True,
         "label": "Однопольная с остеклением",
         "desc": "Полотно с противопожарным стеклопакетом (до 25% площади)",
+        "for_class": "door",
     },
     "double_glazed": {
         "panels": 2,
         "has_glazing": True,
         "label": "Двупольная с остеклением",
         "desc": "Двупольная дверь с остеклением рабочей и/или доп. створки",
+        "for_class": "door",
+    },
+    "framuga_deaf": {
+        "panels": 1,
+        "has_glazing": False,
+        "label": "Глухая фрамуга",
+        "desc": "Металлическая глухая фрамуга с заполнением минплитой",
+        "for_class": "framuga",
+    },
+    "framuga_glazed": {
+        "panels": 1,
+        "has_glazing": True,
+        "label": "Фрамуга со стеклом",
+        "desc": "Фрамуга со стеклопакетом (рамка входит в стоимость)",
+        "for_class": "framuga",
+    },
+    "framuga_vent": {
+        "panels": 1,
+        "has_glazing": False,
+        "label": "Фрамуга с вент. решёткой",
+        "desc": "Фрамуга со встроенной вентиляционной решёткой",
+        "for_class": "framuga",
     },
 }
 
@@ -386,10 +418,23 @@ def calculate_pp_door(data: CalculateIn):
             params["glass_height"] = 0
             params["glass2_width"] = 0
             params["glass2_height"] = 0
-            params["glass_width"] = 0
-            params["glass_height"] = 0
-            params["glass2_width"] = 0
-            params["glass2_height"] = 0
+
+    if cls_key == "framuga":
+        params["panels"] = 1
+        params["lock"] = "none"
+        params["handle"] = "none"
+        params["closer"] = "none"
+        params["cylinder"] = "none"
+        params["threshold"] = "none"
+        params["hinges_count"] = 0
+        params["protivosjem_qty"] = 0
+        params["edge_bolt_qty"] = 0
+        if var_key == "framuga_glazed":
+            params["framuga_type"] = "with_glass"
+        elif var_key == "framuga_vent":
+            params["framuga_type"] = "with_vent"
+        else:
+            params["framuga_type"] = "deaf_up_to_06"
 
     # Нормализуем margin_percent (если 15% пришло как 15, переводим в 0.15)
     margin = params.get("margin_percent", 15)
