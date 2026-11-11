@@ -65,8 +65,8 @@ const DOOR_TYPE_OPTIONS = [
 ]
 
 const LEAF_TYPE_OPTIONS = [
-  { value: '1p', label: '1-польные (1 створка)' },
-  { value: '2p', label: '2-польные (2 створки)' },
+  { value: '1p', label: '1' },
+  { value: '2p', label: '2' },
 ]
 
 export default function AdminPage() {
@@ -837,12 +837,13 @@ export default function AdminPage() {
                 pagination={false}
                 size="small"
                 tableLayout="fixed"
+                scroll={{ x: !['raw_materials', 'base_constructions'].includes(cat.id) ? 1240 : 960 }}
                 columns={[
                   {
-                    title: 'Наименование позиции (редактируемое)',
+                    title: 'Наименование позиции',
                     dataIndex: 'name',
                     key: 'name',
-                    width: 280,
+                    width: 380,
                     render: (_: string, item: any) => {
                       const val = editedNames[cat.id]?.[item.key] ?? item.name
                       const isCustom = item.is_custom
@@ -850,6 +851,7 @@ export default function AdminPage() {
                         <Space direction="vertical" size={2} style={{ width: '100%' }}>
                           <Input
                             value={val}
+                            title={val}
                             onChange={(e) => handleNameChange(cat.id, item.key, e.target.value)}
                             style={{ width: '100%', fontWeight: 500 }}
                             placeholder="Наименование позиции"
@@ -867,39 +869,48 @@ export default function AdminPage() {
                     title: 'Код (ID)',
                     dataIndex: 'key',
                     key: 'key',
-                    width: 140,
-                    render: (k: string) => <Tag style={{ fontFamily: 'monospace' }}>{k}</Tag>,
+                    width: 110,
+                    render: (k: string) => <Tag style={{ fontFamily: 'monospace', margin: 0 }}>{k}</Tag>,
                   },
                   {
-                    title: 'Цена в расчёте',
+                    title: 'Цена',
                     dataIndex: 'price',
                     key: 'price',
-                    width: 150,
+                    width: 135,
                     render: (_: any, item: any) => (
                       <InputNumber
                         min={0}
                         step={50}
                         value={editedPrices[cat.id]?.[item.key] ?? item.price}
                         onChange={(v) => handlePriceChange(cat.id, item.key, v)}
-                        style={{ width: 130 }}
+                        style={{ width: 115 }}
                         addonAfter="₽"
                       />
                     ),
                   },
-                  { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 75 },
+                  {
+                    title: 'Ед.',
+                    dataIndex: 'unit',
+                    key: 'unit',
+                    width: 85,
+                    align: 'center' as const,
+                    render: (u: string) => (
+                      <span style={{ whiteSpace: 'nowrap', fontWeight: 500 }}>{u || 'шт.'}</span>
+                    ),
+                  },
                   ...(!['raw_materials', 'base_constructions'].includes(cat.id)
                     ? [
                         {
                           title: 'Типы дверей',
                           key: 'door_types',
-                          width: 210,
+                          width: 175,
                           render: (_: any, item: any) => {
                             const currentTypes = editedDoorTypes[cat.id]?.[item.key] ?? item.door_types ?? []
                             return (
                               <Select
                                 mode="multiple"
                                 size="small"
-                                placeholder="Все двери"
+                                placeholder="Все"
                                 value={currentTypes}
                                 onChange={(vals) => handleDoorTypesChange(cat.id, item.key, vals)}
                                 options={DOOR_TYPE_OPTIONS}
@@ -913,22 +924,26 @@ export default function AdminPage() {
                           },
                         },
                         {
-                          title: 'Польность',
+                          title: (
+                            <Tooltip title="Польность (створки): 1 или 2 (пусто = любая)">
+                              <span style={{ cursor: 'help' }}>1 / 2</span>
+                            </Tooltip>
+                          ),
                           key: 'leaf_types',
-                          width: 160,
+                          width: 85,
+                          align: 'center' as const,
                           render: (_: any, item: any) => {
                             const currentLeaves = editedLeafTypes[cat.id]?.[item.key] ?? item.leaf_types ?? []
                             return (
                               <Select
                                 mode="multiple"
                                 size="small"
-                                placeholder="Любая (1п/2п)"
+                                placeholder="1/2"
                                 value={currentLeaves}
                                 onChange={(vals) => handleLeafTypesChange(cat.id, item.key, vals)}
                                 options={LEAF_TYPE_OPTIONS}
                                 style={{ width: '100%' }}
-                                maxTagCount={1}
-                                maxTagPlaceholder={(omitted) => `+${omitted.length}`}
+                                maxTagCount={2}
                                 popupMatchSelectWidth={false}
                                 allowClear
                               />
@@ -938,15 +953,15 @@ export default function AdminPage() {
                       ]
                     : []),
                   {
-                    title: 'Описание / Прайс-источник',
+                    title: 'Описание / Источник',
                     dataIndex: 'desc',
                     key: 'desc',
                     render: (d: string) => <Text type="secondary">{d || '—'}</Text>,
                   },
                   {
-                    title: 'Действие',
+                    title: '',
                     key: 'action',
-                    width: 75,
+                    width: 50,
                     align: 'center' as const,
                     render: (_: any, item: any) => (
                       <Popconfirm
@@ -956,7 +971,7 @@ export default function AdminPage() {
                         cancelText="Отмена"
                         okButtonProps={{ danger: true }}
                       >
-                        <Tooltip title="Удалить позицию из раздела">
+                        <Tooltip title="Удалить позицию">
                           <Button danger type="text" size="small" icon={<DeleteOutlined />} />
                         </Tooltip>
                       </Popconfirm>
@@ -1431,10 +1446,10 @@ export default function AdminPage() {
                       allowClear
                     />
                   </Form.Item>
-                  <Form.Item name="leaf_types" label="Польность / Створки (пусто = любая: 1п и 2п)">
+                  <Form.Item name="leaf_types" label="Створки / Польность (1 или 2, пусто = любая)">
                     <Select
                       mode="multiple"
-                      placeholder="Любая (1-польные и 2-польные)"
+                      placeholder="1 / 2 (по умолчанию любая)"
                       options={LEAF_TYPE_OPTIONS}
                       allowClear
                     />
