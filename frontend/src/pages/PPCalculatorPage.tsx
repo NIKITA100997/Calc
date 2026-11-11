@@ -1165,8 +1165,18 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const filterOptionsByDoorType = useCallback((options: any[]) => {
+    if (!options) return []
+    const currentClass = params.pp_class
+    return options.filter((opt) => {
+      if (!opt.door_types || !Array.isArray(opt.door_types) || opt.door_types.length === 0 || opt.door_types.includes('all')) {
+        return true
+      }
+      return opt.door_types.includes(currentClass)
+    })
+  }, [params.pp_class])
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const updateParam = (key: string, val: any) => {
 
     setParams((prev) => {
@@ -3774,7 +3784,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             onChange={(v) => updateParam('lock', v)}
 
-                            options={(schema.locks || []).map((l: any) => ({ value: l.key, label: l.label }))}
+                            options={filterOptionsByDoorType(schema.locks).map((l: any) => ({ value: l.key, label: l.label }))}
 
                             style={{ width: '100%' }}
 
@@ -3839,7 +3849,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             onChange={(v) => updateParam('cylinder', v)}
 
-                            options={(schema.cylinders || []).map((c: any) => ({ value: c.key, label: c.label }))}
+                            options={filterOptionsByDoorType(schema.cylinders).map((c: any) => ({ value: c.key, label: c.label }))}
 
                             style={{ width: '100%' }}
 
@@ -3869,7 +3879,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             onChange={(v) => updateParam('handle', v)}
 
-                            options={(schema.handles || []).map((h: any) => ({ value: h.key, label: h.label }))}
+                            options={filterOptionsByDoorType(schema.handles).map((h: any) => ({ value: h.key, label: h.label }))}
 
                             style={{ width: '100%' }}
 
@@ -3929,7 +3939,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             onChange={(v) => updateParam('closer', v)}
 
-                            options={(schema.closers || []).map((c: any) => ({ value: c.key, label: c.label }))}
+                            options={filterOptionsByDoorType(schema.closers).map((c: any) => ({ value: c.key, label: c.label }))}
 
                             style={{ width: '100%' }}
 
@@ -4211,7 +4221,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                   >
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       <Row gutter={[10, 10]}>
-                        {(schema?.extra_solutions || []).map((sol: any) => {
+                        {(filterOptionsByDoorType(schema?.extra_solutions) || []).map((sol: any) => {
                           const isSelected = (params.extra_solutions || []).includes(sol.key)
                           const solPrice = isDouble ? sol.price_2p : sol.price_1p
                           return (

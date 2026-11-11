@@ -254,18 +254,55 @@ DEFAULT_PP_PARAMS = {
 @router.get("/schema")
 def get_pp_schema():
     """Возвращает справочники и структуру параметров калькулятора ПП дверей."""
+    try:
+        from backend.routers.door_prices import load_door_price_overrides, DOOR_TYPE_CHOICES
+        ovr = load_door_price_overrides()
+        dt_map = ovr.get("item_door_types", {})
+    except Exception:
+        dt_map = {}
+        DOOR_TYPE_CHOICES = []
+
     return {
         "classes": PP_CLASSES,
         "variants": PP_VARIANTS,
+        "door_type_choices": DOOR_TYPE_CHOICES,
         "paint_types": [{"key": k, "label": v} for k, v in calc.PAINT_TYPE_LABELS.items()],
         "metal_thickness_options": calc.METAL_THICKNESS_OPTIONS,
-        "locks": [{"key": k, "label": v} for k, v in calc.LOCK_LABELS.items()] + [{"key": "own_entry", "label": "✏️ Свой замок (вписать вручную)"}],
-        "handles": [{"key": k, "label": v} for k, v in calc.HANDLE_LABELS.items()] + [{"key": "own_entry", "label": "✏️ Своя ручка (вписать вручную)"}],
-        "closers": [{"key": k, "label": v} for k, v in calc.CLOSER_LABELS.items()],
+        "locks": [
+            {
+                "key": k,
+                "label": v,
+                "door_types": dt_map.get(f"locks:{k}", []),
+            }
+            for k, v in calc.LOCK_LABELS.items()
+        ] + [{"key": "own_entry", "label": "✏️ Свой замок (вписать вручную)", "door_types": []}],
+        "handles": [
+            {
+                "key": k,
+                "label": v,
+                "door_types": dt_map.get(f"handles:{k}", []),
+            }
+            for k, v in calc.HANDLE_LABELS.items()
+        ] + [{"key": "own_entry", "label": "✏️ Своя ручка (вписать вручную)", "door_types": []}],
+        "closers": [
+            {
+                "key": k,
+                "label": v,
+                "door_types": dt_map.get(f"closers:{k}") or (["dtm", "dtm_single"] if k == "hidden_hinge" else []),
+            }
+            for k, v in calc.CLOSER_LABELS.items()
+        ],
         "thresholds": [{"key": k, "label": v} for k, v in calc.THRESHOLD_LABELS.items()],
         "thresholds_1p": [{"key": k, "label": calc.THRESHOLD_LABELS[k]} for k in calc.threshold_options_for('dpm_ei60', 1) if k in calc.THRESHOLD_LABELS],
         "thresholds_2p": [{"key": k, "label": calc.THRESHOLD_LABELS[k]} for k in calc.threshold_options_for('dpm_ei60', 2) if k in calc.THRESHOLD_LABELS],
-        "cylinders": [{"key": k, "label": v} for k, v in calc.CYLINDER_LABELS.items()],
+        "cylinders": [
+            {
+                "key": k,
+                "label": v,
+                "door_types": dt_map.get(f"locks:{k}", []),
+            }
+            for k, v in calc.CYLINDER_LABELS.items()
+        ],
         "glazing_pp": [{"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)")} for k, v in calc.GLAZING_PP.items() if k != "none"],
         "glazing_tech": [{"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)")} for k, v in calc.GLAZING_TECH.items() if k != "none"],
         "frames": [{"key": k, "label": _PP_FRAME_LABELS.get(k, k)} for k in calc.FRAMES.keys() if k != "none"],
@@ -290,6 +327,7 @@ def get_pp_schema():
                 "price_2p": v["price_2p"],
                 "unit": v["unit"],
                 "desc": v.get("desc", ""),
+                "door_types": dt_map.get(f"extra_solutions:{k}", []),
             }
             for k, v in calc.EXTRA_SOLUTIONS.items()
         ],

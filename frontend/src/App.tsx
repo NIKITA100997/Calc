@@ -14,6 +14,7 @@ import {
   CloseOutlined,
   TagOutlined,
   CalendarOutlined,
+  DollarOutlined,
 } from '@ant-design/icons'
 import { authApi, type User } from './api'
 
@@ -133,6 +134,8 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const isManager = userRole === 'manager'
   const isAdminOrDirector = !!currentUser?.platform_admin
 
+  const canEditPrices = currentUser?.platform_admin || userRole === 'admin' || userRole === 'director' || userRole === 'head_sales' || !!currentUser?.permissions?.edit_prices || hasFirePermission('prices.edit', currentUser)
+
   // Show only modules permitted by the active Fire company membership.
   let navItems: { path: string; label: string; icon: React.ReactNode }[] = []
   if (hasFirePermission('orders.view', currentUser)) navItems.push({ path: '/orders', label: isManager ? '📁 Заказы клиентов' : 'Заказы и партии', icon: <ShoppingOutlined /> })
@@ -143,7 +146,11 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   if (hasAnyFirePermission(['glass.request', 'production.view', 'history.view', 'settings.view'], currentUser)) navItems.push({ path: '/steklo', label: isManager ? '🪟 Заказ стеклопакетов' : '🪟 Стеклопакеты', icon: <AppstoreOutlined /> })
   if (hasFirePermission('settings.view', currentUser) || hasFirePermission('calculator.pp.view', currentUser)) navItems.push({ path: '/naryad', label: 'Макеты и документы', icon: <FileExcelOutlined /> })
   if (hasFirePermission('production.view', currentUser)) navItems.push({ path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> })
-  if (currentUser?.platform_admin) navItems.push({ path: '/admin', label: '⚙️ Администрирование', icon: <SettingOutlined /> })
+  if (currentUser?.platform_admin) {
+    navItems.push({ path: '/admin', label: '⚙️ Администрирование', icon: <SettingOutlined /> })
+  } else if (canEditPrices) {
+    navItems.push({ path: '/admin', label: '💰 Прайс-лист', icon: <DollarOutlined /> })
+  }
   if (hasFirePermission('analytics.view', currentUser)) navItems.push({ path: '/analytics', label: '📊 Аналитика', icon: <AppstoreOutlined /> })
   if (currentUser?.platform_admin) navItems.push({ path: '/company-access', label: 'Доступ к компаниям', icon: <SettingOutlined /> })
   if (!currentUser?.companies?.some((company) => company.code === 'fire_doors') && !currentUser?.platform_admin) {
@@ -206,16 +213,16 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
             >
               {publicUsers.map((u) => (
                 <Select.Option key={u.id} value={u.id}>
-                  {u.role === 'admin' ? '👑' : u.role === 'production' ? '🏭' : '💼'} {u.full_name || u.username} ({u.role})
+                  {u.role === 'admin' || u.role === 'director' ? '👑' : u.role === 'head_sales' ? '💼👑' : u.role === 'production' ? '🏭' : '💼'} {u.full_name || u.username} ({u.role === 'head_sales' ? 'Нач. ОП' : u.role})
                 </Select.Option>
               ))}
             </Select>
           )}
 
           {currentUser && (
-            <Tag className="app-user-tag" color={isManager ? 'blue' : userRole === 'production' ? 'purple' : 'gold'}>
+            <Tag className="app-user-tag" color={userRole === 'admin' || userRole === 'director' ? 'gold' : userRole === 'head_sales' ? 'cyan' : userRole === 'production' ? 'purple' : 'blue'}>
               👤 {currentUser.full_name || currentUser.username} (
-              {currentUser.permissions?.label || (isManager ? 'Менеджер' : 'Администратор')})
+              {currentUser.permissions?.label || (userRole === 'head_sales' ? 'Начальник отдела продаж' : isManager ? 'Менеджер' : 'Администратор')})
             </Tag>
           )}
 
@@ -260,6 +267,8 @@ export default function App() {
   // Re-read the session user after navigation (including successful login).
   useLocation()
   const currentUser = getCurrentUser()
+  const userRole = getFireAccess(currentUser)?.role || currentUser?.role || 'manager'
+  const canEditPrices = currentUser?.platform_admin || userRole === 'admin' || userRole === 'director' || userRole === 'head_sales' || !!currentUser?.permissions?.edit_prices || hasFirePermission('prices.edit', currentUser)
   const defaultPath = currentUser?.platform_admin && !getFireAccess(currentUser) && !hasEntrancePermission('calculator.entrance.view', currentUser)
     ? '/company-access'
     : hasFirePermission('orders.view', currentUser) ? '/orders'
@@ -284,7 +293,7 @@ export default function App() {
         path="/admin"
         element={
           <ProtectedLayout>
-            {currentUser?.platform_admin ? <AdminPage /> : <Navigate to={defaultPath} replace />}
+            {currentUser?.platform_admin || canEditPrices ? <AdminPage /> : <Navigate to={defaultPath} replace />}
           </ProtectedLayout>
         }
       />

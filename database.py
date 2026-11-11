@@ -327,10 +327,39 @@ def init_db():
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
                 full_name TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('admin', 'manager')),
+                role TEXT NOT NULL CHECK(role IN ('admin', 'manager', 'production', 'director', 'head_sales')),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
+
+        # Миграция: поддержка роли head_sales в CHECK constraint таблицы users
+        try:
+            user_sql = cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()
+            if user_sql and "'head_sales'" not in user_sql[0]:
+                cursor.execute("PRAGMA foreign_keys=OFF")
+                cursor.execute("""
+                    CREATE TABLE users_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username TEXT UNIQUE NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        full_name TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK(role IN ('admin', 'manager', 'production', 'director', 'head_sales')),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        phone TEXT DEFAULT "",
+                        email TEXT DEFAULT "",
+                        platform_admin INTEGER NOT NULL DEFAULT 0
+                    )
+                """)
+                cursor.execute("""
+                    INSERT INTO users_new (id, username, password_hash, full_name, role, created_at, phone, email, platform_admin)
+                    SELECT id, username, password_hash, full_name, role, created_at, COALESCE(phone, ""), COALESCE(email, ""), COALESCE(platform_admin, 0)
+                    FROM users
+                """)
+                cursor.execute("DROP TABLE users")
+                cursor.execute("ALTER TABLE users_new RENAME TO users")
+                cursor.execute("PRAGMA foreign_keys=ON")
+        except Exception:
+            pass
 
         # Миграция: телефон/email менеджера (для подстановки личных контактов в КП)
         existing_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(users)').fetchall()}
@@ -867,6 +896,10 @@ COMPANY_ROLE_PERMISSION_DEFAULTS = {
     'fire_doors': {
         'admin': set(COMPANY_PERMISSION_CODES),
         'director': set(COMPANY_PERMISSION_CODES),
+        'head_sales': {
+            'calculator.pp.view', 'calculator.pp.calculate', 'orders.view', 'orders.edit',
+            'documents.export', 'glass.request', 'prices.view', 'prices.edit', 'settings.view', 'settings.edit',
+        },
         'manager': {
             'calculator.pp.view', 'calculator.pp.calculate', 'orders.view', 'orders.edit',
             'documents.export', 'glass.request', 'prices.view', 'settings.view',
@@ -880,6 +913,12 @@ COMPANY_ROLE_PERMISSION_DEFAULTS = {
     'entrance_interior': {
         'admin': set(COMPANY_PERMISSION_CODES),
         'director': set(COMPANY_PERMISSION_CODES),
+        'head_sales': {
+            'calculator.entrance.view', 'calculator.entrance.calculate',
+            'calculator.interior.view', 'calculator.interior.calculate',
+            'history.view', 'documents.export', 'orders.view', 'orders.edit',
+            'prices.view', 'prices.edit', 'settings.view', 'settings.edit',
+        },
         'manager': {
             'calculator.entrance.view', 'calculator.entrance.calculate',
             'calculator.interior.view', 'calculator.interior.calculate',
@@ -968,7 +1007,7 @@ def init_company_access():
             row['code']: row['id']
             for row in cur.execute('SELECT id, code FROM companies').fetchall()
         }
-        roles = ('admin', 'director', 'manager', 'production')
+        roles = ('admin', 'director', 'manager', 'production', 'head_sales')
         for company_code, role_map in COMPANY_ROLE_PERMISSION_DEFAULTS.items():
             company_id = company_ids[company_code]
             for role in roles:
@@ -1060,7 +1099,7 @@ def get_company_members(company_code):
 
 
 def grant_user_company_membership(user_id, company_code, role, granted_by=None):
-    if role not in ('admin', 'director', 'manager', 'production'):
+    if role not in ('admin', 'director', 'manager', 'production', 'head_sales'):
         return False
     with get_db_connection() as conn:
         cur = conn.cursor()
@@ -1194,7 +1233,7 @@ def get_user_by_id(user_id):
         return dict(row) if row else None
 
 def update_user_role(user_id, role):
-    """Обновить роль пользователя (admin, manager, production, director)"""
+    """Обновить роль пользователя (admin, manager, production, director, head_sales)"""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('UPDATE users SET role = ? WHERE id = ?', (role, user_id))

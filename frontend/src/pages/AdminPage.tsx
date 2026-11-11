@@ -44,9 +44,33 @@ import {
 
 const { Title, Text, Paragraph } = Typography
 
+function getCurrentUser(): User | null {
+  const str = localStorage.getItem('calc_dev_user')
+  if (!str) return null
+  try {
+    return JSON.parse(str)
+  } catch {
+    return null
+  }
+}
+
+const DOOR_TYPE_OPTIONS = [
+  { value: 'dpm_ei60', label: 'ДПМ EI-60' },
+  { value: 'dpm_eis60', label: 'ДПМ EIS-60' },
+  { value: 'dpm_eiws60', label: 'ДПМ EIWS-60' },
+  { value: 'dtm', label: 'ДТМ (утепл.)' },
+  { value: 'dtm_single', label: 'ДТМ (1-лист)' },
+  { value: 'lpm_ei60', label: 'ЛПМ (люк п/п)' },
+  { value: 'ltm', label: 'ЛТМ (люк техн.)' },
+]
+
 export default function AdminPage() {
+  const currentUser = getCurrentUser()
+  const userRole = currentUser?.role || 'manager'
+  const canManageUsers = !!currentUser?.platform_admin || userRole === 'admin' || userRole === 'director' || !!currentUser?.permissions?.manage_users
+
   const [loading, setLoading] = useState(false)
-  const [activeTab, setActiveTab] = useState('users')
+  const [activeTab, setActiveTab] = useState(canManageUsers ? 'users' : 'prices')
 
   // --- Раздел 1: Пользователи ---
   const [usersList, setUsersList] = useState<User[]>([])
@@ -76,6 +100,7 @@ export default function AdminPage() {
   const [customItems, setCustomItems] = useState<CustomDoorItem[]>([])
   const [editedPrices, setEditedPrices] = useState<Record<string, Record<string, number>>>({})
   const [editedNames, setEditedNames] = useState<Record<string, Record<string, string>>>({})
+  const [editedDoorTypes, setEditedDoorTypes] = useState<Record<string, Record<string, string[]>>>({})
   const [savingCategory, setSavingCategory] = useState<string | null>(null)
   const [selectedPriceCategory, setSelectedPriceCategory] = useState<string>('all')
   const [priceSearchQuery, setPriceSearchQuery] = useState<string>('')
@@ -97,16 +122,20 @@ export default function AdminPage() {
 
       const initialPrices: Record<string, Record<string, number>> = {}
       const initialNames: Record<string, Record<string, string>> = {}
+      const initialDoorTypes: Record<string, Record<string, string[]>> = {}
       for (const cat of pricesData.categories || []) {
         initialPrices[cat.id] = {}
         initialNames[cat.id] = {}
+        initialDoorTypes[cat.id] = {}
         for (const it of cat.items) {
           initialPrices[cat.id][it.key] = it.price
           initialNames[cat.id][it.key] = it.name
+          initialDoorTypes[cat.id][it.key] = it.door_types || []
         }
       }
       setEditedPrices(initialPrices)
       setEditedNames(initialNames)
+      setEditedDoorTypes(initialDoorTypes)
       api.get('/api/bitrix/settings').then((res) => {
         setBxWebhook(res.data?.webhook_url || '')
         setBxStage(res.data?.stage_id_proschet || '')
@@ -254,6 +283,22 @@ export default function AdminPage() {
     }
   }
 
+  const handleDoorTypesChange = async (catId: string, itemKey: string, vals: string[]) => {
+    setEditedDoorTypes((prev) => ({
+      ...prev,
+      [catId]: {
+        ...(prev[catId] || {}),
+        [itemKey]: vals,
+      },
+    }))
+    try {
+      await doorPricesApi.updateItemDoorTypes(catId, itemKey, vals)
+      message.success({ content: 'Типы дверей сохранены', key: `dt-${itemKey}`, duration: 1.5 })
+    } catch (e: any) {
+      message.error('Не удалось сохранить типы дверей: ' + (e.response?.data?.detail || e.message))
+    }
+  }
+
   const handleAddItem = async (values: any) => {
     try {
       await doorPricesApi.addItem({
@@ -264,6 +309,7 @@ export default function AdminPage() {
         price_2p: values.price_2p ? Number(values.price_2p) : undefined,
         unit: values.unit,
         desc: values.desc,
+        door_types: values.door_types || [],
       })
       message.success(`Позиция «${values.name}» успешно добавлена в раздел!`)
       setIsAddCustomItemModalOpen(false)
@@ -275,16 +321,20 @@ export default function AdminPage() {
       // Инициализируем новые значения
       const initialPrices: Record<string, Record<string, number>> = {}
       const initialNames: Record<string, Record<string, string>> = {}
+      const initialDoorTypes: Record<string, Record<string, string[]>> = {}
       for (const cat of data.categories || []) {
         initialPrices[cat.id] = {}
         initialNames[cat.id] = {}
+        initialDoorTypes[cat.id] = {}
         for (const it of cat.items) {
           initialPrices[cat.id][it.key] = it.price
           initialNames[cat.id][it.key] = it.name
+          initialDoorTypes[cat.id][it.key] = it.door_types || []
         }
       }
       setEditedPrices(initialPrices)
       setEditedNames(initialNames)
+      setEditedDoorTypes(initialDoorTypes)
     } catch (err: any) {
       message.error('Ошибка добавления: ' + (err.response?.data?.detail || err.message))
     }
@@ -362,10 +412,11 @@ export default function AdminPage() {
             style={{ width: '100%' }}
             onChange={(val) => handleRoleChange(user.id, val)}
           >
-            <Select.Option value="admin">👑 Администратор / Руководитель</Select.Option>
-            <Select.Option value="production">🏭 Начальник производства / Цех</Select.Option>
+            <Select.Option value="admin">👑 Администратор</Select.Option>
             <Select.Option value="director">👔 Директор</Select.Option>
+            <Select.Option value="head_sales">💼👑 Начальник отдела продаж</Select.Option>
             <Select.Option value="manager">💼 Менеджер по продажам</Select.Option>
+            <Select.Option value="production">🏭 Начальник производства / Цех</Select.Option>
           </Select>
         ),
       },
@@ -462,6 +513,7 @@ export default function AdminPage() {
   // --- Вкладка 2: Матрица прав ролей ---
   const renderPermissionsTab = () => {
     const rolesList = [
+      { key: 'head_sales', title: '💼👑 Начальник отдела продаж' },
       { key: 'manager', title: '💼 Менеджер по продажам' },
       { key: 'production', title: '🏭 Начальник производства / Цех' },
       { key: 'admin', title: '👑 Администратор' },
@@ -789,6 +841,27 @@ export default function AdminPage() {
                   },
                   { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 85 },
                   {
+                    title: 'Типы дверей',
+                    key: 'door_types',
+                    width: 230,
+                    render: (_: any, item: any) => {
+                      const currentTypes = editedDoorTypes[cat.id]?.[item.key] ?? item.door_types ?? []
+                      return (
+                        <Select
+                          mode="multiple"
+                          size="small"
+                          placeholder="Все двери (по умолч.)"
+                          value={currentTypes}
+                          onChange={(vals) => handleDoorTypesChange(cat.id, item.key, vals)}
+                          options={DOOR_TYPE_OPTIONS}
+                          style={{ width: '100%', minWidth: 200 }}
+                          maxTagCount="responsive"
+                          allowClear
+                        />
+                      )
+                    },
+                  },
+                  {
                     title: 'Описание / Прайс-источник',
                     dataIndex: 'desc',
                     key: 'desc',
@@ -1032,25 +1105,30 @@ export default function AdminPage() {
     )
   }
 
-  const mainTabs = [
-    {
-      key: 'users',
-      label: (
-        <span>
-          <TeamOutlined /> 👤 Пользователи и роли ({usersList.length})
-        </span>
-      ),
-      children: renderUsersTab(),
-    },
-    {
-      key: 'permissions',
-      label: (
-        <span>
-          <SafetyCertificateOutlined /> 🔐 Права доступа ролей
-        </span>
-      ),
-      children: renderPermissionsTab(),
-    },
+  const mainTabs = []
+  if (canManageUsers) {
+    mainTabs.push(
+      {
+        key: 'users',
+        label: (
+          <span>
+            <TeamOutlined /> 👤 Пользователи и роли ({usersList.length})
+          </span>
+        ),
+        children: renderUsersTab(),
+      },
+      {
+        key: 'permissions',
+        label: (
+          <span>
+            <SafetyCertificateOutlined /> 🔐 Права доступа ролей
+          </span>
+        ),
+        children: renderPermissionsTab(),
+      },
+    )
+  }
+  mainTabs.push(
     {
       key: 'prices',
       label: (
@@ -1060,25 +1138,31 @@ export default function AdminPage() {
       ),
       children: renderPricesTab(),
     },
-    {
-      key: 'bitrix',
-      label: (
-        <span>
-          <ApiOutlined /> 🔗 Интеграция с Bitrix24
-        </span>
-      ),
-      children: renderBitrixTab(),
-    },
-  ]
+  )
+  if (canManageUsers) {
+    mainTabs.push(
+      {
+        key: 'bitrix',
+        label: (
+          <span>
+            <ApiOutlined /> 🔗 Интеграция с Bitrix24
+          </span>
+        ),
+        children: renderBitrixTab(),
+      },
+    )
+  }
 
   return (
     <div style={{ padding: '24px', maxWidth: 1400, margin: '0 auto' }}>
       <div style={{ marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>
-          ⚙️ Панель администратора
+          {canManageUsers ? '⚙️ Панель администратора' : '💰 Прайс-лист дверей и фурнитуры'}
         </Title>
         <Text type="secondary">
-          Управление учётными записями, ролями доступа сотрудников, прайсами и правилами видимости калькуляторов.
+          {canManageUsers
+            ? 'Управление учётными записями, ролями доступа сотрудников, прайсами и правилами видимости калькуляторов.'
+            : 'Управление ценами, наименованиями и типами дверей для позиций каталога фабрики.'}
         </Text>
       </div>
 
@@ -1105,6 +1189,7 @@ export default function AdminPage() {
           <Form.Item name="role" label="Роль" rules={[{ required: true }]}>
             <Select>
               <Select.Option value="manager">💼 Менеджер по продажам</Select.Option>
+              <Select.Option value="head_sales">💼👑 Начальник отдела продаж</Select.Option>
               <Select.Option value="production">🏭 Начальник производства / Цех</Select.Option>
               <Select.Option value="admin">👑 Администратор</Select.Option>
               <Select.Option value="director">👔 Директор</Select.Option>
@@ -1250,6 +1335,15 @@ export default function AdminPage() {
 
           <Form.Item name="desc" label="Описание / примечание">
             <Input placeholder="Краткое описание, артикул или примечание цеха" />
+          </Form.Item>
+
+          <Form.Item name="door_types" label="Применяется к типам дверей (пусто = ко всем)">
+            <Select
+              mode="multiple"
+              placeholder="Все типы дверей (по умолчанию)"
+              options={DOOR_TYPE_OPTIONS}
+              allowClear
+            />
           </Form.Item>
 
           <Form.Item style={{ marginBottom: 0, textAlign: 'right' }}>

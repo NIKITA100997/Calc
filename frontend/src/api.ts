@@ -445,6 +445,11 @@ export const authApi = {
 }
 
 // --- API Цен на двери ---
+export interface DoorTypeChoice {
+  key: string
+  label: string
+}
+
 export interface DoorPriceItem {
   key: string
   name: string
@@ -455,6 +460,7 @@ export interface DoorPriceItem {
   is_custom?: boolean
   overridden?: boolean
   name_overridden?: boolean
+  door_types?: string[]
 }
 
 export interface DoorPriceCategory {
@@ -475,6 +481,7 @@ export interface CustomDoorItem {
 export interface DoorPricesCatalog {
   categories: DoorPriceCategory[]
   custom_items: CustomDoorItem[]
+  door_types?: DoorTypeChoice[]
 }
 
 export interface EntranceCalculatorSchema {
@@ -604,12 +611,16 @@ export const doorPricesApi = {
     const { data } = await api.post('/api/door-prices', { category, prices, names })
     return data
   },
-  addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string }) => {
+  addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string; door_types?: string[] }) => {
     const { data } = await api.post('/api/door-prices/item', item)
     return data
   },
-  editItem: async (item: { category: string; key: string; name: string; price: number; price_2p?: number; unit?: string; desc?: string }) => {
+  editItem: async (item: { category: string; key: string; name: string; price: number; price_2p?: number; unit?: string; desc?: string; door_types?: string[] }) => {
     const { data } = await api.put('/api/door-prices/item', item)
+    return data
+  },
+  updateItemDoorTypes: async (category: string, key: string, doorTypes: string[]) => {
+    const { data } = await api.post('/api/door-prices/item-door-types', { category, key, door_types: doorTypes })
     return data
   },
   deleteItem: async (category: string, key: string) => {

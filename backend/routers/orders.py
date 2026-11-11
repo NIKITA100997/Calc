@@ -228,7 +228,7 @@ def update_order(order_id: int, data: OrderUpdateIn, user: dict = Depends(get_fi
     if "stage" in fields and (stage_changed or fields["stage"] == "kp_sent"):
         target_stage = fields["stage"]
         role = user.get("company_role")
-        if target_stage in ("new", "kp_sent", "approved", "in_production", "cancelled") and role not in ("manager", "admin", "director"):
+        if target_stage in ("new", "kp_sent", "approved", "in_production", "cancelled") and role not in ("manager", "admin", "director", "head_sales"):
             raise HTTPException(status_code=403, detail="Этот этап доступен менеджеру, администратору или руководителю")
         if target_stage in ("ready", "shipped") and role not in ("production", "admin", "director"):
             raise HTTPException(status_code=403, detail="Отметить готовность и отгрузку может производство или руководитель")
@@ -446,7 +446,7 @@ def approve_order(order_id: int, data: ApproveOrderIn, user: dict = Depends(get_
     order = db.get_order(order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Заказ не найден")
-    if user.get("company_role") not in ("manager", "admin", "director"):
+    if user.get("company_role") not in ("manager", "admin", "director", "head_sales"):
         raise HTTPException(status_code=403, detail="Передать заказ в производство может менеджер или руководитель")
 
     if not db.get_order_items(order_id):

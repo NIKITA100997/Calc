@@ -258,13 +258,13 @@ def get_auto_params(params):
     # и цены — название пойдёт в наряд») — показываем её вместо общей подписи.
 
     if has_closer:
-
-        auto['closer_type_text'] = ((params.get('closer_custom_name') or '').strip()
-
-                                     or calc.CLOSER_LABELS.get(params.get('closer', 'none'), ''))
-
+        _custom = (params.get('closer_custom_name') or '').strip()
+        if _custom:
+            auto['closer_type_text'] = _custom
+        else:
+            _lbl = calc.CLOSER_LABELS.get(params.get('closer', 'none'), '')
+            auto['closer_type_text'] = re.sub(r'\s*\([^)]*\d+[^)]*\)', '', _lbl).strip()
     else:
-
         auto['closer_type_text'] = ''
 
 

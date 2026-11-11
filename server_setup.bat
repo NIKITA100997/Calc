@@ -1,10 +1,14 @@
 @echo off
 setlocal
 echo ========================================================
-echo [0/5] Stopping CalcDevServer to unlock files...
+echo [0/5] Stopping CalcDevServer to unlock files and backing up DB...
 echo ========================================================
 C:\nssm\nssm.exe stop CalcDevServer >nul 2>&1
 timeout /t 2 /nobreak >nul
+if not exist "C:\BDK\deployment_backups" mkdir "C:\BDK\deployment_backups"
+if exist "C:\BDK\Calc_dev\ng_calc.db" (
+    powershell -Command "Copy-Item 'C:\BDK\Calc_dev\ng_calc.db' -Destination ('C:\BDK\deployment_backups\ng_calc_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.db')"
+)
 
 echo ========================================================
 echo [1/5] Unpacking calc_deploy.zip into C:\BDK\Calc_dev...

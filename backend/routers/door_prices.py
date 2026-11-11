@@ -143,11 +143,12 @@ DEFAULT_ITEMS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
         {"key": "falling_handle", "name": "Ручка падающая", "price": 300.0, "unit": "₽/шт", "desc": "Падающая ручка"},
     ],
     "closers": [
+        {"key": "prep", "name": "Подготовка под доводчик", "price": 500.0, "unit": "₽/изд", "desc": "Подготовка в коробе и полотне под доводчик"},
         {"key": "standard", "name": "Доводчик дверной навесной", "price": 2500.0, "unit": "₽/шт", "desc": "Стандартный навесной доводчик"},
         {"key": "recessed", "name": "Доводчик врезной", "price": 4500.0, "unit": "₽/шт", "desc": "Скрытый врезной доводчик"},
         {"key": "coordinator_fuaro", "name": "Координатор Fuaro Dc-1002 inox", "price": 3200.0, "unit": "₽/шт", "desc": "Координатор закрывания для 2-створчатых дверей"},
         {"key": "auto_shpingalet", "name": "Торцевые автоматические шпингалеты (2шт)", "price": 6500.0, "unit": "₽/компл", "desc": "Комплект автошпингалетов"},
-        {"key": "hidden_hinge", "name": "Скрытая петля (только для ДТМ)", "price": 3500.0, "unit": "₽/шт", "desc": "Скрытая петля за 1 шт"},
+        {"key": "hidden_hinge", "name": "Скрытая петля (только для ДТМ)", "price": 3500.0, "unit": "₽/шт", "desc": "Скрытая петля за 1 шт", "door_types": ["dtm", "dtm_single"]},
     ],
     "glazing_pp": [
         {"key": "pp_small_300x400", "name": "Малое 300х400 мм (до 0.25 м²)", "price": 3500.0, "unit": "₽/шт", "desc": "Фиксированный типоразмер"},
@@ -451,12 +452,42 @@ def apply_overrides_to_calculator():
 apply_overrides_to_calculator()
 
 
-# --- Pydantic модели ---
+# --- Pydantic модели и проверки прав ---
+
+DOOR_TYPE_CHOICES = [
+    {"key": "dpm_ei60", "label": "ДПМ EI-60"},
+    {"key": "dpm_eis60", "label": "ДПМ EIS-60"},
+    {"key": "dpm_eiws60", "label": "ДПМ EIWS-60"},
+    {"key": "dtm", "label": "ДТМ (утепл.)"},
+    {"key": "dtm_single", "label": "ДТМ (1-лист)"},
+    {"key": "lpm_ei60", "label": "ЛПМ (люк п/п)"},
+    {"key": "ltm", "label": "ЛТМ (люк техн.)"},
+]
+
+
+def check_price_edit_permission(user: Optional[dict]):
+    """Проверка прав на редактирование прайса (платформ-админ, директор, начальник отдела продаж, админ)."""
+    if not user:
+        return True
+    role = user.get("company_role") or user.get("role")
+    if user.get("platform_admin") or role in ("admin", "director", "head_sales"):
+        return True
+    perms = user.get("permissions") or {}
+    if perms.get("edit_prices") or perms.get("prices.edit") or perms.get("settings.edit"):
+        return True
+    raise HTTPException(status_code=403, detail="Недостаточно прав: редактировать прайс может начальник отдела продаж или администратор")
+
 
 class UpdatePricesIn(BaseModel):
     category: str
     prices: Optional[Dict[str, float]] = None
     names: Optional[Dict[str, str]] = None
+
+
+class UpdateDoorTypesIn(BaseModel):
+    category: str
+    key: str
+    door_types: List[str]
 
 
 class AddDoorItemIn(BaseModel):
@@ -467,6 +498,7 @@ class AddDoorItemIn(BaseModel):
     price_2p: Optional[float] = None
     unit: Optional[str] = "₽/шт"
     desc: Optional[str] = ""
+    door_types: Optional[List[str]] = None
 
 
 class EditDoorItemIn(BaseModel):
@@ -477,6 +509,7 @@ class EditDoorItemIn(BaseModel):
     price_2p: Optional[float] = None
     unit: Optional[str] = None
     desc: Optional[str] = None
+    door_types: Optional[List[str]] = None
 
 
 class AddCustomItemIn(BaseModel):
@@ -494,12 +527,13 @@ class AddCustomItemIn(BaseModel):
 def get_all_door_prices():
     """
     Возвращает каталог всех 12 категорий с учетом пользовательских переименований,
-    измененных цен, добавленных новых позиций и исключения удаленных.
+    измененных цен, добавленных новых позиций, фильтрации типов дверей и исключения удаленных.
     """
     ovr = load_door_price_overrides()
     deleted_map = ovr.get("deleted", {})
     names_map = ovr.get("names", {})
     added_map = ovr.get("added", {})
+    dt_map = ovr.get("item_door_types", {})
 
     result_categories = []
 
@@ -516,6 +550,13 @@ def get_all_door_prices():
             k = it["key"]
             if k in del_set:
                 continue
+
+            # Типы дверей (переопределение или базовые)
+            it_dt = dt_map.get(f"{cat_id}:{k}")
+            if it_dt is not None:
+                it["door_types"] = it_dt
+            else:
+                it["door_types"] = it.get("door_types", [])
 
             # Проверяем переименование
             if cat_id in names_map and k in names_map[cat_id]:
@@ -540,6 +581,12 @@ def get_all_door_prices():
             item_copy = dict(added_it)
             item_copy["is_custom"] = True
 
+            added_dt = dt_map.get(f"{cat_id}:{k}")
+            if added_dt is not None:
+                item_copy["door_types"] = added_dt
+            else:
+                item_copy["door_types"] = item_copy.get("door_types", [])
+
             if cat_id in names_map and k in names_map[cat_id]:
                 item_copy["name"] = names_map[cat_id][k]
                 item_copy["name_overridden"] = True
@@ -562,6 +609,7 @@ def get_all_door_prices():
     return {
         "categories": result_categories,
         "custom_items": ovr.get("custom_items", []),
+        "door_types": DOOR_TYPE_CHOICES,
     }
 
 
@@ -571,6 +619,7 @@ def update_door_prices(data: UpdatePricesIn, user: dict = Depends(get_optional_u
     Массово сохраняет изменённые цены и/или названия в выбранном разделе.
     Синхронизирует с JSON, таблицами base_prices/label_overrides и рантаймом калькулятора.
     """
+    check_price_edit_permission(user)
     ovr = load_door_price_overrides()
     user_id = user["id"] if user else 1
 
@@ -628,6 +677,7 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
     Добавляет новую позицию в указанный раздел.
     Если ключ не указан, автоматически генерирует уникальный латинский ключ из названия.
     """
+    check_price_edit_permission(user)
     ovr = load_door_price_overrides()
     added_map = ovr.setdefault("added", {})
     cat_added = added_map.setdefault(data.category, [])
@@ -661,6 +711,7 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
         "unit": data.unit or "₽/шт",
         "desc": (data.desc or "").strip(),
         "is_custom": True,
+        "door_types": data.door_types or [],
     }
 
     # Если позиция ранее была в deleted, убираем её оттуда
@@ -669,8 +720,10 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
 
     cat_added.append(new_item)
 
-    # Обновляем цены
+    # Обновляем цены и фильтрацию типов дверей
     ovr.setdefault(data.category, {})[key] = float(data.price)
+    if data.door_types is not None:
+        ovr.setdefault("item_door_types", {})[f"{data.category}:{key}"] = data.door_types
 
     # Сохраняем в SQLite
     user_id = user["id"] if user else 1
@@ -699,8 +752,9 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
 @router.put("/item")
 def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)):
     """
-    Редактирует отдельную позицию: обновляет название, цену, единицу измерения и описание.
+    Редактирует отдельную позицию: обновляет название, цену, единицу измерения, описание и типы дверей.
     """
+    check_price_edit_permission(user)
     ovr = load_door_price_overrides()
     user_id = user["id"] if user else 1
 
@@ -715,6 +769,10 @@ def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)
     # Обновляем цену
     ovr.setdefault(data.category, {})[data.key] = float(data.price)
 
+    # Обновляем типы дверей, если переданы
+    if data.door_types is not None:
+        ovr.setdefault("item_door_types", {})[f"{data.category}:{data.key}"] = data.door_types
+
     # Если позиция была добавлена как custom в added, обновляем и её
     added_list = ovr.get("added", {}).get(data.category, [])
     for it in added_list:
@@ -727,6 +785,8 @@ def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)
                 it["unit"] = data.unit
             if data.desc is not None:
                 it["desc"] = data.desc
+            if data.door_types is not None:
+                it["door_types"] = data.door_types
             break
 
     # Сохраняем в SQLite
@@ -752,12 +812,36 @@ def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)
     return {"ok": True, "key": data.key, "name": clean_name, "price": data.price}
 
 
+@router.post("/item-door-types")
+def update_item_door_types(data: UpdateDoorTypesIn, user: dict = Depends(get_optional_user)):
+    """
+    Быстрое обновление типов дверей, к которым применим данный пункт прайса.
+    """
+    check_price_edit_permission(user)
+    ovr = load_door_price_overrides()
+    dt_map = ovr.setdefault("item_door_types", {})
+    dt_map[f"{data.category}:{data.key}"] = data.door_types
+
+    # Обновляем и в added_list если позиция пользовательская
+    added_list = ovr.get("added", {}).get(data.category, [])
+    for it in added_list:
+        if it["key"] == data.key:
+            it["door_types"] = data.door_types
+            break
+
+    save_door_price_overrides(ovr)
+    apply_overrides_to_calculator()
+
+    return {"ok": True, "category": data.category, "key": data.key, "door_types": data.door_types}
+
+
 @router.delete("/item/{category}/{key}")
-def delete_door_item(category: str, key: str):
+def delete_door_item(category: str, key: str, user: dict = Depends(get_optional_user)):
     """
     Удаляет позицию из раздела. Если это добавленная пользователем позиция — удаляет из added.
     Если базовая позиция — вносит в deleted, скрывая из каталога и калькулятора.
     """
+    check_price_edit_permission(user)
     ovr = load_door_price_overrides()
 
     # 1. Если позиция в added_map — удаляем её
@@ -807,10 +891,11 @@ def delete_door_item(category: str, key: str):
 
 
 @router.post("/item/{category}/{key}/restore")
-def restore_door_item(category: str, key: str):
+def restore_door_item(category: str, key: str, user: dict = Depends(get_optional_user)):
     """
     Восстанавливает удаленную базовую позицию раздела.
     """
+    check_price_edit_permission(user)
     ovr = load_door_price_overrides()
     del_map = ovr.get("deleted", {})
     if category in del_map and key in del_map[category]:

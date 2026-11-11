@@ -466,6 +466,7 @@ CYLINDER_LABELS = {
 
 CLOSERS = {
     'none': 0,
+    'prep': 500,
     'standard': 2000,
     'recessed': 13500,
     'coordinator_fuaro': 3200,
@@ -474,6 +475,7 @@ CLOSERS = {
 }
 CLOSER_LABELS = {
     'none': '❌ Нет доводчика',
+    'prep': 'Подготовка под доводчик (500 ₽)',
     'standard': 'Доводчик дверной навесной (2 000 ₽)',
     'recessed': 'Доводчик врезной (13 500 ₽)',
     'coordinator_fuaro': 'Координатор Fuaro Dc-1002 inox (3 200 ₽)',

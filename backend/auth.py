@@ -79,6 +79,15 @@ DEFAULT_PERMISSIONS = {
         "merge_orders": True,
         "manage_users": True,
     },
+    "head_sales": {
+        "label": "Начальник отдела продаж",
+        "view_prod_calc": False,
+        "view_cutting_layout": False,
+        "view_history_archive": False,
+        "edit_prices": True,
+        "merge_orders": True,
+        "manage_users": False,
+    },
     "manager": {
         "label": "Менеджер по продажам",
         "view_prod_calc": False,

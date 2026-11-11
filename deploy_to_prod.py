@@ -61,14 +61,16 @@ def main():
     if os.path.exists(LOCAL_ZIP):
         os.remove(LOCAL_ZIP)
 
-    included_extensions = (".py", ".json", ".xlsx", ".docx", ".env", ".example", ".txt", ".bat", ".db")
+    included_extensions = (".py", ".json", ".xlsx", ".docx", ".env", ".example", ".txt", ".bat")
     exclude_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "exports", "scratch"}
 
     files_count = 0
     with zipfile.ZipFile(LOCAL_ZIP, "w", zipfile.ZIP_DEFLATED) as zipf:
         # Корневые файлы
         for f in os.listdir("."):
-            if os.path.isfile(f) and (f.endswith(included_extensions) or f in ("ng_calc.db", "role_permissions.json", "door_price_overrides.json")):
+            if os.path.isfile(f) and (f.endswith(included_extensions) or f in ("role_permissions.json", "door_price_overrides.json")):
+                if f.endswith(".db"):
+                    continue
                 zipf.write(f, f)
                 files_count += 1
 
