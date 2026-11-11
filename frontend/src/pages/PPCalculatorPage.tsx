@@ -1168,13 +1168,37 @@ const [activeTab, setActiveTab] = useState('dimensions')
   const filterOptionsByDoorType = useCallback((options: any[]) => {
     if (!options) return []
     const currentClass = params.pp_class
+    const isDoubleDoor = (schema?.variants?.[params.pp_variant]?.panels || params.panels || 1) === 2
+    const currentLeaf = isDoubleDoor ? '2p' : '1p'
+
     return options.filter((opt) => {
-      if (!opt.door_types || !Array.isArray(opt.door_types) || opt.door_types.length === 0 || opt.door_types.includes('all')) {
-        return true
+      // 1. Фильтрация по типам дверей (ДПМ, ДТМ и т.д.)
+      if (opt.door_types && Array.isArray(opt.door_types) && opt.door_types.length > 0 && !opt.door_types.includes('all')) {
+        if (!opt.door_types.includes(currentClass)) {
+          return false
+        }
       }
-      return opt.door_types.includes(currentClass)
+      // 2. Фильтрация по польности (1-польные / 2-польные)
+      if (opt.leaf_types && Array.isArray(opt.leaf_types) && opt.leaf_types.length > 0 && !opt.leaf_types.includes('all')) {
+        if (!opt.leaf_types.includes(currentLeaf)) {
+          return false
+        }
+      }
+      return true
     })
-  }, [params.pp_class])
+  }, [params.pp_class, params.pp_variant, params.panels, schema?.variants])
+
+  // Автоматическая очистка несовместимых доп. решений при смене типа двери или польности
+  useEffect(() => {
+    if (!schema?.extra_solutions) return
+    const allowed = new Set(filterOptionsByDoorType(schema.extra_solutions).map((s: any) => s.key))
+    if (params.extra_solutions && params.extra_solutions.some((k: string) => !allowed.has(k))) {
+      setParams((prev) => ({
+        ...prev,
+        extra_solutions: (prev.extra_solutions || []).filter((k: string) => allowed.has(k)),
+      }))
+    }
+  }, [params.pp_class, params.pp_variant, params.panels, schema?.extra_solutions, filterOptionsByDoorType])
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const updateParam = (key: string, val: any) => {

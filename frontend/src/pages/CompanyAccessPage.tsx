@@ -11,6 +11,7 @@ const companies = [
 const roles = [
   { value: 'admin', label: 'Администратор компании' },
   { value: 'director', label: 'Руководитель' },
+  { value: 'head_sales', label: 'Начальник отдела продаж' },
   { value: 'manager', label: 'Менеджер' },
   { value: 'production', label: 'Производство' },
 ]

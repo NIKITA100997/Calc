@@ -464,6 +464,61 @@ DOOR_TYPE_CHOICES = [
     {"key": "ltm", "label": "ЛТМ (люк техн.)"},
 ]
 
+LEAF_TYPE_CHOICES = [
+    {"key": "1p", "label": "1-польные (1 створка)"},
+    {"key": "2p", "label": "2-польные (2 створки)"},
+]
+
+# Категории, к которым логически применимы фильтры по типам дверей и польности (фурнитура, решения, опции).
+# Базовые конструкции и себестоимость сырья исключены, так как сырье универсально, а базовая конструкция сама определяет модель.
+APPLICABLE_CATEGORIES = {
+    "locks", "handles", "closers", "extra_solutions",
+    "bumpers_thresholds", "frames", "glazing_pp", "glazing_tech",
+    "framugi_grilles", "dobory",
+}
+
+DOOR_TYPE_DEFAULT_MAP: Dict[str, List[str]] = {
+    "closers:hidden_hinge": ["dtm", "dtm_single"],
+    "extra_solutions:hidden_hinge": ["dtm", "dtm_single"],
+}
+
+LEAF_TYPE_DEFAULT_MAP: Dict[str, List[str]] = {
+    "handles:antipanik_doorlock_1leaf": ["1p"],
+    "handles:antipanik_doorlock_2leaf": ["2p"],
+    "handles:antipanik_rod_1leaf": ["1p"],
+    "handles:antipanik_rod_2leaf": ["2p"],
+    "closers:coordinator_fuaro": ["2p"],
+    "closers:auto_shpingalet": ["2p"],
+    "bumpers_thresholds:bumper_1leaf": ["1p"],
+    "bumpers_thresholds:bumper_2leaf": ["2p"],
+    "bumpers_thresholds:stainless_threshold_1p": ["1p"],
+    "bumpers_thresholds:stainless_threshold_2p": ["2p"],
+    "extra_solutions:extended_box_1p": ["1p"],
+    "extra_solutions:extended_box_2p": ["2p"],
+    "extra_solutions:stretch_wrap_1p": ["1p"],
+    "extra_solutions:stretch_wrap_2p": ["2p"],
+}
+
+
+def get_item_door_types(category: str, key: str, ovr: dict) -> List[str]:
+    """Возвращает привязку позиции к типам дверей с учётом переопределений и базовых настроек."""
+    if category not in APPLICABLE_CATEGORIES:
+        return []
+    dt_map = ovr.get("item_door_types", {})
+    if f"{category}:{key}" in dt_map:
+        return dt_map[f"{category}:{key}"]
+    return DOOR_TYPE_DEFAULT_MAP.get(f"{category}:{key}", [])
+
+
+def get_item_leaf_types(category: str, key: str, ovr: dict) -> List[str]:
+    """Возвращает привязку позиции к польности (1-польные / 2-польные) с учётом переопределений и базовых настроек."""
+    if category not in APPLICABLE_CATEGORIES:
+        return []
+    lt_map = ovr.get("item_leaf_types", {})
+    if f"{category}:{key}" in lt_map:
+        return lt_map[f"{category}:{key}"]
+    return LEAF_TYPE_DEFAULT_MAP.get(f"{category}:{key}", [])
+
 
 def check_price_edit_permission(user: Optional[dict]):
     """Проверка прав на редактирование прайса (платформ-админ, директор, начальник отдела продаж, админ)."""
@@ -490,6 +545,12 @@ class UpdateDoorTypesIn(BaseModel):
     door_types: List[str]
 
 
+class UpdateLeafTypesIn(BaseModel):
+    category: str
+    key: str
+    leaf_types: List[str]
+
+
 class AddDoorItemIn(BaseModel):
     category: str
     name: str
@@ -499,6 +560,7 @@ class AddDoorItemIn(BaseModel):
     unit: Optional[str] = "₽/шт"
     desc: Optional[str] = ""
     door_types: Optional[List[str]] = None
+    leaf_types: Optional[List[str]] = None
 
 
 class EditDoorItemIn(BaseModel):
@@ -510,6 +572,7 @@ class EditDoorItemIn(BaseModel):
     unit: Optional[str] = None
     desc: Optional[str] = None
     door_types: Optional[List[str]] = None
+    leaf_types: Optional[List[str]] = None
 
 
 class AddCustomItemIn(BaseModel):
@@ -546,17 +609,19 @@ def get_all_door_prices():
 
         # 1. Применяем изменения к базовым позициям
         items = []
+        is_app = cat_id in APPLICABLE_CATEGORIES
         for it in base_items:
             k = it["key"]
             if k in del_set:
                 continue
 
-            # Типы дверей (переопределение или базовые)
-            it_dt = dt_map.get(f"{cat_id}:{k}")
-            if it_dt is not None:
-                it["door_types"] = it_dt
+            it["is_applicable"] = is_app
+            if is_app:
+                it["door_types"] = get_item_door_types(cat_id, k, ovr)
+                it["leaf_types"] = get_item_leaf_types(cat_id, k, ovr)
             else:
-                it["door_types"] = it.get("door_types", [])
+                it["door_types"] = []
+                it["leaf_types"] = []
 
             # Проверяем переименование
             if cat_id in names_map and k in names_map[cat_id]:
@@ -580,12 +645,14 @@ def get_all_door_prices():
                 continue
             item_copy = dict(added_it)
             item_copy["is_custom"] = True
+            item_copy["is_applicable"] = is_app
 
-            added_dt = dt_map.get(f"{cat_id}:{k}")
-            if added_dt is not None:
-                item_copy["door_types"] = added_dt
+            if is_app:
+                item_copy["door_types"] = get_item_door_types(cat_id, k, ovr)
+                item_copy["leaf_types"] = get_item_leaf_types(cat_id, k, ovr)
             else:
-                item_copy["door_types"] = item_copy.get("door_types", [])
+                item_copy["door_types"] = []
+                item_copy["leaf_types"] = []
 
             if cat_id in names_map and k in names_map[cat_id]:
                 item_copy["name"] = names_map[cat_id][k]
@@ -603,6 +670,7 @@ def get_all_door_prices():
         result_categories.append({
             "id": cat_id,
             "title": cat_title,
+            "is_applicable": is_app,
             "items": items,
         })
 
@@ -610,6 +678,8 @@ def get_all_door_prices():
         "categories": result_categories,
         "custom_items": ovr.get("custom_items", []),
         "door_types": DOOR_TYPE_CHOICES,
+        "leaf_types": LEAF_TYPE_CHOICES,
+        "applicable_categories": list(APPLICABLE_CATEGORIES),
     }
 
 
@@ -712,6 +782,7 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
         "desc": (data.desc or "").strip(),
         "is_custom": True,
         "door_types": data.door_types or [],
+        "leaf_types": data.leaf_types or [],
     }
 
     # Если позиция ранее была в deleted, убираем её оттуда
@@ -720,10 +791,12 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
 
     cat_added.append(new_item)
 
-    # Обновляем цены и фильтрацию типов дверей
+    # Обновляем цены и фильтрацию типов дверей / польности
     ovr.setdefault(data.category, {})[key] = float(data.price)
     if data.door_types is not None:
         ovr.setdefault("item_door_types", {})[f"{data.category}:{key}"] = data.door_types
+    if data.leaf_types is not None:
+        ovr.setdefault("item_leaf_types", {})[f"{data.category}:{key}"] = data.leaf_types
 
     # Сохраняем в SQLite
     user_id = user["id"] if user else 1
@@ -773,6 +846,10 @@ def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)
     if data.door_types is not None:
         ovr.setdefault("item_door_types", {})[f"{data.category}:{data.key}"] = data.door_types
 
+    # Обновляем польность, если передана
+    if data.leaf_types is not None:
+        ovr.setdefault("item_leaf_types", {})[f"{data.category}:{data.key}"] = data.leaf_types
+
     # Если позиция была добавлена как custom в added, обновляем и её
     added_list = ovr.get("added", {}).get(data.category, [])
     for it in added_list:
@@ -787,6 +864,8 @@ def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)
                 it["desc"] = data.desc
             if data.door_types is not None:
                 it["door_types"] = data.door_types
+            if data.leaf_types is not None:
+                it["leaf_types"] = data.leaf_types
             break
 
     # Сохраняем в SQLite
@@ -833,6 +912,29 @@ def update_item_door_types(data: UpdateDoorTypesIn, user: dict = Depends(get_opt
     apply_overrides_to_calculator()
 
     return {"ok": True, "category": data.category, "key": data.key, "door_types": data.door_types}
+
+
+@router.post("/item-leaf-types")
+def update_item_leaf_types(data: UpdateLeafTypesIn, user: dict = Depends(get_optional_user)):
+    """
+    Быстрое обновление применимости пункта прайса по польности (1-польные / 2-польные).
+    """
+    check_price_edit_permission(user)
+    ovr = load_door_price_overrides()
+    lt_map = ovr.setdefault("item_leaf_types", {})
+    lt_map[f"{data.category}:{data.key}"] = data.leaf_types
+
+    # Обновляем и в added_list если позиция пользовательская
+    added_list = ovr.get("added", {}).get(data.category, [])
+    for it in added_list:
+        if it["key"] == data.key:
+            it["leaf_types"] = data.leaf_types
+            break
+
+    save_door_price_overrides(ovr)
+    apply_overrides_to_calculator()
+
+    return {"ok": True, "category": data.category, "key": data.key, "leaf_types": data.leaf_types}
 
 
 @router.delete("/item/{category}/{key}")

@@ -450,6 +450,11 @@ export interface DoorTypeChoice {
   label: string
 }
 
+export interface LeafTypeChoice {
+  key: string
+  label: string
+}
+
 export interface DoorPriceItem {
   key: string
   name: string
@@ -461,11 +466,14 @@ export interface DoorPriceItem {
   overridden?: boolean
   name_overridden?: boolean
   door_types?: string[]
+  leaf_types?: string[]
+  is_applicable?: boolean
 }
 
 export interface DoorPriceCategory {
   id: string
   title: string
+  is_applicable?: boolean
   items: DoorPriceItem[]
 }
 
@@ -482,6 +490,8 @@ export interface DoorPricesCatalog {
   categories: DoorPriceCategory[]
   custom_items: CustomDoorItem[]
   door_types?: DoorTypeChoice[]
+  leaf_types?: LeafTypeChoice[]
+  applicable_categories?: string[]
 }
 
 export interface EntranceCalculatorSchema {
@@ -611,16 +621,20 @@ export const doorPricesApi = {
     const { data } = await api.post('/api/door-prices', { category, prices, names })
     return data
   },
-  addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string; door_types?: string[] }) => {
+  addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string; door_types?: string[]; leaf_types?: string[] }) => {
     const { data } = await api.post('/api/door-prices/item', item)
     return data
   },
-  editItem: async (item: { category: string; key: string; name: string; price: number; price_2p?: number; unit?: string; desc?: string; door_types?: string[] }) => {
+  editItem: async (item: { category: string; key: string; name: string; price: number; price_2p?: number; unit?: string; desc?: string; door_types?: string[]; leaf_types?: string[] }) => {
     const { data } = await api.put('/api/door-prices/item', item)
     return data
   },
   updateItemDoorTypes: async (category: string, key: string, doorTypes: string[]) => {
     const { data } = await api.post('/api/door-prices/item-door-types', { category, key, door_types: doorTypes })
+    return data
+  },
+  updateItemLeafTypes: async (category: string, key: string, leafTypes: string[]) => {
+    const { data } = await api.post('/api/door-prices/item-leaf-types', { category, key, leaf_types: leafTypes })
     return data
   },
   deleteItem: async (category: string, key: string) => {

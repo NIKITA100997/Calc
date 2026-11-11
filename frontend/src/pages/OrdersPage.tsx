@@ -1270,7 +1270,7 @@ export default function OrdersPage() {
                     <span>Согласование и запуск в производство</span>
                   </Space>
                 }
-                extra={selectedOrder.stage === 'approved' && ['manager', 'admin', 'director'].includes(currentRole) && companyPermissions['orders.edit'] ? (
+                extra={selectedOrder.stage === 'approved' && ['manager', 'admin', 'director', 'head_sales'].includes(currentRole) && companyPermissions['orders.edit'] ? (
                   <Button
                     type="primary"
                     icon={<CalendarOutlined />}
@@ -1288,7 +1288,7 @@ export default function OrdersPage() {
             )}
 
             {stageAction && companyPermissions['orders.edit'] && (selectedOrder.stage !== 'approved' || selectedOrder.kp_is_stale) &&
-              (['ready', 'shipped'].includes(stageAction.stage) ? ['production', 'admin', 'director'].includes(currentRole) : ['manager', 'admin', 'director'].includes(currentRole)) && (
+              (['ready', 'shipped'].includes(stageAction.stage) ? ['production', 'admin', 'director'].includes(currentRole) : ['manager', 'admin', 'director', 'head_sales'].includes(currentRole)) && (
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <Popconfirm
                   title={`${stageAction.label}?`}

@@ -64,6 +64,11 @@ const DOOR_TYPE_OPTIONS = [
   { value: 'ltm', label: 'ЛТМ (люк техн.)' },
 ]
 
+const LEAF_TYPE_OPTIONS = [
+  { value: '1p', label: '1-польные (1 створка)' },
+  { value: '2p', label: '2-польные (2 створки)' },
+]
+
 export default function AdminPage() {
   const currentUser = getCurrentUser()
   const userRole = currentUser?.role || 'manager'
@@ -101,6 +106,7 @@ export default function AdminPage() {
   const [editedPrices, setEditedPrices] = useState<Record<string, Record<string, number>>>({})
   const [editedNames, setEditedNames] = useState<Record<string, Record<string, string>>>({})
   const [editedDoorTypes, setEditedDoorTypes] = useState<Record<string, Record<string, string[]>>>({})
+  const [editedLeafTypes, setEditedLeafTypes] = useState<Record<string, Record<string, string[]>>>({})
   const [savingCategory, setSavingCategory] = useState<string | null>(null)
   const [selectedPriceCategory, setSelectedPriceCategory] = useState<string>('all')
   const [priceSearchQuery, setPriceSearchQuery] = useState<string>('')
@@ -123,19 +129,23 @@ export default function AdminPage() {
       const initialPrices: Record<string, Record<string, number>> = {}
       const initialNames: Record<string, Record<string, string>> = {}
       const initialDoorTypes: Record<string, Record<string, string[]>> = {}
+      const initialLeafTypes: Record<string, Record<string, string[]>> = {}
       for (const cat of pricesData.categories || []) {
         initialPrices[cat.id] = {}
         initialNames[cat.id] = {}
         initialDoorTypes[cat.id] = {}
+        initialLeafTypes[cat.id] = {}
         for (const it of cat.items) {
           initialPrices[cat.id][it.key] = it.price
           initialNames[cat.id][it.key] = it.name
           initialDoorTypes[cat.id][it.key] = it.door_types || []
+          initialLeafTypes[cat.id][it.key] = it.leaf_types || []
         }
       }
       setEditedPrices(initialPrices)
       setEditedNames(initialNames)
       setEditedDoorTypes(initialDoorTypes)
+      setEditedLeafTypes(initialLeafTypes)
       api.get('/api/bitrix/settings').then((res) => {
         setBxWebhook(res.data?.webhook_url || '')
         setBxStage(res.data?.stage_id_proschet || '')
@@ -299,6 +309,22 @@ export default function AdminPage() {
     }
   }
 
+  const handleLeafTypesChange = async (catId: string, itemKey: string, vals: string[]) => {
+    setEditedLeafTypes((prev) => ({
+      ...prev,
+      [catId]: {
+        ...(prev[catId] || {}),
+        [itemKey]: vals,
+      },
+    }))
+    try {
+      await doorPricesApi.updateItemLeafTypes(catId, itemKey, vals)
+      message.success({ content: 'Польность сохранена', key: `lt-${itemKey}`, duration: 1.5 })
+    } catch (e: any) {
+      message.error('Не удалось сохранить польность: ' + (e.response?.data?.detail || e.message))
+    }
+  }
+
   const handleAddItem = async (values: any) => {
     try {
       await doorPricesApi.addItem({
@@ -310,6 +336,7 @@ export default function AdminPage() {
         unit: values.unit,
         desc: values.desc,
         door_types: values.door_types || [],
+        leaf_types: values.leaf_types || [],
       })
       message.success(`Позиция «${values.name}» успешно добавлена в раздел!`)
       setIsAddCustomItemModalOpen(false)
@@ -322,19 +349,23 @@ export default function AdminPage() {
       const initialPrices: Record<string, Record<string, number>> = {}
       const initialNames: Record<string, Record<string, string>> = {}
       const initialDoorTypes: Record<string, Record<string, string[]>> = {}
+      const initialLeafTypes: Record<string, Record<string, string[]>> = {}
       for (const cat of data.categories || []) {
         initialPrices[cat.id] = {}
         initialNames[cat.id] = {}
         initialDoorTypes[cat.id] = {}
+        initialLeafTypes[cat.id] = {}
         for (const it of cat.items) {
           initialPrices[cat.id][it.key] = it.price
           initialNames[cat.id][it.key] = it.name
           initialDoorTypes[cat.id][it.key] = it.door_types || []
+          initialLeafTypes[cat.id][it.key] = it.leaf_types || []
         }
       }
       setEditedPrices(initialPrices)
       setEditedNames(initialNames)
       setEditedDoorTypes(initialDoorTypes)
+      setEditedLeafTypes(initialLeafTypes)
     } catch (err: any) {
       message.error('Ошибка добавления: ' + (err.response?.data?.detail || err.message))
     }
@@ -840,27 +871,52 @@ export default function AdminPage() {
                     ),
                   },
                   { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 85 },
-                  {
-                    title: 'Типы дверей',
-                    key: 'door_types',
-                    width: 230,
-                    render: (_: any, item: any) => {
-                      const currentTypes = editedDoorTypes[cat.id]?.[item.key] ?? item.door_types ?? []
-                      return (
-                        <Select
-                          mode="multiple"
-                          size="small"
-                          placeholder="Все двери (по умолч.)"
-                          value={currentTypes}
-                          onChange={(vals) => handleDoorTypesChange(cat.id, item.key, vals)}
-                          options={DOOR_TYPE_OPTIONS}
-                          style={{ width: '100%', minWidth: 200 }}
-                          maxTagCount="responsive"
-                          allowClear
-                        />
-                      )
-                    },
-                  },
+                  ...(!['raw_materials', 'base_constructions'].includes(cat.id)
+                    ? [
+                        {
+                          title: 'Типы дверей',
+                          key: 'door_types',
+                          width: 220,
+                          render: (_: any, item: any) => {
+                            const currentTypes = editedDoorTypes[cat.id]?.[item.key] ?? item.door_types ?? []
+                            return (
+                              <Select
+                                mode="multiple"
+                                size="small"
+                                placeholder="Все двери (по умолч.)"
+                                value={currentTypes}
+                                onChange={(vals) => handleDoorTypesChange(cat.id, item.key, vals)}
+                                options={DOOR_TYPE_OPTIONS}
+                                style={{ width: '100%', minWidth: 190 }}
+                                maxTagCount="responsive"
+                                allowClear
+                              />
+                            )
+                          },
+                        },
+                        {
+                          title: 'Польность',
+                          key: 'leaf_types',
+                          width: 180,
+                          render: (_: any, item: any) => {
+                            const currentLeaves = editedLeafTypes[cat.id]?.[item.key] ?? item.leaf_types ?? []
+                            return (
+                              <Select
+                                mode="multiple"
+                                size="small"
+                                placeholder="Любая (1п и 2п)"
+                                value={currentLeaves}
+                                onChange={(vals) => handleLeafTypesChange(cat.id, item.key, vals)}
+                                options={LEAF_TYPE_OPTIONS}
+                                style={{ width: '100%', minWidth: 160 }}
+                                maxTagCount="responsive"
+                                allowClear
+                              />
+                            )
+                          },
+                        },
+                      ]
+                    : []),
                   {
                     title: 'Описание / Прайс-источник',
                     dataIndex: 'desc',
@@ -1337,13 +1393,35 @@ export default function AdminPage() {
             <Input placeholder="Краткое описание, артикул или примечание цеха" />
           </Form.Item>
 
-          <Form.Item name="door_types" label="Применяется к типам дверей (пусто = ко всем)">
-            <Select
-              mode="multiple"
-              placeholder="Все типы дверей (по умолчанию)"
-              options={DOOR_TYPE_OPTIONS}
-              allowClear
-            />
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) => prev.category !== cur.category}
+          >
+            {({ getFieldValue }) => {
+              const cat = getFieldValue('category')
+              const isApp = !['raw_materials', 'base_constructions'].includes(cat)
+              if (!isApp) return null
+              return (
+                <>
+                  <Form.Item name="door_types" label="Применяется к типам дверей (пусто = ко всем)">
+                    <Select
+                      mode="multiple"
+                      placeholder="Все типы дверей (по умолчанию)"
+                      options={DOOR_TYPE_OPTIONS}
+                      allowClear
+                    />
+                  </Form.Item>
+                  <Form.Item name="leaf_types" label="Польность / Створки (пусто = любая: 1п и 2п)">
+                    <Select
+                      mode="multiple"
+                      placeholder="Любая (1-польные и 2-польные)"
+                      options={LEAF_TYPE_OPTIONS}
+                      allowClear
+                    />
+                  </Form.Item>
+                </>
+              )
+            }}
           </Form.Item>
 
           <Form.Item style={{ marginBottom: 0, textAlign: 'right' }}>

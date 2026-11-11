@@ -1237,6 +1237,7 @@ def update_user_role(user_id, role):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('UPDATE users SET role = ? WHERE id = ?', (role, user_id))
+        cursor.execute('UPDATE user_company_memberships SET role_override = ? WHERE user_id = ?', (role, user_id))
         conn.commit()
         return True
 

@@ -255,40 +255,49 @@ DEFAULT_PP_PARAMS = {
 def get_pp_schema():
     """Возвращает справочники и структуру параметров калькулятора ПП дверей."""
     try:
-        from backend.routers.door_prices import load_door_price_overrides, DOOR_TYPE_CHOICES
+        from backend.routers.door_prices import (
+            load_door_price_overrides, DOOR_TYPE_CHOICES, LEAF_TYPE_CHOICES,
+            get_item_door_types, get_item_leaf_types
+        )
         ovr = load_door_price_overrides()
-        dt_map = ovr.get("item_door_types", {})
     except Exception:
-        dt_map = {}
+        ovr = {}
         DOOR_TYPE_CHOICES = []
+        LEAF_TYPE_CHOICES = []
+        get_item_door_types = lambda c, k, o: []
+        get_item_leaf_types = lambda c, k, o: []
 
     return {
         "classes": PP_CLASSES,
         "variants": PP_VARIANTS,
         "door_type_choices": DOOR_TYPE_CHOICES,
+        "leaf_type_choices": LEAF_TYPE_CHOICES,
         "paint_types": [{"key": k, "label": v} for k, v in calc.PAINT_TYPE_LABELS.items()],
         "metal_thickness_options": calc.METAL_THICKNESS_OPTIONS,
         "locks": [
             {
                 "key": k,
                 "label": v,
-                "door_types": dt_map.get(f"locks:{k}", []),
+                "door_types": get_item_door_types("locks", k, ovr),
+                "leaf_types": get_item_leaf_types("locks", k, ovr),
             }
             for k, v in calc.LOCK_LABELS.items()
-        ] + [{"key": "own_entry", "label": "✏️ Свой замок (вписать вручную)", "door_types": []}],
+        ] + [{"key": "own_entry", "label": "✏️ Свой замок (вписать вручную)", "door_types": [], "leaf_types": []}],
         "handles": [
             {
                 "key": k,
                 "label": v,
-                "door_types": dt_map.get(f"handles:{k}", []),
+                "door_types": get_item_door_types("handles", k, ovr),
+                "leaf_types": get_item_leaf_types("handles", k, ovr),
             }
             for k, v in calc.HANDLE_LABELS.items()
-        ] + [{"key": "own_entry", "label": "✏️ Своя ручка (вписать вручную)", "door_types": []}],
+        ] + [{"key": "own_entry", "label": "✏️ Своя ручка (вписать вручную)", "door_types": [], "leaf_types": []}],
         "closers": [
             {
                 "key": k,
                 "label": v,
-                "door_types": dt_map.get(f"closers:{k}") or (["dtm", "dtm_single"] if k == "hidden_hinge" else []),
+                "door_types": get_item_door_types("closers", k, ovr),
+                "leaf_types": get_item_leaf_types("closers", k, ovr),
             }
             for k, v in calc.CLOSER_LABELS.items()
         ],
@@ -299,7 +308,8 @@ def get_pp_schema():
             {
                 "key": k,
                 "label": v,
-                "door_types": dt_map.get(f"locks:{k}", []),
+                "door_types": get_item_door_types("locks", k, ovr),
+                "leaf_types": get_item_leaf_types("locks", k, ovr),
             }
             for k, v in calc.CYLINDER_LABELS.items()
         ],
@@ -327,7 +337,8 @@ def get_pp_schema():
                 "price_2p": v["price_2p"],
                 "unit": v["unit"],
                 "desc": v.get("desc", ""),
-                "door_types": dt_map.get(f"extra_solutions:{k}", []),
+                "door_types": get_item_door_types("extra_solutions", k, ovr),
+                "leaf_types": get_item_leaf_types("extra_solutions", k, ovr),
             }
             for k, v in calc.EXTRA_SOLUTIONS.items()
         ],

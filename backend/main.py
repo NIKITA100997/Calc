@@ -170,12 +170,15 @@ def list_company_users(current_user: dict = Depends(require_platform_admin)):
     return users
 
 
+VALID_ROLES = ("admin", "manager", "production", "director", "head_sales")
+
+
 @app.post("/api/auth/users")
 def create_new_user(data: CreateUserIn, current_user: dict = Depends(require_platform_admin)):
     """Создание нового пользователя системы."""
     if not data.username or not data.password or not data.full_name:
         raise HTTPException(status_code=400, detail="Заполните обязательные поля: логин, пароль, ФИО")
-    if data.role not in ("admin", "manager", "production", "director"):
+    if data.role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail="Недопустимая роль")
     if data.company_code not in ("fire_doors", "entrance_interior"):
         raise HTTPException(status_code=400, detail="Недопустимая компания")
@@ -190,8 +193,8 @@ def create_new_user(data: CreateUserIn, current_user: dict = Depends(require_pla
 
 @app.post("/api/auth/users/{user_id}/role")
 def change_user_role(user_id: int, data: UpdateRoleIn, current_user: dict = Depends(require_platform_admin)):
-    """Изменение роли пользователя (admin, manager, production, director)."""
-    if data.role not in ("admin", "manager", "production", "director"):
+    """Изменение роли пользователя (admin, manager, production, director, head_sales)."""
+    if data.role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail="Недопустимая роль")
     db.update_user_role(user_id, data.role)
     return {"ok": True, "user_id": user_id, "role": data.role}
@@ -268,7 +271,7 @@ def grant_company_membership(
     """Явно добавляет/обновляет пользователя в компании с её локальной ролью."""
     if company_code not in ("fire_doors", "entrance_interior"):
         raise HTTPException(status_code=404, detail="Компания не найдена")
-    if data.role not in ("admin", "manager", "production", "director"):
+    if data.role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail="Недопустимая роль компании")
     if not db.grant_user_company_membership(user_id, company_code, data.role, current_user["id"]):
         raise HTTPException(status_code=404, detail="Пользователь или компания не найдены")
