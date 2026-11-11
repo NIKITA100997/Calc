@@ -116,44 +116,58 @@ export default function AdminPage() {
   const loadData = async () => {
     setLoading(true)
     try {
-      const [users, perms, pricesData] = await Promise.all([
-        authApi.getUsers(),
-        authApi.getPermissions(),
-        doorPricesApi.getAll(),
-      ])
-      setUsersList(users || [])
-      setPermissionsMap(perms || {})
-      setCategories(pricesData.categories || [])
-      setCustomItems(pricesData.custom_items || [])
+      // 1. Загрузка цен и каталога (доступна всем, кто может просматривать/редактировать прайс)
+      try {
+        const pricesData = await doorPricesApi.getAll()
+        setCategories(pricesData.categories || [])
+        setCustomItems(pricesData.custom_items || [])
 
-      const initialPrices: Record<string, Record<string, number>> = {}
-      const initialNames: Record<string, Record<string, string>> = {}
-      const initialDoorTypes: Record<string, Record<string, string[]>> = {}
-      const initialLeafTypes: Record<string, Record<string, string[]>> = {}
-      for (const cat of pricesData.categories || []) {
-        initialPrices[cat.id] = {}
-        initialNames[cat.id] = {}
-        initialDoorTypes[cat.id] = {}
-        initialLeafTypes[cat.id] = {}
-        for (const it of cat.items) {
-          initialPrices[cat.id][it.key] = it.price
-          initialNames[cat.id][it.key] = it.name
-          initialDoorTypes[cat.id][it.key] = it.door_types || []
-          initialLeafTypes[cat.id][it.key] = it.leaf_types || []
+        const initialPrices: Record<string, Record<string, number>> = {}
+        const initialNames: Record<string, Record<string, string>> = {}
+        const initialDoorTypes: Record<string, Record<string, string[]>> = {}
+        const initialLeafTypes: Record<string, Record<string, string[]>> = {}
+        for (const cat of pricesData.categories || []) {
+          initialPrices[cat.id] = {}
+          initialNames[cat.id] = {}
+          initialDoorTypes[cat.id] = {}
+          initialLeafTypes[cat.id] = {}
+          for (const it of cat.items) {
+            initialPrices[cat.id][it.key] = it.price
+            initialNames[cat.id][it.key] = it.name
+            initialDoorTypes[cat.id][it.key] = it.door_types || []
+            initialLeafTypes[cat.id][it.key] = it.leaf_types || []
+          }
         }
+        setEditedPrices(initialPrices)
+        setEditedNames(initialNames)
+        setEditedDoorTypes(initialDoorTypes)
+        setEditedLeafTypes(initialLeafTypes)
+      } catch (priceErr: any) {
+        console.error('Ошибка загрузки цен:', priceErr)
+        message.error('Ошибка загрузки прайс-листа: ' + (priceErr.response?.data?.detail || priceErr.message))
       }
-      setEditedPrices(initialPrices)
-      setEditedNames(initialNames)
-      setEditedDoorTypes(initialDoorTypes)
-      setEditedLeafTypes(initialLeafTypes)
-      api.get('/api/bitrix/settings').then((res) => {
-        setBxWebhook(res.data?.webhook_url || '')
-        setBxStage(res.data?.stage_id_proschet || '')
-        setBxNotifyUser(res.data?.notify_user_id || '')
-        setBxLastSync(res.data?.last_sync_at || '')
-      }).catch(console.error)
-    } catch (err: any) {
-      message.error('Ошибка загрузки данных администратора: ' + (err.response?.data?.detail || err.message))
+
+      // 2. Загрузка пользователей и ролевых прав (только если есть доступ к управлению пользователями)
+      if (canManageUsers) {
+        try {
+          const [users, perms] = await Promise.all([
+            authApi.getUsers(),
+            authApi.getPermissions(),
+          ])
+          setUsersList(users || [])
+          setPermissionsMap(perms || {})
+        } catch (userErr: any) {
+          console.warn('Доступ к пользователям ограничен:', userErr)
+        }
+
+        // 3. Bitrix настройки
+        api.get('/api/bitrix/settings').then((res) => {
+          setBxWebhook(res.data?.webhook_url || '')
+          setBxStage(res.data?.stage_id_proschet || '')
+          setBxNotifyUser(res.data?.notify_user_id || '')
+          setBxLastSync(res.data?.last_sync_at || '')
+        }).catch(() => {})
+      }
     } finally {
       setLoading(false)
     }

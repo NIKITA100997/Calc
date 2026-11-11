@@ -185,8 +185,8 @@ def require_admin(user: dict = Depends(get_current_user)) -> dict:
 
 
 def require_platform_admin(user: dict = Depends(get_current_user)) -> dict:
-    """Company membership management is reserved for the explicit platform admin."""
-    if not user.get("platform_admin"):
+    """Управление пользователями и членством доступно системному администратору, админу и директору."""
+    if not user.get("platform_admin") and user.get("role") not in ("admin", "director"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуются права системного администратора")
     return user
 
