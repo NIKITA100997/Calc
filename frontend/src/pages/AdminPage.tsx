@@ -75,6 +75,7 @@ export default function AdminPage() {
   const [categories, setCategories] = useState<DoorPriceCategory[]>([])
   const [customItems, setCustomItems] = useState<CustomDoorItem[]>([])
   const [editedPrices, setEditedPrices] = useState<Record<string, Record<string, number>>>({})
+  const [editedNames, setEditedNames] = useState<Record<string, Record<string, string>>>({})
   const [savingCategory, setSavingCategory] = useState<string | null>(null)
   const [selectedPriceCategory, setSelectedPriceCategory] = useState<string>('all')
   const [priceSearchQuery, setPriceSearchQuery] = useState<string>('')
@@ -94,14 +95,18 @@ export default function AdminPage() {
       setCategories(pricesData.categories || [])
       setCustomItems(pricesData.custom_items || [])
 
-      const initial: Record<string, Record<string, number>> = {}
+      const initialPrices: Record<string, Record<string, number>> = {}
+      const initialNames: Record<string, Record<string, string>> = {}
       for (const cat of pricesData.categories || []) {
-        initial[cat.id] = {}
+        initialPrices[cat.id] = {}
+        initialNames[cat.id] = {}
         for (const it of cat.items) {
-          initial[cat.id][it.key] = it.price
+          initialPrices[cat.id][it.key] = it.price
+          initialNames[cat.id][it.key] = it.name
         }
       }
-      setEditedPrices(initial)
+      setEditedPrices(initialPrices)
+      setEditedNames(initialNames)
       api.get('/api/bitrix/settings').then((res) => {
         setBxWebhook(res.data?.webhook_url || '')
         setBxStage(res.data?.stage_id_proschet || '')
@@ -193,7 +198,7 @@ export default function AdminPage() {
     }
   }
 
-  // Обработчики цен
+  // Обработчики цен и наименований
   const handlePriceChange = (categoryId: string, key: string, value: number | null) => {
     if (value === null) return
     setEditedPrices((prev) => ({
@@ -205,16 +210,27 @@ export default function AdminPage() {
     }))
   }
 
+  const handleNameChange = (categoryId: string, key: string, value: string) => {
+    setEditedNames((prev) => ({
+      ...prev,
+      [categoryId]: {
+        ...(prev[categoryId] || {}),
+        [key]: value,
+      },
+    }))
+  }
+
   const handleSaveCategoryPrices = async (categoryId: string) => {
     setSavingCategory(categoryId)
     try {
-      const categoryOverrides = editedPrices[categoryId] || {}
-      await doorPricesApi.updateCategory(categoryId, categoryOverrides)
-      message.success('Цены успешно сохранены!')
+      const categoryPrices = editedPrices[categoryId] || {}
+      const categoryNames = editedNames[categoryId] || {}
+      await doorPricesApi.updateCategory(categoryId, categoryPrices, categoryNames)
+      message.success('Раздел успешно сохранён (цены и наименования)!')
       const data = await doorPricesApi.getAll()
       setCategories(data.categories || [])
     } catch (err: any) {
-      message.error('Ошибка сохранения цен: ' + (err.response?.data?.detail || err.message))
+      message.error('Ошибка сохранения: ' + (err.response?.data?.detail || err.message))
     } finally {
       setSavingCategory(null)
     }
@@ -224,8 +240,9 @@ export default function AdminPage() {
     setSavingCategory('all')
     try {
       for (const cat of categories) {
-        const categoryOverrides = editedPrices[cat.id] || {}
-        await doorPricesApi.updateCategory(cat.id, categoryOverrides)
+        const categoryPrices = editedPrices[cat.id] || {}
+        const categoryNames = editedNames[cat.id] || {}
+        await doorPricesApi.updateCategory(cat.id, categoryPrices, categoryNames)
       }
       message.success('Все разделы прайс-листа успешно сохранены!')
       const data = await doorPricesApi.getAll()
@@ -237,17 +254,67 @@ export default function AdminPage() {
     }
   }
 
-  const handleAddCustomItem = async (values: any) => {
+  const handleAddItem = async (values: any) => {
     try {
-      await doorPricesApi.addCustomItem(values)
-      message.success(`Позиция «${values.name}» успешно добавлена в прайс!`)
+      await doorPricesApi.addItem({
+        category: values.category,
+        name: values.name,
+        price: Number(values.price),
+        key: values.key?.trim() || undefined,
+        price_2p: values.price_2p ? Number(values.price_2p) : undefined,
+        unit: values.unit,
+        desc: values.desc,
+      })
+      message.success(`Позиция «${values.name}» успешно добавлена в раздел!`)
       setIsAddCustomItemModalOpen(false)
       addCustomForm.resetFields()
       const data = await doorPricesApi.getAll()
-      setCustomItems(data.custom_items || [])
+      setCategories(data.categories || [])
+      setSelectedPriceCategory(values.category)
+
+      // Инициализируем новые значения
+      const initialPrices: Record<string, Record<string, number>> = {}
+      const initialNames: Record<string, Record<string, string>> = {}
+      for (const cat of data.categories || []) {
+        initialPrices[cat.id] = {}
+        initialNames[cat.id] = {}
+        for (const it of cat.items) {
+          initialPrices[cat.id][it.key] = it.price
+          initialNames[cat.id][it.key] = it.name
+        }
+      }
+      setEditedPrices(initialPrices)
+      setEditedNames(initialNames)
     } catch (err: any) {
       message.error('Ошибка добавления: ' + (err.response?.data?.detail || err.message))
     }
+  }
+
+  const handleDeleteItem = async (categoryId: string, key: string) => {
+    try {
+      await doorPricesApi.deleteItem(categoryId, key)
+      message.success('Позиция удалена из раздела!')
+      const data = await doorPricesApi.getAll()
+      setCategories(data.categories || [])
+    } catch (err: any) {
+      message.error('Ошибка удаления: ' + (err.response?.data?.detail || err.message))
+    }
+  }
+
+  const openAddItemModal = (categoryId?: string) => {
+    const targetCat = categoryId && categoryId !== 'all' && categoryId !== 'custom' ? categoryId : 'locks'
+    let defaultUnit = '₽/шт'
+    if (targetCat === 'dobory') defaultUnit = '₽/мм'
+    else if (targetCat === 'glazing_pp' || targetCat === 'glazing_tech' || targetCat === 'base_constructions') defaultUnit = '₽/м²'
+    else if (targetCat === 'extra_solutions' || targetCat === 'raw_materials') defaultUnit = '₽/изд'
+
+    addCustomForm.resetFields()
+    addCustomForm.setFieldsValue({
+      category: targetCat,
+      unit: defaultUnit,
+      price: 1000,
+    })
+    setIsAddCustomItemModalOpen(true)
   }
 
   const handleDeleteCustomItem = async (key: string) => {
@@ -256,6 +323,7 @@ export default function AdminPage() {
       message.success('Позиция успешно удалена из прайса!')
       const data = await doorPricesApi.getAll()
       setCustomItems(data.custom_items || [])
+      setCategories(data.categories || [])
     } catch (err: any) {
       message.error('Ошибка удаления: ' + (err.response?.data?.detail || err.message))
     }
@@ -608,9 +676,9 @@ export default function AdminPage() {
               <Button
                 type="default"
                 icon={<PlusOutlined />}
-                onClick={() => setIsAddCustomItemModalOpen(true)}
+                onClick={() => openAddItemModal(selectedPriceCategory)}
               >
-                Добавить новую опцию
+                Добавить позицию в раздел
               </Button>
               <Button
                 icon={<ReloadOutlined />}
@@ -645,15 +713,25 @@ export default function AdminPage() {
               }
               size="small"
               extra={
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<SaveOutlined />}
-                  loading={savingCategory === cat.id}
-                  onClick={() => handleSaveCategoryPrices(cat.id)}
-                >
-                  Сохранить раздел
-                </Button>
+                <Space>
+                  <Button
+                    type="dashed"
+                    size="small"
+                    icon={<PlusOutlined />}
+                    onClick={() => openAddItemModal(cat.id)}
+                  >
+                    Добавить позицию
+                  </Button>
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<SaveOutlined />}
+                    loading={savingCategory === cat.id}
+                    onClick={() => handleSaveCategoryPrices(cat.id)}
+                  >
+                    Сохранить раздел
+                  </Button>
+                </Space>
               }
             >
               <Table
@@ -663,10 +741,28 @@ export default function AdminPage() {
                 size="small"
                 columns={[
                   {
-                    title: 'Наименование позиции',
+                    title: 'Наименование позиции (редактируемое)',
                     dataIndex: 'name',
                     key: 'name',
-                    render: (t: string) => <span style={{ fontWeight: 500 }}>{t}</span>,
+                    render: (_: string, item: any) => {
+                      const val = editedNames[cat.id]?.[item.key] ?? item.name
+                      const isCustom = item.is_custom
+                      return (
+                        <Space direction="vertical" size={2} style={{ width: '100%' }}>
+                          <Input
+                            value={val}
+                            onChange={(e) => handleNameChange(cat.id, item.key, e.target.value)}
+                            style={{ width: '100%', fontWeight: 500 }}
+                            placeholder="Наименование позиции"
+                          />
+                          {isCustom && (
+                            <Tag color="green" style={{ fontSize: 10, lineHeight: '14px', margin: 0 }}>
+                              Добавлено пользователем
+                            </Tag>
+                          )}
+                        </Space>
+                      )
+                    },
                   },
                   {
                     title: 'Код (ID)',
@@ -679,7 +775,7 @@ export default function AdminPage() {
                     title: 'Цена в расчёте',
                     dataIndex: 'price',
                     key: 'price',
-                    width: 170,
+                    width: 165,
                     render: (_: any, item: any) => (
                       <InputNumber
                         min={0}
@@ -691,12 +787,31 @@ export default function AdminPage() {
                       />
                     ),
                   },
-                  { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 90 },
+                  { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 85 },
                   {
                     title: 'Описание / Прайс-источник',
                     dataIndex: 'desc',
                     key: 'desc',
                     render: (d: string) => <Text type="secondary">{d || '—'}</Text>,
+                  },
+                  {
+                    title: 'Действие',
+                    key: 'action',
+                    width: 75,
+                    align: 'center' as const,
+                    render: (_: any, item: any) => (
+                      <Popconfirm
+                        title={`Удалить «${editedNames[cat.id]?.[item.key] || item.name}» из раздела?`}
+                        onConfirm={() => handleDeleteItem(cat.id, item.key)}
+                        okText="Удалить"
+                        cancelText="Отмена"
+                        okButtonProps={{ danger: true }}
+                      >
+                        <Tooltip title="Удалить позицию из раздела">
+                          <Button danger type="text" size="small" icon={<DeleteOutlined />} />
+                        </Tooltip>
+                      </Popconfirm>
+                    ),
                   },
                 ]}
               />
@@ -1045,51 +1160,102 @@ export default function AdminPage() {
         </Form>
       </Modal>
 
-      {/* Модальное окно добавления опции прайса */}
+      {/* Модальное окно добавления позиции в раздел прайса */}
       <Modal
-        title="➕ Добавление позиции прайса"
+        title="➕ Добавление позиции в раздел прайса"
         open={isAddCustomItemModalOpen}
         onCancel={() => setIsAddCustomItemModalOpen(false)}
         footer={null}
         destroyOnHidden
       >
-        <Form form={addCustomForm} layout="vertical" onFinish={handleAddCustomItem} initialValues={{ category: 'locks', unit: '₽/шт', price: 1000 }}>
-          <Form.Item name="category" label="Категория" rules={[{ required: true }]}>
+        <Form
+          form={addCustomForm}
+          layout="vertical"
+          onFinish={handleAddItem}
+          initialValues={{ category: 'locks', unit: '₽/шт', price: 1000 }}
+        >
+          <Form.Item name="category" label="Раздел прайса" rules={[{ required: true, message: 'Выберите раздел' }]}>
             <Select>
               <Select.Option value="locks">🔐 Замки и цилиндры</Select.Option>
               <Select.Option value="handles">🚪 Ручки и антипаника</Select.Option>
-              <Select.Option value="closers">🔩 Доводчики</Select.Option>
-              <Select.Option value="glazing_pp">🪟 Остекление</Select.Option>
-              <Select.Option value="addons">🛠 Дополнительные опции</Select.Option>
+              <Select.Option value="closers">🔩 Доводчики и фурнитура доп.</Select.Option>
+              <Select.Option value="extra_solutions">⚡ Дополнительные решения (множественный выбор)</Select.Option>
+              <Select.Option value="glazing_pp">🪟 Остекление противопожарное</Select.Option>
+              <Select.Option value="glazing_tech">🪟 Остекление техническое</Select.Option>
+              <Select.Option value="frames">🔲 Рамки под стекло</Select.Option>
+              <Select.Option value="bumpers_thresholds">🛡️ Пороги, петли, отбойники</Select.Option>
+              <Select.Option value="framugi_grilles">📐 Фрамуги, решетки и люки</Select.Option>
+              <Select.Option value="dobory">📏 Доборы металлические</Select.Option>
+              <Select.Option value="base_constructions">🚪 Базовые конструкции дверей</Select.Option>
+              <Select.Option value="raw_materials">🧱 Себестоимость сырья и материалов</Select.Option>
             </Select>
           </Form.Item>
-          <Form.Item name="name" label="Наименование" rules={[{ required: true }]}>
-            <Input placeholder="Название фурнитуры или работы" />
+
+          <Form.Item
+            name="name"
+            label="Наименование позиции"
+            rules={[{ required: true, message: 'Введите название позиции' }]}
+          >
+            <Input placeholder="Например: Замок Cisa 12.011 или Подготовка под видеоглазок" />
           </Form.Item>
-          <Form.Item name="key" label="Код латиницей" rules={[{ required: true, pattern: /^[a-zA-Z0-9_]+$/ }]}>
-            <Input placeholder="например: lock_cisa_12011" />
-          </Form.Item>
+
           <Row gutter={16}>
             <Col span={12}>
-              <Form.Item name="price" label="Цена, ₽" rules={[{ required: true }]}>
-                <InputNumber min={0} step={50} style={{ width: '100%' }} />
+              <Form.Item
+                name="price"
+                label="Цена в расчёте, ₽"
+                rules={[{ required: true, message: 'Укажите цену' }]}
+              >
+                <InputNumber min={0} step={50} style={{ width: '100%' }} placeholder="1000" />
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item name="unit" label="Ед. изм." rules={[{ required: true }]}>
+              <Form.Item name="unit" label="Единица измерения" rules={[{ required: true }]}>
                 <Select>
                   <Select.Option value="₽/шт">₽/шт</Select.Option>
+                  <Select.Option value="₽/изд">₽/изд</Select.Option>
                   <Select.Option value="₽/м²">₽/м²</Select.Option>
-                  <Select.Option value="₽/пог.м">₽/пог.м</Select.Option>
                   <Select.Option value="₽/компл">₽/компл</Select.Option>
+                  <Select.Option value="₽/мм">₽/мм</Select.Option>
+                  <Select.Option value="₽/кг">₽/кг</Select.Option>
                 </Select>
               </Form.Item>
             </Col>
           </Row>
+
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) => prev.category !== cur.category}
+          >
+            {({ getFieldValue }) =>
+              getFieldValue('category') === 'extra_solutions' ? (
+                <Form.Item
+                  name="price_2p"
+                  label="Цена для 2-польной двери (необязательно, если отличается)"
+                  tooltip="Если оставить пустым, будет использоваться основная цена"
+                >
+                  <InputNumber min={0} step={50} style={{ width: '100%' }} placeholder="Например: 2000" />
+                </Form.Item>
+              ) : null
+            }
+          </Form.Item>
+
+          <Form.Item
+            name="key"
+            label="Код позиции (ID)"
+            tooltip="Идентификатор латиницей. Если оставить пустым, сформируется автоматически из названия"
+          >
+            <Input placeholder="Оставьте пустым для автогенерации (например: cisa_12011)" />
+          </Form.Item>
+
+          <Form.Item name="desc" label="Описание / примечание">
+            <Input placeholder="Краткое описание, артикул или примечание цеха" />
+          </Form.Item>
+
           <Form.Item style={{ marginBottom: 0, textAlign: 'right' }}>
             <Space>
               <Button onClick={() => setIsAddCustomItemModalOpen(false)}>Отмена</Button>
-              <Button type="primary" htmlType="submit">
+              <Button type="primary" htmlType="submit" icon={<PlusOutlined />}>
                 Добавить позицию
               </Button>
             </Space>

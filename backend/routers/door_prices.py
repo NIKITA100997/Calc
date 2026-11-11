@@ -1,16 +1,16 @@
 """
 FastAPI Router: Управление ценами на двери, материалы и фурнитуру
-- Просмотр и редактирование базовых цен дверей (ПП, EIS, технические)
-- Редактирование сырья и материалов (металл, оцинковка, минплита, клей, краска, фурнитура)
-- Редактирование блока «Дополнительные решения» (из прайса Лист1)
-- Редактирование надбавок за остекление (GLAZING_PP, GLAZING_TECH, FRAMES)
-- Редактирование фурнитуры (замки, цилиндры, ручки, доводчики, петли)
-- Редактирование фрамуг, решеток, отбойников, порогов и доборов
-- Персистентное хранение переопределений в door_price_overrides.json + синхронизация с base_prices в БД
+- Просмотр и редактирование названий и цен позиций по всем 12 разделам
+- Добавление новых позиций в любой раздел с автогенерацией ключа/ID
+- Удаление и восстановление позиций в разделах
+- Персистентное хранение переопределений в door_price_overrides.json
+- Синхронизация с таблицами base_prices и label_overrides в SQLite
+- Мгновенное применение к расчётам calculator.py и схемам калькулятора ПП
 """
 
 import json
 import os
+import re
 import sys
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,7 +19,7 @@ from pydantic import BaseModel
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import database as db
 import calculator as calc
-from backend.auth import get_current_user, get_optional_user
+from backend.auth import get_optional_user
 
 router = APIRouter(prefix="/api/door-prices", tags=["door-prices"])
 
@@ -28,9 +28,196 @@ DOOR_PRICES_OVERRIDE_PATH = os.path.join(
     "door_price_overrides.json"
 )
 
+# --- Транслитерация для автогенерации латинских ключей ---
+_TRANSLIT_DICT = {
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo',
+    'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
+    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
+    'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch',
+    'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya',
+}
+
+
+def slugify_key(text: str) -> str:
+    """Преобразует произвольное русское/английское название в безопасный латинский ID."""
+    res = []
+    for ch in text.lower():
+        if ch in _TRANSLIT_DICT:
+            res.append(_TRANSLIT_DICT[ch])
+        elif ch.isalnum() or ch == '_':
+            res.append(ch)
+        elif ch.isspace() or ch in '-/.':
+            res.append('_')
+    slug = re.sub(r'_+', '_', ''.join(res)).strip('_')
+    return slug or 'item'
+
+
+# --- Базовые списки позиций по 12 разделам (заводские значения) ---
+CATEGORY_METADATA = [
+    {"id": "raw_materials", "title": "🧱 Себестоимость сырья и материалов (ЦЕНЫ 26.10.2026)"},
+    {"id": "base_constructions", "title": "🚪 Базовые конструкции дверей (Прайс-лист)"},
+    {"id": "extra_solutions", "title": "⚡ Дополнительные решения (множественный выбор)"},
+    {"id": "locks", "title": "🔐 Замки и цилиндры"},
+    {"id": "handles", "title": "🚪 Ручки и антипаника"},
+    {"id": "closers", "title": "🔩 Доводчики и фурнитура доп."},
+    {"id": "glazing_pp", "title": "🪟 Остекление противопожарное"},
+    {"id": "glazing_tech", "title": "🪟 Остекление техническое"},
+    {"id": "frames", "title": "🔲 Рамки под стекло"},
+    {"id": "bumpers_thresholds", "title": "🛡️ Пороги, петли, отбойники"},
+    {"id": "framugi_grilles", "title": "📐 Фрамуги, решетки и люки"},
+    {"id": "dobory", "title": "📏 Доборы металлические"},
+]
+
+DEFAULT_ITEMS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
+    "raw_materials": [
+        {"key": "metal_price", "name": "Металл х/к 08пс (1.0 - 2.0 мм)", "price": 71.0, "unit": "₽/кг", "desc": "71 000 руб/т (себестоимость сырья)"},
+        {"key": "metal_galvanized_price", "name": "Металл оцинкованный (1.0 - 2.0 мм)", "price": 87.0, "unit": "₽/кг", "desc": "87 000 руб/т (себестоимость сырья)"},
+        {"key": "minplita_price", "name": "Минплита базальтовая 125 плотность", "price": 10000.0, "unit": "₽/м³", "desc": "10 000 руб/м³ (ДПМ полотно)"},
+        {"key": "minplita_150_price", "name": "Минплита базальтовая 150 плотность", "price": 11000.0, "unit": "₽/м³", "desc": "11 000 руб/м³ (повышенная огнестойкость)"},
+        {"key": "hardware_base_kit", "name": "Базовый комплект фурнитуры (замок+ручка+цилиндр)", "price": 540.0, "unit": "₽/компл", "desc": "Замок 230р + ручка 210р + цилиндр 100р = 540р"},
+        {"key": "paint_price", "name": "Порошковая краска RAL 7035", "price": 420.0, "unit": "₽/кг", "desc": "4.2 евро/кг по курсу ЦБ"},
+        {"key": "glue_price", "name": "Полиуретановый клей Макромер", "price": 195.0, "unit": "₽/изд", "desc": "390 руб/кг (0.5 кг на створку)"},
+        {"key": "labor_default", "name": "Базовые трудозатраты цеха", "price": 1700.0, "unit": "₽/изд", "desc": "Сдельная оплата сборки и сварки"},
+        {"key": "overhead", "name": "Накладные расходы цеха", "price": 1000.0, "unit": "₽/изд", "desc": "Аренда, энергетика, ОХР"},
+        {"key": "eur_rate", "name": "Курс евро (для валютных позиций)", "price": 100.0, "unit": "₽/€", "desc": "Для антипаники Doorlock и импортных замков"},
+    ],
+    "base_constructions": [
+        {"key": "tech_single", "name": "Техническая 1-листовая (1-польная до 900х2130)", "price": 10900.0, "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм"},
+        {"key": "tech_double", "name": "Техническая 1-листовая (2-польная до 1300х2130)", "price": 14800.0, "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм"},
+        {"key": "tech_nonstand_m2", "name": "Техническая 1-листовая нестандарт", "price": 5500.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+        {"key": "tech_1p_std", "name": "Техническая утепленная 1п. (до 900х2130)", "price": 14400.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-01"},
+        {"key": "tech_1p_m2", "name": "Техническая утепленная 1п. нестандарт", "price": 7600.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+        {"key": "tech_2p_std", "name": "Техническая утепленная 2п. (до 1400х2130)", "price": 22600.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-02"},
+        {"key": "tech_2p_m2", "name": "Техническая утепленная 2п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+        {"key": "ei60_1p_std", "name": "Противопожарная EI-60 1п. (до 900х2130)", "price": 14700.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01"},
+        {"key": "ei60_1p_m2", "name": "Противопожарная EI-60 1п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+        {"key": "ei60_2p_std", "name": "Противопожарная EI-60 2п. (до 1400х2130)", "price": 23100.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02"},
+        {"key": "ei60_2p_m2", "name": "Противопожарная EI-60 2п. нестандарт", "price": 7800.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+        {"key": "eis60_1p_std", "name": "Дымогазонепроницаемая EIS-60 1п. (до 900х2130)", "price": 14850.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01 EIS"},
+        {"key": "eis60_1p_m2", "name": "Дымогазонепроницаемая EIS-60 1п. нестандарт", "price": 7750.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+        {"key": "eis60_2p_std", "name": "Дымогазонепроницаемая EIS-60 2п. (до 1400х2130)", "price": 23250.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02 EIS"},
+        {"key": "eis60_2p_m2", "name": "Дымогазонепроницаемая EIS-60 2п. нестандарт", "price": 7850.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+    ],
+    "extra_solutions": [
+        {"key": "prep_antipanic", "name": "Подготовка под систему антипаника", "price": 1000.0, "unit": "₽/изд", "desc": "Закладные под систему антипаника"},
+        {"key": "prep_domofon", "name": "Подготовка под домофон / электромагн. замок", "price": 1000.0, "unit": "₽/изд", "desc": "Канал и усиление под электромагнитный замок"},
+        {"key": "prep_skud", "name": "Подготовка под СКУД, под кабель-канал", "price": 1000.0, "unit": "₽/изд", "desc": "Канал под проводку для системы контроля доступа"},
+        {"key": "prep_recessed_closer", "name": "Подготовка под врезной доводчик", "price": 1500.0, "unit": "₽/изд", "desc": "Фрезеровка и усиление короба и полотна"},
+        {"key": "disassemblable_box", "name": "Разборная коробка (болтовое соединение)", "price": 3000.0, "unit": "₽/изд", "desc": "Разборный профиль на болтовых узлах"},
+        {"key": "padlock_ears", "name": "Уши под навесной замок", "price": 200.0, "unit": "₽/изд", "desc": "Приварные проушины под замок"},
+        {"key": "grounding_bolt", "name": "Болт под заземление", "price": 200.0, "unit": "₽/изд", "desc": "Медный/омедненный болт заземления"},
+        {"key": "extended_box_1p", "name": "Расширенная коробка (1-польная)", "price": 500.0, "unit": "₽/изд", "desc": "Расширенный короб для однопольной двери"},
+        {"key": "extended_box_2p", "name": "Расширенная коробка (2-польная)", "price": 1000.0, "unit": "₽/изд", "desc": "Расширенный короб для двупольной двери"},
+        {"key": "extra_seal_contour", "name": "Дополнительный контур уплотнения", "price": 0.0, "unit": "₽/изд", "desc": "Входит в базовую комплектацию завода (0 ₽)"},
+        {"key": "oversize_packaging", "name": "Упаковка негабаритных конструкций", "price": 500.0, "unit": "₽/изд", "desc": "Усиленная упаковка конструкций"},
+        {"key": "stretch_wrap_1p", "name": "Обертывание полотна в стретч-пленку (1-пол.)", "price": 200.0, "unit": "₽/изд", "desc": "Защитная упаковка полотна в стретч"},
+        {"key": "stretch_wrap_2p", "name": "Обертывание полотна в стретч-пленку (2-пол.)", "price": 400.0, "unit": "₽/изд", "desc": "Защитная упаковка полотна в стретч (2п)"},
+    ],
+    "locks": [
+        {"key": "doorlock_pp", "name": "Doorlock п/п (базовый замок)", "price": 0.0, "unit": "₽/шт", "desc": "Входит в базовую комплектацию"},
+        {"key": "apex_1900zn", "name": "Апекс 1900ZN п/п под раздельную ручку", "price": 700.0, "unit": "₽/шт", "desc": "Противопожарный под раздельную ручку"},
+        {"key": "doorlock_1769c", "name": "Doorlock 1769C под раздельную ручку", "price": 700.0, "unit": "₽/шт", "desc": "Doorlock 1769C или аналоги"},
+        {"key": "apex_30r", "name": "Замок Апекс 30-R под ручку-скобу", "price": 700.0, "unit": "₽/шт", "desc": "Под нажимную скобу"},
+        {"key": "mettem_zkp2", "name": "Замок кодовый Меттэм ЖКП2", "price": 2000.0, "unit": "₽/шт", "desc": "Механический кодовый замок"},
+        {"key": "antipanik", "name": "Замок антипаника", "price": 2500.0, "unit": "₽/шт", "desc": "Специальный замок под систему антипаники"},
+        {"key": "mettem_zv4", "name": "Замок Меттэм ЗВ4 713.0.0", "price": 2200.0, "unit": "₽/шт", "desc": "Врезной сувальдный замок"},
+        {"key": "kl_kl_40_40", "name": "Цилиндр 40/40 кл/кл", "price": 0.0, "unit": "₽/шт", "desc": "Входит в стандарт"},
+        {"key": "kl_vert_40_40", "name": "Цилиндр 40/40 ключ/вертушка", "price": 300.0, "unit": "₽/шт", "desc": "Цилиндр с вертушкой (300 ₽)"},
+        {"key": "kl_kl_45_45", "name": "Цилиндр 45/45 кл/кл", "price": 500.0, "unit": "₽/шт", "desc": "Нестандартный симметричный цилиндр"},
+    ],
+    "handles": [
+        {"key": "doorlock_black", "name": "Doorlock черная на планке (базовая)", "price": 0.0, "unit": "₽/шт", "desc": "Входит в стандарт"},
+        {"key": "fire_gray_chrome", "name": "Ручка пожарная (серая, хром)", "price": 600.0, "unit": "₽/шт", "desc": "Ручка на планке серая/хром"},
+        {"key": "separate_black", "name": "Ручка раздельная чёрная на круглой накладке", "price": 800.0, "unit": "₽/шт", "desc": "Раздельная ручка"},
+        {"key": "separate_chrome", "name": "Ручка раздельная хром", "price": 800.0, "unit": "₽/шт", "desc": "Хромированная раздельная"},
+        {"key": "doorlock_chrome_no_cyl", "name": "Ручка пожарная без отверстия под цилиндр", "price": 800.0, "unit": "₽/шт", "desc": "Глухая накладка"},
+        {"key": "skoba_200", "name": "Ручка-скоба хром 200 мм", "price": 1500.0, "unit": "₽/шт", "desc": "Ручка-скоба хром"},
+        {"key": "skoba_300", "name": "Ручка-скоба хром 300 мм", "price": 1800.0, "unit": "₽/шт", "desc": "Ручка-скоба хром"},
+        {"key": "skoba_800", "name": "Ручка-скоба хром 800 мм", "price": 5000.0, "unit": "₽/шт", "desc": "Ручка-скоба хром"},
+        {"key": "skoba_1000", "name": "Ручка-скоба хром 1000 мм", "price": 6000.0, "unit": "₽/шт", "desc": "Ручка-скоба хром"},
+        {"key": "antipanik_doorlock_1leaf", "name": "Штанга антипаника Doorlock (1 створка)", "price": 13000.0, "unit": "₽/шт", "desc": "130 евро по курсу"},
+        {"key": "antipanik_doorlock_2leaf", "name": "Штанга антипаника Doorlock (2 створки)", "price": 30000.0, "unit": "₽/шт", "desc": "300 евро по курсу"},
+        {"key": "antipanik_rod_1leaf", "name": "Штанга антипаника отеч. на 1 створку", "price": 8000.0, "unit": "₽/шт", "desc": "Отечественная антипаника"},
+        {"key": "antipanik_rod_2leaf", "name": "Штанга антипаника отеч. на обе створки", "price": 12000.0, "unit": "₽/шт", "desc": "Отечественная на 2 створки"},
+        {"key": "falling_handle", "name": "Ручка падающая", "price": 300.0, "unit": "₽/шт", "desc": "Падающая ручка"},
+    ],
+    "closers": [
+        {"key": "standard", "name": "Доводчик дверной навесной", "price": 2500.0, "unit": "₽/шт", "desc": "Стандартный навесной доводчик"},
+        {"key": "recessed", "name": "Доводчик врезной", "price": 4500.0, "unit": "₽/шт", "desc": "Скрытый врезной доводчик"},
+        {"key": "coordinator_fuaro", "name": "Координатор Fuaro Dc-1002 inox", "price": 3200.0, "unit": "₽/шт", "desc": "Координатор закрывания для 2-створчатых дверей"},
+        {"key": "auto_shpingalet", "name": "Торцевые автоматические шпингалеты (2шт)", "price": 6500.0, "unit": "₽/компл", "desc": "Комплект автошпингалетов"},
+        {"key": "hidden_hinge", "name": "Скрытая петля (только для ДТМ)", "price": 3500.0, "unit": "₽/шт", "desc": "Скрытая петля за 1 шт"},
+    ],
+    "glazing_pp": [
+        {"key": "pp_small_300x400", "name": "Малое 300х400 мм (до 0.25 м²)", "price": 3500.0, "unit": "₽/шт", "desc": "Фиксированный типоразмер"},
+        {"key": "pp_small_600x400", "name": "Малое 600х400 мм (до 0.25 м²)", "price": 5000.0, "unit": "₽/шт", "desc": "Фиксированный типоразмер"},
+        {"key": "pp_round_d400", "name": "Круглое до D-400 мм", "price": 7000.0, "unit": "₽/шт", "desc": "Круглый стеклопакет"},
+        {"key": "pp_sm3_24", "name": "Стеклопакет СМ3 24 мм (4М1-16-4М1)", "price": 13600.0, "unit": "₽/м²", "desc": "Противопожарный по площади"},
+        {"key": "pp_sm3_26", "name": "Стеклопакет СМ3 26 мм (5М1-16-5М1) EI60", "price": 15000.0, "unit": "₽/м²", "desc": "Противопожарный EI60"},
+        {"key": "pp_sm4_26", "name": "Стеклопакет СМ4 24-26 мм (4зак-16-4зак)", "price": 16600.0, "unit": "₽/м²", "desc": "С закаленным стеклом"},
+        {"key": "pp_sm4_26_ei60", "name": "Стеклопакет СМ4 закал. EI60 (5зак-16-5зак)", "price": 18000.0, "unit": "₽/м²", "desc": "Огнестойкий закаленный EI60"},
+    ],
+    "glazing_tech": [
+        {"key": "tech_small_300x400", "name": "Тех. пакет до 0.25 м² (300х400, 24 мм)", "price": 3000.0, "unit": "₽/шт", "desc": "Малый техпакет"},
+        {"key": "tech_small_600x400", "name": "Тех. пакет до 0.25 м² (600х400, 24 мм)", "price": 3500.0, "unit": "₽/шт", "desc": "Малый техпакет"},
+        {"key": "tech_nonstand_24", "name": "Тех. стеклопакет нестандарт 24 мм", "price": 4500.0, "unit": "₽/м²", "desc": "Не закаленное стекло"},
+        {"key": "tech_zak_24", "name": "Закаленный стеклопакет 24 мм", "price": 7400.0, "unit": "₽/м²", "desc": "Закаленное стекло"},
+        {"key": "tech_tripleks_24_33", "name": "Триплекс 24 мм (3х3х12х3х3)", "price": 8500.0, "unit": "₽/м²", "desc": "Ударопрочный триплекс"},
+        {"key": "tech_tripleks_24_44", "name": "Триплекс 24 мм (4х4х8х4х4)", "price": 10200.0, "unit": "₽/м²", "desc": "Ударопрочный триплекс"},
+        {"key": "tech_tripleks_32", "name": "Триплекс стеклопакет 32 мм", "price": 16600.0, "unit": "₽/м²", "desc": "Усиленный многослойный триплекс"},
+    ],
+    "frames": [
+        {"key": "simple_no_zinc", "name": "Рамка простая без цинка", "price": 1500.0, "unit": "₽/шт"},
+        {"key": "simple_zinc", "name": "Рамка простая оцинкованная", "price": 2200.0, "unit": "₽/шт"},
+        {"key": "volume_no_zinc", "name": "Рамка объемная без цинка", "price": 1500.0, "unit": "₽/шт"},
+        {"key": "volume_zinc", "name": "Рамка объемная оцинкованная", "price": 2200.0, "unit": "₽/шт"},
+        {"key": "round_no_zinc", "name": "Рамка круглая без цинка", "price": 3200.0, "unit": "₽/шт"},
+        {"key": "round_zinc", "name": "Рамка круглая оцинкованная", "price": 5200.0, "unit": "₽/шт"},
+        {"key": "glass_no_zinc", "name": "Отбойник на стекло без рамки без цинка", "price": 1200.0, "unit": "₽/шт"},
+        {"key": "glass_zinc", "name": "Отбойник на стекло без рамки оцинкованный", "price": 2000.0, "unit": "₽/шт"},
+        {"key": "stainless", "name": "Рамка из нержавеющей стали", "price": 5000.0, "unit": "₽/шт"},
+    ],
+    "bumpers_thresholds": [
+        {"key": "auto_1leaf", "name": "Выпадающий порог на 1 створку рабочую", "price": 2500.0, "unit": "₽/шт"},
+        {"key": "auto_2leaf", "name": "Выпадающий порог на доп. створку", "price": 3500.0, "unit": "₽/шт"},
+        {"key": "auto_gate", "name": "Выпадающий порог на ворота (на обе створки)", "price": 6000.0, "unit": "₽/шт"},
+        {"key": "prep_1p", "name": "Подготовка под выпадающий порог 1-пол.", "price": 800.0, "unit": "₽/шт"},
+        {"key": "prep_2p", "name": "Подготовка под выпадающий порог 2-пол.", "price": 1500.0, "unit": "₽/шт"},
+        {"key": "stainless_threshold_1p", "name": "Накладка на порог из нерж. стали (1-пол.)", "price": 1100.0, "unit": "₽/шт"},
+        {"key": "stainless_threshold_2p", "name": "Накладка на порог из нерж. стали (2-пол.)", "price": 2600.0, "unit": "₽/шт"},
+        {"key": "inner_opening_1p", "name": "Внутреннее открывание (1-польная)", "price": 300.0, "unit": "₽/шт"},
+        {"key": "inner_opening_2p", "name": "Внутреннее открывание (2-польная)", "price": 500.0, "unit": "₽/шт"},
+        {"key": "extra_hinge", "name": "Дополнительная петля дверная", "price": 400.0, "unit": "₽/шт"},
+        {"key": "bumper_1side", "name": "Отбойник из нерж. ст на 1 сторону h≤300мм", "price": 1500.0, "unit": "₽/шт"},
+        {"key": "bumper_2side", "name": "Отбойник из нерж. ст с 2 сторон h≤300мм", "price": 3000.0, "unit": "₽/шт"},
+        {"key": "bumper_2leaf", "name": "Отбойник нерж. на 2 створки h≤300мм", "price": 3000.0, "unit": "₽/шт"},
+        {"key": "bumper_2leaf_2side", "name": "Отбойник нерж. на 2 створки с 2 сторон", "price": 6000.0, "unit": "₽/шт"},
+        {"key": "bumper_glass_border", "name": "Обрамление нерж. сталью стеклопакета", "price": 5000.0, "unit": "₽/шт"},
+    ],
+    "framugi_grilles": [
+        {"key": "dtm_leaf_blind", "name": "Глухая нерабочая створка к двупольной ДТМ", "price": 2000.0, "unit": "₽/шт"},
+        {"key": "deaf_up_to_06", "name": "Фрамуга глухая до 0.6 м² (за изделие)", "price": 7100.0, "unit": "₽/шт"},
+        {"key": "deaf_nonstand", "name": "Фрамуга глухая съёмная нестандарт", "price": 7100.0, "unit": "₽/м²"},
+        {"key": "with_glass", "name": "Фрамуга съёмная со стеклом (+ стекло)", "price": 7100.0, "unit": "₽/м²"},
+        {"key": "with_vent", "name": "Фрамуга с вентиляционной решёткой", "price": 15500.0, "unit": "₽/м²"},
+        {"key": "vent_standart", "name": "Вент. решётка стандарт (200х600, 300х600)", "price": 2000.0, "unit": "₽/шт"},
+        {"key": "vent_nonstand", "name": "Вент. решётка нестандартный размер", "price": 8100.0, "unit": "₽/м²"},
+        {"key": "luke_in_leaf", "name": "Лючок в полотне / окно раздаточное", "price": 6100.0, "unit": "₽/шт"},
+    ],
+    "dobory": [
+        {"key": "1p_no_zinc", "name": "Доборы металл 1-створка без цинка (до 2400)", "price": 25.0, "unit": "₽/мм"},
+        {"key": "1p_zinc", "name": "Доборы металл 1-створка оцинковка (до 2400)", "price": 45.0, "unit": "₽/мм"},
+        {"key": "2p_no_zinc", "name": "Доборы металл 2-створка без цинка (до 2400)", "price": 30.0, "unit": "₽/мм"},
+        {"key": "2p_zinc", "name": "Доборы металл 2-створка оцинковка (до 2400)", "price": 55.0, "unit": "₽/мм"},
+        {"key": "nonstand_1p", "name": "Доборы нестандарт 1-польная (до 2430)", "price": 35.0, "unit": "₽/мм"},
+        {"key": "nonstand_2p", "name": "Доборы нестандарт 2-польная (до 2430)", "price": 45.0, "unit": "₽/мм"},
+        {"key": "nonstand_zinc", "name": "Доборы нестандарт оцинковка", "price": 60.0, "unit": "₽/мм"},
+    ],
+}
+
 
 def load_door_price_overrides() -> Dict[str, Any]:
-    """Читает файл переопределения цен на двери."""
+    """Читает файл переопределений цен, названий и структуры."""
     if not os.path.exists(DOOR_PRICES_OVERRIDE_PATH):
         return {}
     try:
@@ -41,78 +228,225 @@ def load_door_price_overrides() -> Dict[str, Any]:
 
 
 def save_door_price_overrides(overrides: Dict[str, Any]):
-    """Записывает переопределения цен на двери в JSON-файл."""
+    """Записывает переопределения цен в JSON-файл."""
     with open(DOOR_PRICES_OVERRIDE_PATH, "w", encoding="utf-8") as f:
         json.dump(overrides, f, ensure_ascii=False, indent=2)
 
 
 def apply_overrides_to_calculator():
-    """Применяет активные переопределения цен к объектам модуля calculator.py в памяти."""
+    """Синхронизирует активные переопределения цен, названий и добавленные позиции с рантаймом calculator.py."""
     ovr = load_door_price_overrides()
-    
-    # Фурнитура: замки
+
+    # Справочники удалённых ключей
+    deleted_map = ovr.get("deleted", {})
+    names_map = ovr.get("names", {})
+    added_map = ovr.get("added", {})
+
+    # 1. Замки и цилиндры
+    del_locks = set(deleted_map.get("locks", []))
+    for k in del_locks:
+        calc.LOCKS.pop(k, None)
+        calc.LOCK_LABELS.pop(k, None)
+        calc.CYLINDERS.pop(k, None)
+        calc.CYLINDER_LABELS.pop(k, None)
+
+    for item in added_map.get("locks", []):
+        k = item["key"]
+        if k in del_locks:
+            continue
+        p = float(item.get("price", 0))
+        n = item.get("name", k)
+        if k.startswith("kl_") or "цилиндр" in n.lower():
+            calc.CYLINDERS[k] = p
+            calc.CYLINDER_LABELS[k] = n
+        else:
+            calc.LOCKS[k] = p
+            calc.LOCK_LABELS[k] = n
+
     for k, v in ovr.get("locks", {}).items():
+        if k in del_locks:
+            continue
         if k in calc.LOCKS:
             calc.LOCKS[k] = float(v)
-            
-    # Ручки
+        if k in calc.CYLINDERS:
+            calc.CYLINDERS[k] = float(v)
+
+    for k, n in names_map.get("locks", {}).items():
+        if k in calc.LOCK_LABELS:
+            calc.LOCK_LABELS[k] = n
+        if k in calc.CYLINDER_LABELS:
+            calc.CYLINDER_LABELS[k] = n
+
+    # 2. Ручки
+    del_handles = set(deleted_map.get("handles", []))
+    for k in del_handles:
+        calc.HANDLES.pop(k, None)
+        calc.HANDLE_LABELS.pop(k, None)
+
+    for item in added_map.get("handles", []):
+        k = item["key"]
+        if k in del_handles:
+            continue
+        calc.HANDLES[k] = float(item.get("price", 0))
+        calc.HANDLE_LABELS[k] = item.get("name", k)
+
     for k, v in ovr.get("handles", {}).items():
+        if k in del_handles:
+            continue
         if k in calc.HANDLES:
             calc.HANDLES[k] = float(v)
-            
-    # Доводчики
+
+    for k, n in names_map.get("handles", {}).items():
+        if k in calc.HANDLE_LABELS:
+            calc.HANDLE_LABELS[k] = n
+
+    # 3. Доводчики
+    del_closers = set(deleted_map.get("closers", []))
+    for k in del_closers:
+        calc.CLOSERS.pop(k, None)
+        calc.CLOSER_LABELS.pop(k, None)
+
+    for item in added_map.get("closers", []):
+        k = item["key"]
+        if k in del_closers:
+            continue
+        calc.CLOSERS[k] = float(item.get("price", 0))
+        calc.CLOSER_LABELS[k] = item.get("name", k)
+
     for k, v in ovr.get("closers", {}).items():
+        if k in del_closers:
+            continue
         if k in calc.CLOSERS:
             calc.CLOSERS[k] = float(v)
 
-    # Дополнительные решения
+    for k, n in names_map.get("closers", {}).items():
+        if k in calc.CLOSER_LABELS:
+            calc.CLOSER_LABELS[k] = n
+
+    # 4. Дополнительные решения (множественный выбор)
+    del_extras = set(deleted_map.get("extra_solutions", []))
+    for k in del_extras:
+        calc.EXTRA_SOLUTIONS.pop(k, None)
+
+    for item in added_map.get("extra_solutions", []):
+        k = item["key"]
+        if k in del_extras:
+            continue
+        calc.EXTRA_SOLUTIONS[k] = {
+            "name": item.get("name", k),
+            "price_1p": float(item.get("price", 0)),
+            "price_2p": float(item.get("price_2p") or item.get("price", 0)),
+            "unit": item.get("unit", "₽/изд"),
+            "desc": item.get("desc", ""),
+        }
+
     for k, v in ovr.get("extra_solutions", {}).items():
+        if k in del_extras:
+            continue
         if k in calc.EXTRA_SOLUTIONS:
             calc.EXTRA_SOLUTIONS[k]["price_1p"] = float(v)
+            if not calc.EXTRA_SOLUTIONS[k].get("price_2p"):
+                calc.EXTRA_SOLUTIONS[k]["price_2p"] = float(v)
 
-    # Остекление ПП
+    for k, n in names_map.get("extra_solutions", {}).items():
+        if k in calc.EXTRA_SOLUTIONS:
+            calc.EXTRA_SOLUTIONS[k]["name"] = n
+
+    # 5. Остекление ПП
+    del_glaz_pp = set(deleted_map.get("glazing_pp", []))
+    for k in del_glaz_pp:
+        calc.GLAZING_PP.pop(k, None)
+
+    for item in added_map.get("glazing_pp", []):
+        k = item["key"]
+        if k in del_glaz_pp:
+            continue
+        calc.GLAZING_PP[k] = float(item.get("price", 0))
+
     for k, v in ovr.get("glazing_pp", {}).items():
+        if k in del_glaz_pp:
+            continue
         if k in calc.GLAZING_PP:
             calc.GLAZING_PP[k] = float(v)
-            
-    # Остекление Тех
+
+    # 6. Остекление Техническое
+    del_glaz_tech = set(deleted_map.get("glazing_tech", []))
+    for k in del_glaz_tech:
+        calc.GLAZING_TECH.pop(k, None)
+
+    for item in added_map.get("glazing_tech", []):
+        k = item["key"]
+        if k in del_glaz_tech:
+            continue
+        calc.GLAZING_TECH[k] = float(item.get("price", 0))
+
     for k, v in ovr.get("glazing_tech", {}).items():
+        if k in del_glaz_tech:
+            continue
         if k in calc.GLAZING_TECH:
             calc.GLAZING_TECH[k] = float(v)
-            
-    # Рамки под стекло
+
+    # 7. Рамки
+    del_frames = set(deleted_map.get("frames", []))
+    for k in del_frames:
+        calc.FRAMES.pop(k, None)
+
+    for item in added_map.get("frames", []):
+        k = item["key"]
+        if k in del_frames:
+            continue
+        calc.FRAMES[k] = float(item.get("price", 0))
+
     for k, v in ovr.get("frames", {}).items():
+        if k in del_frames:
+            continue
         if k in calc.FRAMES:
             calc.FRAMES[k] = float(v)
 
-    # Фрамуги и решетки
+    # 8. Фрамуги и решетки
     for k, v in ovr.get("framugi_grilles", {}).items():
         if k in calc.FRAMUGI:
             calc.FRAMUGI[k] = float(v)
         elif k in calc.GRILLES_LUKES:
             calc.GRILLES_LUKES[k] = float(v)
 
-    # Доборы
+    for item in added_map.get("framugi_grilles", []):
+        calc.FRAMUGI[item["key"]] = float(item.get("price", 0))
+
+    # 9. Доборы
     for k, v in ovr.get("dobory", {}).items():
         if k in calc.DOBOARY:
             calc.DOBOARY[k] = float(v)
 
-    # Кастомная фурнитура
+    for item in added_map.get("dobory", []):
+        calc.DOBOARY[item["key"]] = float(item.get("price", 0))
+
+    # 10. Старые кастомные элементы (для обратной совместимости)
     for custom in ovr.get("custom_items", []):
         cat = custom.get("category")
-        key = custom.get("key")
-        price = float(custom.get("price", 0))
-        if cat == "locks" and key:
-            calc.LOCKS[key] = price
-        elif cat == "handles" and key:
-            calc.HANDLES[key] = price
-        elif cat == "closers" and key:
-            calc.CLOSERS[key] = price
-        elif cat == "glazing_pp" and key:
-            calc.GLAZING_PP[key] = price
+        k = custom.get("key")
+        p = float(custom.get("price", 0))
+        n = custom.get("name", k)
+        if cat == "locks" and k:
+            calc.LOCKS[k] = p
+            calc.LOCK_LABELS[k] = n
+        elif cat == "handles" and k:
+            calc.HANDLES[k] = p
+            calc.HANDLE_LABELS[k] = n
+        elif cat == "closers" and k:
+            calc.CLOSERS[k] = p
+            calc.CLOSER_LABELS[k] = n
+        elif cat == "extra_solutions" and k:
+            calc.EXTRA_SOLUTIONS[k] = {
+                "name": n,
+                "price_1p": p,
+                "price_2p": p,
+                "unit": custom.get("unit", "₽/изд"),
+                "desc": custom.get("description", ""),
+            }
 
 
-# Первичная инициализация при загрузке роутера
+# Первичная инициализация при импорте роутера
 apply_overrides_to_calculator()
 
 
@@ -120,7 +454,28 @@ apply_overrides_to_calculator()
 
 class UpdatePricesIn(BaseModel):
     category: str
-    prices: Dict[str, float]
+    prices: Optional[Dict[str, float]] = None
+    names: Optional[Dict[str, str]] = None
+
+
+class AddDoorItemIn(BaseModel):
+    category: str
+    name: str
+    price: float
+    key: Optional[str] = None
+    price_2p: Optional[float] = None
+    unit: Optional[str] = "₽/шт"
+    desc: Optional[str] = ""
+
+
+class EditDoorItemIn(BaseModel):
+    category: str
+    key: str
+    name: str
+    price: float
+    price_2p: Optional[float] = None
+    unit: Optional[str] = None
+    desc: Optional[str] = None
 
 
 class AddCustomItemIn(BaseModel):
@@ -137,359 +492,416 @@ class AddCustomItemIn(BaseModel):
 @router.get("")
 def get_all_door_prices():
     """
-    Возвращает сгруппированный каталог всех цен предприятия ООО «НГ-Групп»:
-    1. Себестоимость сырья и материалов (ЦЕНЫ 26.10.2026)
-    2. Базовые конструкции дверей (Прайс-лист)
-    3. Дополнительные решения (множественный выбор)
-    4. Замки и цилиндры
-    5. Ручки и антипаника
-    6. Доводчики и фурнитура доп.
-    7. Остекление противопожарное
-    8. Остекление техническое
-    9. Рамки под стекло
-    10. Пороги, петли, отбойники
-    11. Фрамуги, решетки и люки
-    12. Доборы металлические
+    Возвращает каталог всех 12 категорий с учетом пользовательских переименований,
+    измененных цен, добавленных новых позиций и исключения удаленных.
     """
     ovr = load_door_price_overrides()
+    deleted_map = ovr.get("deleted", {})
+    names_map = ovr.get("names", {})
+    added_map = ovr.get("added", {})
 
-    # 1. Сырьё и материалы (себестоимость ЦЕНЫ 26.10.2026)
-    raw_materials = [
-        {"key": "metal_price", "name": "Металл х/к 08пс (1.0 - 2.0 мм)", "price": calc.get_metal_price(), "unit": "₽/кг", "desc": "71 000 руб/т (себестоимость сырья)"},
-        {"key": "metal_galvanized_price", "name": "Металл оцинкованный (1.0 - 2.0 мм)", "price": calc.get_metal_galvanized_price(), "unit": "₽/кг", "desc": "87 000 руб/т (себестоимость сырья)"},
-        {"key": "minplita_price", "name": "Минплита базальтовая 125 плотность", "price": calc.get_minplita_price(), "unit": "₽/м³", "desc": "10 000 руб/м³ (ДПМ полотно)"},
-        {"key": "minplita_150_price", "name": "Минплита базальтовая 150 плотность", "price": calc.get_minplita_150_price(), "unit": "₽/м³", "desc": "11 000 руб/м³ (повышенная огнестойкость)"},
-        {"key": "hardware_base_kit", "name": "Базовый комплект фурнитуры (замок+ручка+цилиндр)", "price": calc.get_hardware_base_kit(), "unit": "₽/компл", "desc": "Замок 230р + ручка 210р + цилиндр 100р = 540р"},
-        {"key": "paint_price", "name": "Порошковая краска RAL 7035", "price": calc.get_paint_price(), "unit": "₽/кг", "desc": "4.2 евро/кг по курсу ЦБ"},
-        {"key": "glue_price", "name": "Полиуретановый клей Макромер", "price": calc.get_glue_price(), "unit": "₽/кг", "desc": "390 руб/кг (0.5 кг на створку)"},
-        {"key": "labor_default", "name": "Базовые трудозатраты цеха", "price": calc.get_default_labor(), "unit": "₽/изд", "desc": "Сдельная оплата сборки и сварки"},
-        {"key": "overhead", "name": "Накладные расходы цеха", "price": calc.get_overhead(), "unit": "₽/изд", "desc": "Аренда, энергетика, ОХР"},
-        {"key": "eur_rate", "name": "Курс евро (для валютных позиций)", "price": calc.get_eur_rate(), "unit": "₽/€", "desc": "Для антипаники Doorlock и импортных замков"},
-    ]
-    for it in raw_materials:
-        if it["key"] in ovr.get("raw_materials", {}):
-            it["price"] = float(ovr["raw_materials"][it["key"]])
-            it["overridden"] = True
+    result_categories = []
 
-    # 2. Базовые конструкции (отпускной прайс Sheet1)
-    base_constructions = [
-        {"key": "tech_single", "name": "Техническая 1-листовая (1-польная до 900х2130)", "price": calc.PRICE_TABLES["tech_single"]["any"], "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм"},
-        {"key": "tech_double", "name": "Техническая 1-листовая (2-польная до 1300х2130)", "price": calc.PRICE_TABLES["tech_double"]["any"], "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм"},
-        {"key": "tech_nonstand_m2", "name": "Техническая 1-листовая нестандарт", "price": 5500.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "tech_1p_std", "name": "Техническая утепленная 1п. (до 900х2130)", "price": 14400.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-01"},
-        {"key": "tech_1p_m2", "name": "Техническая утепленная 1п. нестандарт", "price": 7600.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "tech_2p_std", "name": "Техническая утепленная 2п. (до 1400х2130)", "price": 22600.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-02"},
-        {"key": "tech_2p_m2", "name": "Техническая утепленная 2п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "ei60_1p_std", "name": "Противопожарная EI-60 1п. (до 900х2130)", "price": 14700.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01"},
-        {"key": "ei60_1p_m2", "name": "Противопожарная EI-60 1п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "ei60_2p_std", "name": "Противопожарная EI-60 2п. (до 1400х2130)", "price": 23100.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02"},
-        {"key": "ei60_2p_m2", "name": "Противопожарная EI-60 2п. нестандарт", "price": 7800.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "eis60_1p_std", "name": "Дымогазонепроницаемая EIS-60 1п. (до 900х2130)", "price": 14850.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01 EIS"},
-        {"key": "eis60_1p_m2", "name": "Дымогазонепроницаемая EIS-60 1п. нестандарт", "price": 7750.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "eis60_2p_std", "name": "Дымогазонепроницаемая EIS-60 2п. (до 1400х2130)", "price": 23250.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02 EIS"},
-        {"key": "eis60_2p_m2", "name": "Дымогазонепроницаемая EIS-60 2п. нестандарт", "price": 7850.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-    ]
-    for it in base_constructions:
-        if it["key"] in ovr.get("base_constructions", {}):
-            it["price"] = float(ovr["base_constructions"][it["key"]])
-            it["overridden"] = True
+    for meta in CATEGORY_METADATA:
+        cat_id = meta["id"]
+        cat_title = meta["title"]
 
-    # 3. Дополнительные решения (из прайса Лист1 строки 38-48)
-    extra_solutions_items = [
-        {"key": "prep_antipanic", "name": "Подготовка под систему антипаника", "price": calc.get_extra_solution_price("prep_antipanic"), "unit": "₽/изд", "desc": "Закладные под систему антипаника"},
-        {"key": "prep_domofon", "name": "Подготовка под домофон / электромагн. замок", "price": calc.get_extra_solution_price("prep_domofon"), "unit": "₽/изд", "desc": "Канал и усиление под электромагнитный замок"},
-        {"key": "prep_skud", "name": "Подготовка под СКУД, под кабель-канал", "price": calc.get_extra_solution_price("prep_skud"), "unit": "₽/изд", "desc": "Канал под проводку для системы контроля доступа"},
-        {"key": "prep_recessed_closer", "name": "Подготовка под врезной доводчик", "price": calc.get_extra_solution_price("prep_recessed_closer"), "unit": "₽/изд", "desc": "Фрезеровка и усиление короба и полотна"},
-        {"key": "disassemblable_box", "name": "Разборная коробка (болтовое соединение)", "price": calc.get_extra_solution_price("disassemblable_box"), "unit": "₽/изд", "desc": "Разборный профиль на болтовых узлах"},
-        {"key": "padlock_ears", "name": "Уши под навесной замок", "price": calc.get_extra_solution_price("padlock_ears"), "unit": "₽/изд", "desc": "Приварные проушины под замок"},
-        {"key": "grounding_bolt", "name": "Болт под заземление", "price": calc.get_extra_solution_price("grounding_bolt"), "unit": "₽/изд", "desc": "Медный/омедненный болт заземления"},
-        {"key": "extended_box_1p", "name": "Расширенная коробка (1-польная)", "price": calc.get_extra_solution_price("extended_box", 1), "unit": "₽/изд", "desc": "Расширенный короб для однопольной двери"},
-        {"key": "extended_box_2p", "name": "Расширенная коробка (2-польная)", "price": calc.get_extra_solution_price("extended_box", 2), "unit": "₽/изд", "desc": "Расширенный короб для двупольной двери"},
-        {"key": "extra_seal_contour", "name": "Дополнительный контур уплотнения", "price": calc.get_extra_solution_price("extra_seal_contour"), "unit": "₽/изд", "desc": "Входит в базовую комплектацию завода (0 ₽)"},
-        {"key": "oversize_packaging", "name": "Упаковка негабаритных конструкций", "price": calc.get_extra_solution_price("oversize_packaging"), "unit": "₽/изд", "desc": "Усиленная упаковка конструкций"},
-        {"key": "stretch_wrap_1p", "name": "Обертывание полотна в стретч-пленку (1-пол.)", "price": calc.get_extra_solution_price("stretch_wrap", 1), "unit": "₽/изд", "desc": "Защитная упаковка полотна в стретч"},
-        {"key": "stretch_wrap_2p", "name": "Обертывание полотна в стретч-пленку (2-пол.)", "price": calc.get_extra_solution_price("stretch_wrap", 2), "unit": "₽/изд", "desc": "Защитная упаковка полотна в стретч (2п)"},
-    ]
-    for it in extra_solutions_items:
-        if it["key"] in ovr.get("extra_solutions", {}):
-            it["price"] = float(ovr["extra_solutions"][it["key"]])
-            it["overridden"] = True
+        base_items = [dict(it) for it in DEFAULT_ITEMS_BY_CATEGORY.get(cat_id, [])]
+        del_set = set(deleted_map.get(cat_id, []))
 
-    # 4. Замки и цилиндры
-    locks_items = [
-        {"key": "doorlock_pp", "name": "Doorlock п/п (базовый замок)", "price": calc.lock_price("doorlock_pp"), "unit": "₽/шт", "desc": "Входит в базовую комплектацию"},
-        {"key": "apex_1900zn", "name": "Апекс 1900ZN п/п под раздельную ручку", "price": calc.lock_price("apex_1900zn"), "unit": "₽/шт", "desc": "Противопожарный под раздельную ручку"},
-        {"key": "doorlock_1769c", "name": "Doorlock 1769C под раздельную ручку", "price": calc.lock_price("doorlock_1769c"), "unit": "₽/шт", "desc": "Doorlock 1769C или аналоги"},
-        {"key": "apex_30r", "name": "Замок Апекс 30-R под ручку-скобу", "price": calc.lock_price("apex_30r"), "unit": "₽/шт", "desc": "Под нажимную скобу"},
-        {"key": "mettem_zkp2", "name": "Замок кодовый Меттэм ЖКП2", "price": calc.lock_price("mettem_zkp2"), "unit": "₽/шт", "desc": "Механический кодовый замок"},
-        {"key": "antipanik", "name": "Замок антипаника", "price": calc.lock_price("antipanik"), "unit": "₽/шт", "desc": "Специальный замок под систему антипаники"},
-        {"key": "mettem_zv4", "name": "Замок Меттэм ЗВ4 713.0.0", "price": calc.lock_price("mettem_zv4"), "unit": "₽/шт", "desc": "Врезной сувальдный замок"},
-        {"key": "kl_kl_40_40", "name": "Цилиндр 40/40 кл/кл", "price": calc.cylinder_price("kl_kl_40_40"), "unit": "₽/шт", "desc": "Входит в стандарт"},
-        {"key": "kl_vert_40_40", "name": "Цилиндр 40/40 ключ/вертушка", "price": calc.cylinder_price("kl_vert_40_40"), "unit": "₽/шт", "desc": "Цилиндр с вертушкой (300 ₽)"},
-        {"key": "kl_kl_45_45", "name": "Цилиндр 45/45 кл/кл", "price": calc.cylinder_price("kl_kl_45_45"), "unit": "₽/шт", "desc": "Нестандартный симметричный цилиндр"},
-    ]
-    for it in locks_items:
-        if it["key"] in ovr.get("locks", {}):
-            it["price"] = float(ovr["locks"][it["key"]])
-            it["overridden"] = True
+        # 1. Применяем изменения к базовым позициям
+        items = []
+        for it in base_items:
+            k = it["key"]
+            if k in del_set:
+                continue
 
-    # 5. Ручки и антипаника
-    handles_items = [
-        {"key": "doorlock_black", "name": "Doorlock черная на планке (базовая)", "price": calc.handle_price("doorlock_black"), "unit": "₽/шт", "desc": "Входит в стандарт"},
-        {"key": "fire_gray_chrome", "name": "Ручка пожарная (серая, хром)", "price": calc.handle_price("fire_gray_chrome"), "unit": "₽/шт", "desc": "Ручка на планке серая/хром"},
-        {"key": "separate_black", "name": "Ручка раздельная чёрная на круглой накладке", "price": calc.handle_price("separate_black"), "unit": "₽/шт", "desc": "Раздельная ручка"},
-        {"key": "separate_chrome", "name": "Ручка раздельная хром", "price": calc.handle_price("separate_chrome"), "unit": "₽/шт", "desc": "Хромированная раздельная"},
-        {"key": "doorlock_chrome_no_cyl", "name": "Ручка пожарная без отверстия под цилиндр", "price": calc.handle_price("doorlock_chrome_no_cyl"), "unit": "₽/шт", "desc": "Глухая накладка"},
-        {"key": "skoba_200", "name": "Ручка-скоба хром 200 мм", "price": calc.handle_price("skoba_200"), "unit": "₽/шт", "desc": "Ручка-скоба хром"},
-        {"key": "skoba_300", "name": "Ручка-скоба хром 300 мм", "price": calc.handle_price("skoba_300"), "unit": "₽/шт", "desc": "Ручка-скоба хром"},
-        {"key": "skoba_800", "name": "Ручка-скоба хром 800 мм", "price": calc.handle_price("skoba_800"), "unit": "₽/шт", "desc": "Ручка-скоба хром"},
-        {"key": "skoba_1000", "name": "Ручка-скоба хром 1000 мм", "price": calc.handle_price("skoba_1000"), "unit": "₽/шт", "desc": "Ручка-скоба хром"},
-        {"key": "antipanik_doorlock_1leaf", "name": "Штанга антипаника Doorlock (1 створка)", "price": calc.handle_price("antipanik_doorlock_1leaf"), "unit": "₽/шт", "desc": "130 евро по курсу"},
-        {"key": "antipanik_doorlock_2leaf", "name": "Штанга антипаника Doorlock (2 створки)", "price": calc.handle_price("antipanik_doorlock_2leaf"), "unit": "₽/шт", "desc": "300 евро по курсу"},
-        {"key": "antipanik_rod_1leaf", "name": "Штанга антипаника отеч. на 1 створку", "price": calc.handle_price("antipanik_rod_1leaf"), "unit": "₽/шт", "desc": "Отечественная антипаника"},
-        {"key": "antipanik_rod_2leaf", "name": "Штанга антипаника отеч. на обе створки", "price": calc.handle_price("antipanik_rod_2leaf"), "unit": "₽/шт", "desc": "Отечественная на 2 створки"},
-        {"key": "falling_handle", "name": "Ручка падающая", "price": calc.handle_price("falling_handle"), "unit": "₽/шт", "desc": "Падающая ручка"},
-    ]
-    for it in handles_items:
-        if it["key"] in ovr.get("handles", {}):
-            it["price"] = float(ovr["handles"][it["key"]])
-            it["overridden"] = True
+            # Проверяем переименование
+            if cat_id in names_map and k in names_map[cat_id]:
+                it["name"] = names_map[cat_id][k]
+                it["name_overridden"] = True
 
-    # 6. Доводчики и фурнитура доп.
-    closers_items = [
-        {"key": "standard", "name": "Доводчик дверной навесной", "price": calc.closer_price("standard"), "unit": "₽/шт", "desc": "Стандартный навесной доводчик"},
-        {"key": "recessed", "name": "Доводчик врезной", "price": calc.closer_price("recessed"), "unit": "₽/шт", "desc": "Скрытый врезной доводчик"},
-        {"key": "coordinator_fuaro", "name": "Координатор Fuaro Dc-1002 inox", "price": calc.closer_price("coordinator_fuaro"), "unit": "₽/шт", "desc": "Координатор закрывания для 2-створчатых дверей"},
-        {"key": "auto_shpingalet", "name": "Торцевые автоматические шпингалеты (2шт)", "price": calc.closer_price("auto_shpingalet"), "unit": "₽/компл", "desc": "Комплект автошпингалетов"},
-        {"key": "hidden_hinge", "name": "Скрытая петля (только для ДТМ)", "price": calc.closer_price("hidden_hinge"), "unit": "₽/шт", "desc": "Скрытая петля за 1 шт"},
-    ]
-    for it in closers_items:
-        if it["key"] in ovr.get("closers", {}):
-            it["price"] = float(ovr["closers"][it["key"]])
-            it["overridden"] = True
+            # Проверяем изменение цены
+            if cat_id in ovr and isinstance(ovr[cat_id], dict) and k in ovr[cat_id]:
+                it["price"] = float(ovr[cat_id][k])
+                it["overridden"] = True
+            elif "prices" in ovr and cat_id in ovr["prices"] and k in ovr["prices"][cat_id]:
+                it["price"] = float(ovr["prices"][cat_id][k])
+                it["overridden"] = True
 
-    # 7. Остекление ПП
-    glazing_pp_items = [
-        {"key": "pp_small_300x400", "name": "Малое 300х400 мм (до 0.25 м²)", "price": calc.GLAZING_PP.get("pp_small_300x400", 3500), "unit": "₽/шт", "desc": "Фиксированный типоразмер"},
-        {"key": "pp_small_600x400", "name": "Малое 600х400 мм (до 0.25 м²)", "price": calc.GLAZING_PP.get("pp_small_600x400", 5000), "unit": "₽/шт", "desc": "Фиксированный типоразмер"},
-        {"key": "pp_round_d400", "name": "Круглое до D-400 мм", "price": calc.GLAZING_PP.get("pp_round_d400", 7000), "unit": "₽/шт", "desc": "Круглый стеклопакет"},
-        {"key": "pp_sm3_24", "name": "Стеклопакет СМ3 24 мм (4М1-16-4М1)", "price": calc.GLAZING_PP.get("pp_sm3_24", 13600), "unit": "₽/м²", "desc": "Противопожарный по площади"},
-        {"key": "pp_sm3_26", "name": "Стеклопакет СМ3 26 мм (5М1-16-5М1) EI60", "price": calc.GLAZING_PP.get("pp_sm3_26", 15000), "unit": "₽/м²", "desc": "Противопожарный EI60"},
-        {"key": "pp_sm4_26", "name": "Стеклопакет СМ4 24-26 мм (4зак-16-4зак)", "price": calc.GLAZING_PP.get("pp_sm4_26", 16600), "unit": "₽/м²", "desc": "С закаленным стеклом"},
-        {"key": "pp_sm4_26_ei60", "name": "Стеклопакет СМ4 закал. EI60 (5зак-16-5зак)", "price": calc.GLAZING_PP.get("pp_sm4_26_ei60", 18000), "unit": "₽/м²", "desc": "Огнестойкий закаленный EI60"},
-    ]
-    for it in glazing_pp_items:
-        if it["key"] in ovr.get("glazing_pp", {}):
-            it["price"] = float(ovr["glazing_pp"][it["key"]])
-            it["overridden"] = True
+            items.append(it)
 
-    # 8. Остекление Техническое
-    glazing_tech_items = [
-        {"key": "tech_small_300x400", "name": "Тех. пакет до 0.25 м² (300х400, 24 мм)", "price": calc.GLAZING_TECH.get("tech_small_300x400", 3000), "unit": "₽/шт", "desc": "Малый техпакет"},
-        {"key": "tech_small_600x400", "name": "Тех. пакет до 0.25 м² (600х400, 24 мм)", "price": calc.GLAZING_TECH.get("tech_small_600x400", 3500), "unit": "₽/шт", "desc": "Малый техпакет"},
-        {"key": "tech_nonstand_24", "name": "Тех. стеклопакет нестандарт 24 мм", "price": calc.GLAZING_TECH.get("tech_nonstand_24", 4500), "unit": "₽/м²", "desc": "Не закаленное стекло"},
-        {"key": "tech_zak_24", "name": "Закаленный стеклопакет 24 мм", "price": calc.GLAZING_TECH.get("tech_zak_24", 7400), "unit": "₽/м²", "desc": "Закаленное стекло"},
-        {"key": "tech_tripleks_24_33", "name": "Триплекс 24 мм (3х3х12х3х3)", "price": calc.GLAZING_TECH.get("tech_tripleks_24_33", 8500), "unit": "₽/м²", "desc": "Ударопрочный триплекс"},
-        {"key": "tech_tripleks_24_44", "name": "Триплекс 24 мм (4х4х8х4х4)", "price": calc.GLAZING_TECH.get("tech_tripleks_24_44", 10200), "unit": "₽/м²", "desc": "Ударопрочный триплекс"},
-        {"key": "tech_tripleks_32", "name": "Триплекс стеклопакет 32 мм", "price": calc.GLAZING_TECH.get("tech_tripleks_32", 16600), "unit": "₽/м²", "desc": "Усиленный многослойный триплекс"},
-    ]
-    for it in glazing_tech_items:
-        if it["key"] in ovr.get("glazing_tech", {}):
-            it["price"] = float(ovr["glazing_tech"][it["key"]])
-            it["overridden"] = True
+        # 2. Добавляем новые пользовательские позиции в эту категорию
+        for added_it in added_map.get(cat_id, []):
+            k = added_it["key"]
+            if k in del_set:
+                continue
+            item_copy = dict(added_it)
+            item_copy["is_custom"] = True
 
-    # 9. Рамки под стекло
-    frames_items = [
-        {"key": "simple_no_zinc", "name": "Рамка простая без цинка", "price": calc.FRAMES.get("simple_no_zinc", 1500), "unit": "₽/шт"},
-        {"key": "simple_zinc", "name": "Рамка простая оцинкованная", "price": calc.FRAMES.get("simple_zinc", 2200), "unit": "₽/шт"},
-        {"key": "volume_no_zinc", "name": "Рамка объемная без цинка", "price": calc.FRAMES.get("volume_no_zinc", 1500), "unit": "₽/шт"},
-        {"key": "volume_zinc", "name": "Рамка объемная оцинкованная", "price": calc.FRAMES.get("volume_zinc", 2200), "unit": "₽/шт"},
-        {"key": "round_no_zinc", "name": "Рамка круглая без цинка", "price": calc.FRAMES.get("round_no_zinc", 3200), "unit": "₽/шт"},
-        {"key": "round_zinc", "name": "Рамка круглая оцинкованная", "price": calc.FRAMES.get("round_zinc", 5200), "unit": "₽/шт"},
-        {"key": "glass_no_zinc", "name": "Отбойник на стекло без рамки без цинка", "price": calc.FRAMES.get("glass_no_zinc", 1200), "unit": "₽/шт"},
-        {"key": "glass_zinc", "name": "Отбойник на стекло без рамки оцинкованный", "price": calc.FRAMES.get("glass_zinc", 2000), "unit": "₽/шт"},
-        {"key": "stainless", "name": "Рамка из нержавеющей стали", "price": calc.FRAMES.get("stainless", 5000), "unit": "₽/шт"},
-    ]
-    for it in frames_items:
-        if it["key"] in ovr.get("frames", {}):
-            it["price"] = float(ovr["frames"][it["key"]])
-            it["overridden"] = True
+            if cat_id in names_map and k in names_map[cat_id]:
+                item_copy["name"] = names_map[cat_id][k]
+                item_copy["name_overridden"] = True
 
-    # 10. Пороги, петли, отбойники
-    bumpers_thresholds = [
-        {"key": "auto_1leaf", "name": "Выпадающий порог на 1 створку рабочую", "price": calc.threshold_price("auto_1leaf"), "unit": "₽/шт"},
-        {"key": "auto_2leaf", "name": "Выпадающий порог на доп. створку", "price": calc.threshold_price("auto_2leaf"), "unit": "₽/шт"},
-        {"key": "auto_gate", "name": "Выпадающий порог на ворота (на обе створки)", "price": calc.threshold_price("auto_gate"), "unit": "₽/шт"},
-        {"key": "prep_1p", "name": "Подготовка под выпадающий порог 1-пол.", "price": calc.threshold_price("prep_1p"), "unit": "₽/шт"},
-        {"key": "prep_2p", "name": "Подготовка под выпадающий порог 2-пол.", "price": calc.threshold_price("prep_2p"), "unit": "₽/шт"},
-        {"key": "stainless_threshold_1p", "name": "Накладка на порог из нерж. стали (1-пол.)", "price": calc.BOX_EXTRAS.get("stainless_threshold_1p", 1100), "unit": "₽/шт"},
-        {"key": "stainless_threshold_2p", "name": "Накладка на порог из нерж. стали (2-пол.)", "price": calc.BOX_EXTRAS.get("stainless_threshold_2p", 2600), "unit": "₽/шт"},
-        {"key": "inner_opening_1p", "name": "Внутреннее открывание (1-польная)", "price": calc.INNER_OPENING.get("1p", 300), "unit": "₽/шт"},
-        {"key": "inner_opening_2p", "name": "Внутреннее открывание (2-польная)", "price": calc.INNER_OPENING.get("2p", 500), "unit": "₽/шт"},
-        {"key": "extra_hinge", "name": "Дополнительная петля дверная", "price": calc.EXTRA_HINGE, "unit": "₽/шт"},
-        {"key": "bumper_1side", "name": "Отбойник из нерж. ст на 1 сторону h≤300мм", "price": calc.BUMPERS.get("1side_h300", 1500), "unit": "₽/шт"},
-        {"key": "bumper_2side", "name": "Отбойник из нерж. ст с 2 сторон h≤300мм", "price": calc.BUMPERS.get("2side_h300", 3000), "unit": "₽/шт"},
-        {"key": "bumper_2leaf", "name": "Отбойник нерж. на 2 створки h≤300мм", "price": calc.BUMPERS.get("2leaf_h300", 3000), "unit": "₽/шт"},
-        {"key": "bumper_2leaf_2side", "name": "Отбойник нерж. на 2 створки с 2 сторон", "price": calc.BUMPERS.get("2leaf_2side_h300", 6000), "unit": "₽/шт"},
-        {"key": "bumper_glass_border", "name": "Обрамление нерж. сталью стеклопакета", "price": calc.BUMPERS.get("glass_border_stainless", 5000), "unit": "₽/шт"},
-    ]
-    for it in bumpers_thresholds:
-        if it["key"] in ovr.get("bumpers_thresholds", {}):
-            it["price"] = float(ovr["bumpers_thresholds"][it["key"]])
-            it["overridden"] = True
+            if cat_id in ovr and isinstance(ovr[cat_id], dict) and k in ovr[cat_id]:
+                item_copy["price"] = float(ovr[cat_id][k])
+                item_copy["overridden"] = True
+            elif "prices" in ovr and cat_id in ovr["prices"] and k in ovr["prices"][cat_id]:
+                item_copy["price"] = float(ovr["prices"][cat_id][k])
+                item_copy["overridden"] = True
 
-    # 11. Фрамуги, решетки и люки
-    framugi_grilles = [
-        {"key": "dtm_leaf_blind", "name": "Глухая нерабочая створка к двупольной ДТМ", "price": calc.FRAMUGI.get("dtm_leaf_blind", 2000), "unit": "₽/шт"},
-        {"key": "deaf_up_to_06", "name": "Фрамуга глухая до 0.6 м² (за изделие)", "price": calc.FRAMUGI.get("deaf_up_to_06", 7100), "unit": "₽/шт"},
-        {"key": "deaf_nonstand", "name": "Фрамуга глухая съёмная нестандарт", "price": calc.FRAMUGI.get("deaf_nonstand", 7100), "unit": "₽/м²"},
-        {"key": "with_glass", "name": "Фрамуга съёмная со стеклом (+ стекло)", "price": calc.FRAMUGI.get("with_glass", 7100), "unit": "₽/м²"},
-        {"key": "with_vent", "name": "Фрамуга с вентиляционной решёткой", "price": calc.FRAMUGI.get("with_vent", 15500), "unit": "₽/м²"},
-        {"key": "vent_standart", "name": "Вент. решётка стандарт (200х600, 300х600)", "price": calc.GRILLES_LUKES.get("vent_standart", 2000), "unit": "₽/шт"},
-        {"key": "vent_nonstand", "name": "Вент. решётка нестандартный размер", "price": calc.GRILLES_LUKES.get("vent_nonstand", 8100), "unit": "₽/м²"},
-        {"key": "luke_in_leaf", "name": "Лючок в полотне / окно раздаточное", "price": calc.GRILLES_LUKES.get("luke_in_leaf", 6100), "unit": "₽/шт"},
-    ]
-    for it in framugi_grilles:
-        if it["key"] in ovr.get("framugi_grilles", {}):
-            it["price"] = float(ovr["framugi_grilles"][it["key"]])
-            it["overridden"] = True
+            items.append(item_copy)
 
-    # 12. Доборы металлические
-    dobory_items = [
-        {"key": "1p_no_zinc", "name": "Доборы металл 1-створка без цинка (до 2400)", "price": calc.DOBOARY.get("1p_no_zinc", 25), "unit": "₽/мм"},
-        {"key": "1p_zinc", "name": "Доборы металл 1-створка оцинковка (до 2400)", "price": calc.DOBOARY.get("1p_zinc", 45), "unit": "₽/мм"},
-        {"key": "2p_no_zinc", "name": "Доборы металл 2-створка без цинка (до 2400)", "price": calc.DOBOARY.get("2p_no_zinc", 30), "unit": "₽/мм"},
-        {"key": "2p_zinc", "name": "Доборы металл 2-створка оцинковка (до 2400)", "price": calc.DOBOARY.get("2p_zinc", 55), "unit": "₽/мм"},
-        {"key": "nonstand_1p", "name": "Доборы нестандарт 1-польная (до 2430)", "price": calc.DOBOARY.get("nonstand_1p", 35), "unit": "₽/мм"},
-        {"key": "nonstand_2p", "name": "Доборы нестандарт 2-польная (до 2430)", "price": calc.DOBOARY.get("nonstand_2p", 45), "unit": "₽/мм"},
-        {"key": "nonstand_zinc", "name": "Доборы нестандарт оцинковка", "price": calc.DOBOARY.get("nonstand_zinc", 60), "unit": "₽/мм"},
-    ]
-    for it in dobory_items:
-        if it["key"] in ovr.get("dobory", {}):
-            it["price"] = float(ovr["dobory"][it["key"]])
-            it["overridden"] = True
-
-    custom_items = ovr.get("custom_items", [])
+        result_categories.append({
+            "id": cat_id,
+            "title": cat_title,
+            "items": items,
+        })
 
     return {
-        "categories": [
-            {"id": "raw_materials", "title": "🧱 Себестоимость сырья и материалов (ЦЕНЫ 26.10.2026)", "items": raw_materials},
-            {"id": "base_constructions", "title": "🚪 Базовые конструкции дверей (Прайс-лист)", "items": base_constructions},
-            {"id": "extra_solutions", "title": "⚡ Дополнительные решения (множественный выбор)", "items": extra_solutions_items},
-            {"id": "locks", "title": "🔐 Замки и цилиндры", "items": locks_items},
-            {"id": "handles", "title": "🚪 Ручки и антипаника", "items": handles_items},
-            {"id": "closers", "title": "🔩 Доводчики и фурнитура доп.", "items": closers_items},
-            {"id": "glazing_pp", "title": "🪟 Остекление противопожарное", "items": glazing_pp_items},
-            {"id": "glazing_tech", "title": "🪟 Остекление техническое", "items": glazing_tech_items},
-            {"id": "frames", "title": "🔲 Рамки под стекло", "items": frames_items},
-            {"id": "bumpers_thresholds", "title": "🛡️ Пороги, петли, отбойники", "items": bumpers_thresholds},
-            {"id": "framugi_grilles", "title": "📐 Фрамуги, решетки и люки", "items": framugi_grilles},
-            {"id": "dobory", "title": "📏 Доборы металлические", "items": dobory_items},
-        ],
-        "custom_items": custom_items,
+        "categories": result_categories,
+        "custom_items": ovr.get("custom_items", []),
     }
 
 
 @router.post("")
 def update_door_prices(data: UpdatePricesIn, user: dict = Depends(get_optional_user)):
-    """Обновляет цены для указанной категории (сохраняет в JSON и применяет в базу данных и рантайм)."""
+    """
+    Массово сохраняет изменённые цены и/или названия в выбранном разделе.
+    Синхронизирует с JSON, таблицами base_prices/label_overrides и рантаймом калькулятора.
+    """
     ovr = load_door_price_overrides()
-    ovr.setdefault(data.category, {})
-    
-    for k, v in data.prices.items():
-        ovr[data.category][k] = float(v)
+    user_id = user["id"] if user else 1
+
+    # Обновление цен
+    if data.prices:
+        cat_prices = ovr.setdefault(data.category, {})
+        for k, v in data.prices.items():
+            cat_prices[k] = float(v)
+
+            # Сохранение в SQLite base_prices
+            db_key = k
+            if data.category == "extra_solutions":
+                db_key = f"extra::{k}"
+            elif data.category == "locks":
+                db_key = f"cylinder::{k}" if k.startswith("kl_") or k == "no_cylinder" else f"lock::{k}"
+            elif data.category == "handles":
+                db_key = f"handle::{k}"
+            elif data.category == "closers":
+                db_key = f"closer::{k}"
+            elif data.category == "bumpers_thresholds":
+                db_key = f"threshold::{k}" if "auto" in k or "prep" in k else f"bumper::{k}"
+            try:
+                db.update_base_price(db_key, float(v), user_id)
+            except Exception:
+                pass
+
+    # Обновление названий
+    if data.names:
+        names_map = ovr.setdefault("names", {})
+        cat_names = names_map.setdefault(data.category, {})
+        for k, name in data.names.items():
+            clean_name = name.strip()
+            if clean_name:
+                cat_names[k] = clean_name
+                # Сохраняем переименование в label_overrides в SQLite
+                try:
+                    db.set_label_override(data.category, k, clean_name, user_id=user_id, company_code='fire_doors')
+                except Exception:
+                    pass
 
     save_door_price_overrides(ovr)
     apply_overrides_to_calculator()
 
-    # Логируем и сохраняем в базу данных base_prices
-    user_id = user["id"] if user else 1
-    for k, v in data.prices.items():
-        db_key = k
-        if data.category == "raw_materials":
-            db_key = k
-        elif data.category == "extra_solutions":
-            db_key = f"extra::{k}"
-        elif data.category == "locks":
-            db_key = f"cylinder::{k}" if k.startswith("kl_") or k == "no_cylinder" else f"lock::{k}"
-        elif data.category == "handles":
-            db_key = f"handle::{k}"
-        elif data.category == "closers":
-            db_key = f"closer::{k}"
-        elif data.category == "bumpers_thresholds":
-            db_key = f"threshold::{k}" if "auto" in k or "prep" in k else f"bumper::{k}"
-        try:
-            db.update_base_price(db_key, float(v), user_id)
-        except Exception:
-            pass
-
-    return {"ok": True, "category": data.category, "updated_count": len(data.prices)}
+    return {
+        "ok": True,
+        "category": data.category,
+        "updated_prices_count": len(data.prices or {}),
+        "updated_names_count": len(data.names or {}),
+    }
 
 
-@router.post("/custom-item")
-def add_custom_door_item(item: AddCustomItemIn, user: dict = Depends(get_optional_user)):
-    """Добавляет новую позицию фурнитуры или дополнительную опцию в каталог."""
+@router.post("/item")
+def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
+    """
+    Добавляет новую позицию в указанный раздел.
+    Если ключ не указан, автоматически генерирует уникальный латинский ключ из названия.
+    """
     ovr = load_door_price_overrides()
-    custom_list = ovr.setdefault("custom_items", [])
+    added_map = ovr.setdefault("added", {})
+    cat_added = added_map.setdefault(data.category, [])
+    del_set = set(ovr.get("deleted", {}).get(data.category, []))
 
-    # Проверяем уникальность ключа
-    clean_key = item.key.strip().lower().replace(" ", "_")
-    for existing in custom_list:
-        if existing["key"] == clean_key and existing["category"] == item.category:
-            raise HTTPException(status_code=400, detail="Позиция с таким ключом уже существует в этой категории")
+    # Формируем и проверяем ключ
+    clean_name = data.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Название позиции не может быть пустым")
+
+    if data.key and data.key.strip():
+        base_key = slugify_key(data.key.strip())
+    else:
+        base_key = slugify_key(clean_name)
+
+    # Обеспечиваем уникальность ключа в пределах категории
+    key = base_key
+    counter = 1
+    existing_keys = {it["key"] for it in DEFAULT_ITEMS_BY_CATEGORY.get(data.category, [])}
+    existing_keys.update(it["key"] for it in cat_added)
+
+    while key in existing_keys:
+        key = f"{base_key}_{counter}"
+        counter += 1
 
     new_item = {
-        "category": item.category,
-        "key": clean_key,
-        "name": item.name.strip(),
-        "price": float(item.price),
-        "unit": item.unit or "₽/шт",
-        "description": item.description or "",
-        "created_at": str(os.path.getmtime(DOOR_PRICES_OVERRIDE_PATH)) if os.path.exists(DOOR_PRICES_OVERRIDE_PATH) else "",
+        "key": key,
+        "name": clean_name,
+        "price": float(data.price),
+        "price_2p": float(data.price_2p or data.price),
+        "unit": data.unit or "₽/шт",
+        "desc": (data.desc or "").strip(),
+        "is_custom": True,
     }
-    custom_list.append(new_item)
 
-    save_door_price_overrides(ovr)
-    apply_overrides_to_calculator()
+    # Если позиция ранее была в deleted, убираем её оттуда
+    if key in del_set:
+        ovr["deleted"][data.category].remove(key)
 
-    # Синхронизация с custom_hardware в SQLite
+    cat_added.append(new_item)
+
+    # Обновляем цены
+    ovr.setdefault(data.category, {})[key] = float(data.price)
+
+    # Сохраняем в SQLite
     user_id = user["id"] if user else 1
+    db_key = key
+    if data.category == "extra_solutions":
+        db_key = f"extra::{key}"
+    elif data.category == "locks":
+        db_key = f"lock::{key}"
+    elif data.category == "handles":
+        db_key = f"handle::{key}"
+    elif data.category == "closers":
+        db_key = f"closer::{key}"
+
     try:
-        db.add_custom_hardware(new_item["name"], new_item["category"], new_item["price"], "RUB", new_item["description"], user_id)
+        db.update_base_price(db_key, float(data.price), user_id)
+        db.set_label_override(data.category, key, clean_name, user_id=user_id, company_code='fire_doors')
     except Exception:
         pass
 
-    return {"ok": True, "item": new_item}
+    save_door_price_overrides(ovr)
+    apply_overrides_to_calculator()
+
+    return {"ok": True, "category": data.category, "item": new_item}
+
+
+@router.put("/item")
+def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)):
+    """
+    Редактирует отдельную позицию: обновляет название, цену, единицу измерения и описание.
+    """
+    ovr = load_door_price_overrides()
+    user_id = user["id"] if user else 1
+
+    clean_name = data.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Название позиции не может быть пустым")
+
+    # Обновляем название
+    names_map = ovr.setdefault("names", {})
+    names_map.setdefault(data.category, {})[data.key] = clean_name
+
+    # Обновляем цену
+    ovr.setdefault(data.category, {})[data.key] = float(data.price)
+
+    # Если позиция была добавлена как custom в added, обновляем и её
+    added_list = ovr.get("added", {}).get(data.category, [])
+    for it in added_list:
+        if it["key"] == data.key:
+            it["name"] = clean_name
+            it["price"] = float(data.price)
+            if data.price_2p is not None:
+                it["price_2p"] = float(data.price_2p)
+            if data.unit:
+                it["unit"] = data.unit
+            if data.desc is not None:
+                it["desc"] = data.desc
+            break
+
+    # Сохраняем в SQLite
+    db_key = data.key
+    if data.category == "extra_solutions":
+        db_key = f"extra::{data.key}"
+    elif data.category == "locks":
+        db_key = f"cylinder::{data.key}" if data.key.startswith("kl_") else f"lock::{data.key}"
+    elif data.category == "handles":
+        db_key = f"handle::{data.key}"
+    elif data.category == "closers":
+        db_key = f"closer::{data.key}"
+
+    try:
+        db.update_base_price(db_key, float(data.price), user_id)
+        db.set_label_override(data.category, data.key, clean_name, user_id=user_id, company_code='fire_doors')
+    except Exception:
+        pass
+
+    save_door_price_overrides(ovr)
+    apply_overrides_to_calculator()
+
+    return {"ok": True, "key": data.key, "name": clean_name, "price": data.price}
+
+
+@router.delete("/item/{category}/{key}")
+def delete_door_item(category: str, key: str):
+    """
+    Удаляет позицию из раздела. Если это добавленная пользователем позиция — удаляет из added.
+    Если базовая позиция — вносит в deleted, скрывая из каталога и калькулятора.
+    """
+    ovr = load_door_price_overrides()
+
+    # 1. Если позиция в added_map — удаляем её
+    added_list = ovr.get("added", {}).get(category, [])
+    filtered_added = [it for it in added_list if it["key"] != key]
+    was_custom = len(filtered_added) < len(added_list)
+
+    if was_custom:
+        ovr.setdefault("added", {})[category] = filtered_added
+    else:
+        # 2. Если позиция базовая — помещаем в deleted
+        del_map = ovr.setdefault("deleted", {})
+        cat_del = del_map.setdefault(category, [])
+        if key not in cat_del:
+            cat_del.append(key)
+
+    # Удаляем из цен и названий переопределений
+    if category in ovr and key in ovr[category]:
+        del ovr[category][key]
+    if "names" in ovr and category in ovr["names"] and key in ovr["names"][category]:
+        del ovr["names"][category][key]
+
+    # Сразу удаляем из рантайм-словарей калькулятора
+    if category == "locks":
+        calc.LOCKS.pop(key, None)
+        calc.LOCK_LABELS.pop(key, None)
+        calc.CYLINDERS.pop(key, None)
+        calc.CYLINDER_LABELS.pop(key, None)
+    elif category == "handles":
+        calc.HANDLES.pop(key, None)
+        calc.HANDLE_LABELS.pop(key, None)
+    elif category == "closers":
+        calc.CLOSERS.pop(key, None)
+        calc.CLOSER_LABELS.pop(key, None)
+    elif category == "extra_solutions":
+        calc.EXTRA_SOLUTIONS.pop(key, None)
+    elif category in ("glazing_pp", "glazing_tech"):
+        calc.GLAZING_PP.pop(key, None)
+        calc.GLAZING_TECH.pop(key, None)
+    elif category == "frames":
+        calc.FRAMES.pop(key, None)
+
+    save_door_price_overrides(ovr)
+    apply_overrides_to_calculator()
+
+    return {"ok": True, "category": category, "deleted_key": key}
+
+
+@router.post("/item/{category}/{key}/restore")
+def restore_door_item(category: str, key: str):
+    """
+    Восстанавливает удаленную базовую позицию раздела.
+    """
+    ovr = load_door_price_overrides()
+    del_map = ovr.get("deleted", {})
+    if category in del_map and key in del_map[category]:
+        del_map[category].remove(key)
+
+        # Восстанавливаем в рантайм-словарях калькулятора из заводских значений
+        base_item = next((it for it in DEFAULT_ITEMS_BY_CATEGORY.get(category, []) if it["key"] == key), None)
+        if base_item:
+            p = float(base_item["price"])
+            n = base_item["name"]
+            if category == "locks":
+                if key.startswith("kl_"):
+                    calc.CYLINDERS[key] = p
+                    calc.CYLINDER_LABELS[key] = n
+                else:
+                    calc.LOCKS[key] = p
+                    calc.LOCK_LABELS[key] = n
+            elif category == "handles":
+                calc.HANDLES[key] = p
+                calc.HANDLE_LABELS[key] = n
+            elif category == "closers":
+                calc.CLOSERS[key] = p
+                calc.CLOSER_LABELS[key] = n
+            elif category == "extra_solutions":
+                calc.EXTRA_SOLUTIONS[key] = {
+                    "name": n,
+                    "price_1p": p,
+                    "price_2p": float(base_item.get("price_2p") or p),
+                    "unit": base_item.get("unit", "₽/изд"),
+                    "desc": base_item.get("desc", ""),
+                }
+            elif category == "glazing_pp":
+                calc.GLAZING_PP[key] = p
+            elif category == "glazing_tech":
+                calc.GLAZING_TECH[key] = p
+            elif category == "frames":
+                calc.FRAMES[key] = p
+
+        save_door_price_overrides(ovr)
+        apply_overrides_to_calculator()
+        return {"ok": True, "restored_key": key}
+
+    raise HTTPException(status_code=404, detail="Позиция не найдена в списке удалённых")
+
+
+# --- Совместимость со старыми эндпоинтами custom-item ---
+
+@router.post("/custom-item")
+def add_custom_door_item(item: AddCustomItemIn, user: dict = Depends(get_optional_user)):
+    """Обратная совместимость со старым эндпоинтом добавления опции."""
+    return add_door_item(
+        AddDoorItemIn(
+            category=item.category,
+            name=item.name,
+            price=item.price,
+            key=item.key,
+            unit=item.unit,
+            desc=item.description,
+        ),
+        user=user
+    )
 
 
 @router.delete("/custom-item/{key}")
 def delete_custom_door_item(key: str):
-    """Удаляет добавленную пользовательскую позицию."""
+    """Обратная совместимость со старым эндпоинтом удаления опции."""
     ovr = load_door_price_overrides()
+    for cat in CATEGORY_METADATA:
+        cat_id = cat["id"]
+        # Ищем в added
+        added = ovr.get("added", {}).get(cat_id, [])
+        if any(it["key"] == key for it in added):
+            return delete_door_item(cat_id, key)
+
     custom_list = ovr.get("custom_items", [])
     filtered = [it for it in custom_list if it["key"] != key]
-    
-    if len(filtered) == len(custom_list):
-        raise HTTPException(status_code=404, detail="Пользовательская позиция не найдена")
-
     ovr["custom_items"] = filtered
     save_door_price_overrides(ovr)
     apply_overrides_to_calculator()
-
     return {"ok": True, "deleted_key": key}
 
 
 @router.post("/reset")
 def reset_door_prices():
-    """Сбрасывает все переопределения цен к заводским значениям из кода."""
+    """Сбрасывает все переопределения цен, названий и добавленных опций к заводским значениям."""
     if os.path.exists(DOOR_PRICES_OVERRIDE_PATH):
         try:
             os.remove(DOOR_PRICES_OVERRIDE_PATH)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Ошибка сброса: {e}")
 
-    # Восстанавливаем дефолтные значения calculator.py
     import importlib
     importlib.reload(calc)
 
-    return {"ok": True, "message": "Цены сброшены к исходным значениям"}
+    return {"ok": True, "message": "Цены и структура сброшены к заводским значениям"}

@@ -449,9 +449,12 @@ export interface DoorPriceItem {
   key: string
   name: string
   price: number
+  price_2p?: number
   unit: string
   desc?: string
+  is_custom?: boolean
   overridden?: boolean
+  name_overridden?: boolean
 }
 
 export interface DoorPriceCategory {
@@ -597,8 +600,24 @@ export const doorPricesApi = {
     const { data } = await api.get<DoorPricesCatalog>('/api/door-prices')
     return data
   },
-  updateCategory: async (category: string, prices: Record<string, number>) => {
-    const { data } = await api.post('/api/door-prices', { category, prices })
+  updateCategory: async (category: string, prices: Record<string, number>, names?: Record<string, string>) => {
+    const { data } = await api.post('/api/door-prices', { category, prices, names })
+    return data
+  },
+  addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string }) => {
+    const { data } = await api.post('/api/door-prices/item', item)
+    return data
+  },
+  editItem: async (item: { category: string; key: string; name: string; price: number; price_2p?: number; unit?: string; desc?: string }) => {
+    const { data } = await api.put('/api/door-prices/item', item)
+    return data
+  },
+  deleteItem: async (category: string, key: string) => {
+    const { data } = await api.delete(`/api/door-prices/item/${category}/${key}`)
+    return data
+  },
+  restoreItem: async (category: string, key: string) => {
+    const { data } = await api.post(`/api/door-prices/item/${category}/${key}/restore`)
     return data
   },
   addCustomItem: async (item: { category: string; key: string; name: string; price: number; unit?: string; description?: string }) => {

@@ -1,1 +1,20 @@
-﻿{}
+{
+  "locks": {
+    "doorlock_1769c": 700.0
+  },
+  "names": {
+    "locks": {
+      "doorlock_1769c": "Doorlock 1769C под раздельную ручку"
+    }
+  },
+  "added": {
+    "locks": [],
+    "extra_solutions": []
+  },
+  "extra_solutions": {
+    "prep_antipanic": 1000.0
+  },
+  "deleted": {
+    "locks": []
+  }
+}
