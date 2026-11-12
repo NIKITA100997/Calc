@@ -1363,8 +1363,53 @@ const [activeTab, setActiveTab] = useState('dimensions')
     : (params.width || 900) - 70
   const leafH = isFramuga ? params.height || 400 : (params.height || 2100) - 50
 
-  const maxGlass1W = isFramuga ? Math.max(150, leaf1W - 200) : Math.max(150, leaf1W - 140)
-  const maxGlass1H = isFramuga ? Math.max(150, leafH - 200) : Math.max(150, leafH - 140)
+  // Границы диапазонов малого стекла с фиксированной ценой (где размер — это максимум диапазона)
+  const smallGlassBounds = useMemo(() => {
+    const t = params.glazing_type
+    if (t === 'pp_small_300x400' || t === 'tech_small_300x400') {
+      return {
+        type: '300x400',
+        maxLonger: 400,
+        maxShorter: 300,
+        label: 'до 400×300 / 300×400 мм',
+        priceDesc: t.startsWith('pp_') ? '3 500 ₽/шт' : '3 000 ₽/шт',
+      }
+    }
+    if (t === 'pp_small_600x400' || t === 'tech_small_600x400') {
+      return {
+        type: '600x400',
+        maxLonger: 600,
+        maxShorter: 400,
+        label: 'до 600×400 / 400×600 мм',
+        priceDesc: t.startsWith('pp_') ? '5 000 ₽/шт' : '3 500 ₽/шт',
+      }
+    }
+    return null
+  }, [params.glazing_type])
+
+  const curGlassMinSide = Math.min(params.glass_width || 0, params.glass_height || 0)
+  const curGlassMaxSide = Math.max(params.glass_width || 0, params.glass_height || 0)
+  const isWithinSmallGlass = useMemo(() => {
+    if (!smallGlassBounds) return true
+    if ((params.glass_width || 0) < 150 || (params.glass_height || 0) < 150) return false
+    return curGlassMinSide <= smallGlassBounds.maxShorter && curGlassMaxSide <= smallGlassBounds.maxLonger
+  }, [smallGlassBounds, curGlassMinSide, curGlassMaxSide, params.glass_width, params.glass_height])
+
+  const maxGlass1W = isFramuga
+    ? (smallGlassBounds
+        ? Math.min(Math.max(150, leaf1W - 200), smallGlassBounds.maxLonger)
+        : Math.max(150, leaf1W - 200))
+    : (smallGlassBounds
+        ? Math.min(Math.max(150, leaf1W - 140), smallGlassBounds.maxLonger)
+        : Math.max(150, leaf1W - 140))
+
+  const maxGlass1H = isFramuga
+    ? (smallGlassBounds
+        ? Math.min(Math.max(150, leafH - 200), smallGlassBounds.maxLonger)
+        : Math.max(150, leafH - 200))
+    : (smallGlassBounds
+        ? Math.min(Math.max(150, leafH - 140), smallGlassBounds.maxLonger)
+        : Math.max(150, leafH - 140))
 
   const sideMargin1 = Math.round((leaf1W - (params.glass_width || 150)) / 2)
   const topBottomMargin1 = Math.round((leafH - (params.glass_height || 150)) / 2)
@@ -1406,6 +1451,38 @@ const [activeTab, setActiveTab] = useState('dimensions')
       }
     }
   }, [isFramuga])
+
+  const handleFramugaGlazingTypeChange = (v: string) => {
+    updateParam('glazing_type', v)
+    if (v === 'none') {
+      updateParam('glass_width', 0)
+      updateParam('glass_height', 0)
+      return
+    }
+    let b: { maxLonger: number; maxShorter: number } | null = null
+    if (v === 'pp_small_300x400' || v === 'tech_small_300x400') {
+      b = { maxLonger: 400, maxShorter: 300 }
+    } else if (v === 'pp_small_600x400' || v === 'tech_small_600x400') {
+      b = { maxLonger: 600, maxShorter: 400 }
+    }
+
+    const curW = params.glass_width || 0
+    const curH = params.glass_height || 0
+    if (b) {
+      const curMin = Math.min(curW, curH)
+      const curMax = Math.max(curW, curH)
+      if (curW < 150 || curH < 150 || curMin > b.maxShorter || curMax > b.maxLonger) {
+        const isHoriz = (params.width || 900) >= (params.height || 400)
+        const targetW = isHoriz ? b.maxLonger : b.maxShorter
+        const targetH = isHoriz ? b.maxShorter : b.maxLonger
+        updateParam('glass_width', Math.min(Math.max(150, leaf1W - 200), targetW))
+        updateParam('glass_height', Math.min(Math.max(150, leafH - 200), targetH))
+      }
+    } else {
+      if (curW < 150) updateParam('glass_width', Math.min(300, Math.max(150, leaf1W - 200)))
+      if (curH < 150) updateParam('glass_height', Math.min(300, Math.max(150, leafH - 200)))
+    }
+  }
 
 
 
@@ -1560,6 +1637,17 @@ const [activeTab, setActiveTab] = useState('dimensions')
         tabKey: 'dimensions',
         ok: Number(params.glass_width) >= 150 && Number(params.glass_height) >= 150 && isMargin1Valid,
       })
+      if (smallGlassBounds) {
+        items.push({
+          key: 'framuga_glass_bounds',
+          label: isWithinSmallGlass
+            ? `Размер стекла в лимите диапазона (${smallGlassBounds.label})`
+            : `Размер стекла (${params.glass_width}×${params.glass_height}) превышает диапазон ${smallGlassBounds.label}!`,
+          tab: 'Параметры фрамуги',
+          tabKey: 'dimensions',
+          ok: isWithinSmallGlass,
+        })
+      }
     } else if (!isFramuga && hasGlazing) {
       items.push({
         key: 'glass_type',
@@ -1577,6 +1665,17 @@ const [activeTab, setActiveTab] = useState('dimensions')
         tabKey: 'glazing',
         ok: Number(params.glass_width) >= 150 && Number(params.glass_height) >= 150 && isMargin1Valid && isMargin2Valid,
       })
+      if (smallGlassBounds) {
+        items.push({
+          key: 'door_glass_bounds',
+          label: isWithinSmallGlass
+            ? `Размер стекла в лимите диапазона (${smallGlassBounds.label})`
+            : `Размер стекла (${params.glass_width}×${params.glass_height}) превышает диапазон ${smallGlassBounds.label}!`,
+          tab: 'Остекление',
+          tabKey: 'glazing',
+          ok: isWithinSmallGlass,
+        })
+      }
       if (isFireDoor) {
         items.push({
           key: 'glass_pct_ei60',
@@ -2924,7 +3023,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                           <Form.Item className={requiredFieldClass('glass_type')} label={requiredLabel('glass_type', 'Предел огнестойкости / Стекло')}>
                             <Select
                               value={params.glazing_type}
-                              onChange={(v) => updateParam('glazing_type', v)}
+                              onChange={(v) => handleFramugaGlazingTypeChange(v)}
                               options={[
                                 { value: 'none', label: '❌ Без стекла (глухое)' },
                                 ...((schema.glazing_pp || []).map((g: any) => ({ value: g.key, label: g.label }))),
@@ -2958,6 +3057,37 @@ const [activeTab, setActiveTab] = useState('dimensions')
                           </Form.Item>
                         </Col>
                       </Row>
+
+                      {/* Индикатор диапазона малого стекла фрамуги */}
+                      {smallGlassBounds && (
+                        <div style={{
+                          marginTop: 2,
+                          marginBottom: 8,
+                          padding: '6px 12px',
+                          borderRadius: 6,
+                          fontSize: 12,
+                          background: isWithinSmallGlass ? '#f0fdf4' : '#fef2f2',
+                          border: `1px solid ${isWithinSmallGlass ? '#86efac' : '#fca5a5'}`,
+                          color: isWithinSmallGlass ? '#166534' : '#991b1b',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                        }}>
+                          <div>
+                            <div>
+                              {isWithinSmallGlass ? '✓' : '⚠️'} <b>Малое стекло ({smallGlassBounds.priceDesc}):</b> размер {smallGlassBounds.label} — это <b>максимальный размер диапазона</b>.
+                            </div>
+                            <div style={{ fontSize: 11, marginTop: 2, color: isWithinSmallGlass ? '#15803d' : '#b91c1c' }}>
+                              {isWithinSmallGlass
+                                ? `Текущий размер ${params.glass_width}×${params.glass_height} мм входит в диапазон (мин. 150×150 мм). Фиксированная цена за штуку.`
+                                : `Размер ${params.glass_width}×${params.glass_height} мм превышает лимит диапазона (${smallGlassBounds.label})! Выберите «ПП малое 600×400» или заказное остекление (за м²).`}
+                            </div>
+                          </div>
+                          <Tag color={isWithinSmallGlass ? 'green' : 'error'} style={{ fontSize: 12, padding: '3px 8px' }}>
+                            {isWithinSmallGlass ? 'В диапазоне (фикс. цена)' : 'Превышение диапазона'}
+                          </Tag>
+                        </div>
+                      )}
 
                       {/* Индикатор отступов от краев фрамуги (правило: отступ ≥ 100 мм со всех сторон) */}
                       <div style={{
@@ -3951,6 +4081,37 @@ const [activeTab, setActiveTab] = useState('dimensions')
                           {isMargin1Valid ? 'Размещается в полотне' : 'Ошибка: не помещается в полотно!'}
                         </span>
                       </div>
+
+                      {/* Индикатор диапазона малого стекла */}
+                      {smallGlassBounds && (
+                        <div style={{
+                          marginTop: 2,
+                          marginBottom: 8,
+                          padding: '6px 12px',
+                          borderRadius: 6,
+                          fontSize: 12,
+                          background: isWithinSmallGlass ? '#f0fdf4' : '#fef2f2',
+                          border: `1px solid ${isWithinSmallGlass ? '#86efac' : '#fca5a5'}`,
+                          color: isWithinSmallGlass ? '#166534' : '#991b1b',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                        }}>
+                          <div>
+                            <div>
+                              {isWithinSmallGlass ? '✓' : '⚠️'} <b>Малое стекло ({smallGlassBounds.priceDesc}):</b> размер {smallGlassBounds.label} — это <b>максимальный размер диапазона</b>.
+                            </div>
+                            <div style={{ fontSize: 11, marginTop: 2, color: isWithinSmallGlass ? '#15803d' : '#b91c1c' }}>
+                              {isWithinSmallGlass
+                                ? `Текущий размер ${params.glass_width}×${params.glass_height} мм входит в диапазон (мин. 150×150 мм). Цена фиксированная за штуку.`
+                                : `Размер ${params.glass_width}×${params.glass_height} мм превышает лимит диапазона (${smallGlassBounds.label})! Выберите «ПП малое 600×400» или заказное остекление (за м²).`}
+                            </div>
+                          </div>
+                          <Tag color={isWithinSmallGlass ? 'green' : 'error'} style={{ fontSize: 12, padding: '3px 8px' }}>
+                            {isWithinSmallGlass ? 'В диапазоне (фикс. цена)' : 'Превышение диапазона'}
+                          </Tag>
+                        </div>
+                      )}
 
                       {/* Индикатор норматива пожарного сертификата EI-60 (остекление ≤ 25%) */}
                       {isFireDoor && (
