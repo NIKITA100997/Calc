@@ -167,8 +167,11 @@ def _classify_legacy_company_rows(cursor):
 @contextmanager
 def get_db_connection():
     """Контекстный менеджер для подключения к БД"""
-    conn = sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     try:
         yield conn
     finally:
@@ -870,6 +873,27 @@ def init_db():
         # Системный администратор может настраивать членство между компаниями.
         # Это не даёт ему доступ к данным другой компании без отдельного членства.
         cursor.execute("UPDATE users SET platform_admin = 1 WHERE username = 'admin'")
+        conn.commit()
+
+        # PRAGMA производительности: WAL-режим, нормальная синхронизация, таймаут 30 сек
+        old_iso = conn.isolation_level
+        conn.isolation_level = None
+        cursor.execute("PRAGMA journal_mode = WAL;")
+        conn.isolation_level = old_iso
+
+        cursor.execute("PRAGMA synchronous = NORMAL;")
+        cursor.execute("PRAGMA busy_timeout = 30000;")
+
+        # Критические индексы для масштабируемости БД при росте до сотен тысяч позиций
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_order_items_company ON order_items(company_code);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_company_stage ON orders(company_code, stage);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_client_id ON orders(client_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_kp_items_kp_id ON kp_items(kp_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_stage_history_order ON order_stage_history(order_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_kp_id ON documents(kp_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_client_id ON documents(client_id);")
+
         conn.commit()
     init_company_access()
     init_base_prices()
