@@ -94,6 +94,10 @@ interface BlueprintProps {
 
   g2Same?: boolean
 
+  onSelectSection?: (section: 'dimensions' | 'finishing' | 'glazing' | 'hardware' | 'base_items') => void
+
+  activeTab?: string
+
 }
 
 const RAL_HEX_MAP: Record<string, string> = {
@@ -160,6 +164,10 @@ function DoorBlueprint({
   g2Same = true,
 
   isFramuga = false,
+
+  onSelectSection,
+
+  activeTab,
 
 }: BlueprintProps) {
 
@@ -425,183 +433,113 @@ function DoorBlueprint({
 
       >
 
-        {/* Стрелки габаритов */}
-
-        <g stroke="#94a3b8" strokeWidth={1} fill="none">
-
-          {/* Ширина верх */}
-
-          <line x1={pad} y1={pad - 6} x2={pad + boxW} y2={pad - 6} />
-
-          <line x1={pad} y1={pad - 10} x2={pad} y2={pad - 2} />
-
-          <line x1={pad + boxW} y1={pad - 10} x2={pad + boxW} y2={pad - 2} />
-
-          {/* Высота бок */}
-
-          <line x1={pad - 6} y1={pad} x2={pad - 6} y2={pad + boxH + framugaH} />
-
-          <line x1={pad - 10} y1={pad} x2={pad - 2} y2={pad} />
-
-          <line x1={pad - 10} y1={pad + boxH + framugaH} x2={pad - 2} y2={pad + boxH + framugaH} />
-
+        {/* Стрелки габаритов (Интерактивно) */}
+        <g
+          style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
+          onClick={() => onSelectSection?.('dimensions')}
+          opacity={activeTab === 'dimensions' ? 1 : 0.85}
+        >
+          <title>📐 Габариты изделия: клик для изменения ширины и высоты</title>
+          <g stroke={activeTab === 'dimensions' ? '#2563eb' : '#94a3b8'} strokeWidth={activeTab === 'dimensions' ? 1.5 : 1} fill="none">
+            {/* Ширина верх */}
+            <line x1={pad} y1={pad - 6} x2={pad + boxW} y2={pad - 6} />
+            <line x1={pad} y1={pad - 10} x2={pad} y2={pad - 2} />
+            <line x1={pad + boxW} y1={pad - 10} x2={pad + boxW} y2={pad - 2} />
+            {/* Высота бок */}
+            <line x1={pad - 6} y1={pad} x2={pad - 6} y2={pad + boxH + framugaH} />
+            <line x1={pad - 10} y1={pad} x2={pad - 2} y2={pad} />
+            <line x1={pad - 10} y1={pad + boxH + framugaH} x2={pad - 2} y2={pad + boxH + framugaH} />
+          </g>
+          <text x={pad + boxW / 2} y={pad - 9} fill={activeTab === 'dimensions' ? '#2563eb' : '#64748b'} fontSize={9} textAnchor="middle" fontWeight={activeTab === 'dimensions' ? 'bold' : 'normal'}>{width} мм</text>
+          <text
+            x={pad - 9}
+            y={pad + (boxH + framugaH) / 2}
+            fill={activeTab === 'dimensions' ? '#2563eb' : '#64748b'}
+            fontSize={9}
+            textAnchor="middle"
+            fontWeight={activeTab === 'dimensions' ? 'bold' : 'normal'}
+            transform={`rotate(-90 ${pad - 9} ${pad + (boxH + framugaH) / 2})`}
+          >
+            {totalPhysicalH} мм
+          </text>
         </g>
 
-        <text x={pad + boxW / 2} y={pad - 9} fill="#64748b" fontSize={9} textAnchor="middle">{width} мм</text>
-
-        <text
-
-          x={pad - 9}
-
-          y={pad + (boxH + framugaH) / 2}
-
-          fill="#64748b"
-
-          fontSize={9}
-
-          textAnchor="middle"
-
-          transform={`rotate(-90 ${pad - 9} ${pad + (boxH + framugaH) / 2})`}
-
-        >
-
-          {totalPhysicalH} мм
-
-        </text>
-
-
-
         {/* Фрамуга над дверью (если выбрана) */}
-
         {hasFramuga && (
-
-          <g>
-
+          <g
+            style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
+            onClick={() => onSelectSection?.('dimensions')}
+          >
+            <title>📐 Фрамуга: клик для настройки высоты и остекления</title>
             <rect
-
               x={pad}
-
               y={pad}
-
               width={boxW}
-
               height={framugaH}
-
               fill="#94a3b8"
-
               stroke="#334155"
-
               strokeWidth={1.5}
-
             />
-
             {framugaType === 'with_glass' && (
-
               <rect
-
                 x={pad + 8}
-
                 y={pad + 6}
-
                 width={boxW - 16}
-
                 height={Math.max(10, framugaH - 12)}
-
                 fill="#bae0ff"
-
                 stroke="#0958d9"
-
                 strokeWidth={1}
-
                 rx={1}
-
               />
-
             )}
-
             <text x={pad + boxW / 2} y={pad + framugaH / 2 + 3} fill="#ffffff" fontSize={8} textAnchor="middle">
-
               Фрамуга {framugaHeight} мм
-
             </text>
-
           </g>
-
         )}
-
-
 
         {/* Коробка двери (внешний контур) */}
-
         <rect
-
           x={pad}
-
           y={pad + framugaH}
-
           width={boxW}
-
           height={boxH}
-
           fill="#cbd5e1"
-
           stroke="#475569"
-
           strokeWidth={2}
-
           rx={2}
-
         />
 
-
-
-        {/* Створка 1 (основная / рабочая) */}
-
-        <rect
-
-          x={pad + 4}
-
-          y={pad + framugaH + 4}
-
-          width={isDouble ? workW : leafW}
-
-          height={leafH}
-
-          fill={leafColor}
-
-          stroke="#334155"
-
-          strokeWidth={1.5}
-
-        />
-
-
-
-        {/* Створка 2 (притворная для двупольной) */}
-
-        {isDouble && secW > 0 && (
-
+        {/* Створки полотна (Интерактивно -> вкладка Покрытие и наличники) */}
+        <g
+          style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
+          onClick={() => onSelectSection?.('finishing')}
+        >
+          <title>🎨 Полотно: клик для смены цвета RAL ({colorRal}) и наличников</title>
+          {/* Створка 1 (основная / рабочая) */}
           <rect
-
-            x={pad + 4 + workW}
-
+            x={pad + 4}
             y={pad + framugaH + 4}
-
-            width={secW}
-
+            width={isDouble ? workW : leafW}
             height={leafH}
-
             fill={leafColor}
-
-            stroke="#334155"
-
-            strokeWidth={1.5}
-
-            strokeDasharray="2,2"
-
+            stroke={activeTab === 'finishing' ? '#2563eb' : '#334155'}
+            strokeWidth={activeTab === 'finishing' ? 2 : 1.5}
           />
-
-        )}
+          {/* Створка 2 (притворная для двупольной) */}
+          {isDouble && secW > 0 && (
+            <rect
+              x={pad + 4 + workW}
+              y={pad + framugaH + 4}
+              width={secW}
+              height={leafH}
+              fill={leafColor}
+              stroke={activeTab === 'finishing' ? '#2563eb' : '#334155'}
+              strokeWidth={activeTab === 'finishing' ? 2 : 1.5}
+              strokeDasharray="2,2"
+            />
+          )}
+        </g>
 
 
 
@@ -667,57 +605,50 @@ function DoorBlueprint({
 
 
 
-        {/* Ручка и замок */}
-
+        {/* Ручка, замок и петли (Интерактивно -> Фурнитура и замки) */}
         {(() => {
-
           const handleY = pad + framugaH + leafH * 0.52
-
           const handleX = isRight ? pad + 12 : pad + (isDouble ? workW : leafW) - 12
-
           return (
-
-            <g>
-
-              <circle cx={handleX} cy={handleY} r={3} fill="#0f172a" />
-
-              <line
-
-                x1={handleX}
-
-                y1={handleY}
-
-                x2={isRight ? handleX + 9 : handleX - 9}
-
-                y2={handleY}
-
-                stroke="#0f172a"
-
-                strokeWidth={2}
-
-                strokeLinecap="round"
-
+            <g
+              style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
+              onClick={() => onSelectSection?.('hardware')}
+            >
+              <title>🔐 Замок и ручка: клик для выбора фурнитуры</title>
+              <circle
+                cx={handleX}
+                cy={handleY}
+                r={4}
+                fill={activeTab === 'hardware' ? '#2563eb' : '#0f172a'}
               />
-
+              <line
+                x1={handleX}
+                y1={handleY}
+                x2={isRight ? handleX + 9 : handleX - 9}
+                y2={handleY}
+                stroke={activeTab === 'hardware' ? '#2563eb' : '#0f172a'}
+                strokeWidth={2.5}
+                strokeLinecap="round"
+              />
             </g>
-
           )
-
         })()}
 
-
-
-        {/* Остекление створки 1 (основная / рабочая) */}
+        {/* Остекление створки 1 (Интерактивно -> Остекление) */}
         {showGlass && (
-          <g>
+          <g
+            style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
+            onClick={() => onSelectSection?.('glazing')}
+          >
+            <title>🪟 Стеклопакет: клик для изменения размеров и типа стекла</title>
             <rect
               x={pad + 4 + (workW - gW) / 2}
               y={pad + framugaH + 16}
               width={gW}
               height={gH}
               fill="#bae0ff"
-              stroke="#0958d9"
-              strokeWidth={1.5}
+              stroke={activeTab === 'glazing' ? '#2563eb' : '#0958d9'}
+              strokeWidth={activeTab === 'glazing' ? 2.5 : 1.5}
               rx={glazingType === 'pp_round_d400' ? gW / 2 : 2}
             />
             <text
@@ -735,15 +666,19 @@ function DoorBlueprint({
 
         {/* Остекление створки 2 (притворная / нерабочая створка двупольной двери) */}
         {isDouble && showGlass2 && (
-          <g>
+          <g
+            style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
+            onClick={() => onSelectSection?.('glazing')}
+          >
+            <title>🪟 Стеклопакет створки 2: клик для настройки</title>
             <rect
               x={pad + 4 + workW + (secW - g2W) / 2}
               y={pad + framugaH + 16}
               width={g2W}
               height={g2H}
               fill="#bae0ff"
-              stroke="#0958d9"
-              strokeWidth={1.5}
+              stroke={activeTab === 'glazing' ? '#2563eb' : '#0958d9'}
+              strokeWidth={activeTab === 'glazing' ? 2.5 : 1.5}
               rx={glazing2Type === 'pp_round_d400' ? g2W / 2 : 2}
             />
             <text
@@ -759,105 +694,109 @@ function DoorBlueprint({
           </g>
         )}
 
-
-
         {/* Вент. решётка (если включена) */}
-
         {hasVent && (
-
-          <g>
-
+          <g
+            style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
+            onClick={() => onSelectSection?.('dimensions')}
+          >
+            <title>🌬 Вентрешётка: клик для настройки габаритов и привязки</title>
             <rect
-
               x={vX}
-
               y={vY}
-
               width={vW}
-
               height={vH}
-
               fill="#334155"
-
-              stroke="#0f172a"
-
-              strokeWidth={1}
-
+              stroke={activeTab === 'dimensions' ? '#2563eb' : '#0f172a'}
+              strokeWidth={1.5}
               rx={1}
-
             />
-
             {/* Ламели жалюзи */}
-
             {Array.from({ length: 3 }).map((_, li) => (
-
               <line
-
                 key={li}
-
                 x1={vX + 2}
-
                 y1={vY + 2 + (li * (vH - 4)) / 2}
-
                 x2={vX + vW - 2}
-
                 y2={vY + 2 + (li * (vH - 4)) / 2}
-
                 stroke="#94a3b8"
-
                 strokeWidth={1}
-
               />
-
             ))}
-
             <text
-
               x={vX + vW / 2}
-
               y={vY + vH / 2 + 3}
-
               fill="#ffffff"
-
               fontSize={7}
-
               textAnchor="middle"
-
               fontWeight="bold"
-
             >
-
               {ventWidth || 300}×{ventHeight || 150}
-
             </text>
-
             <text
-
               x={vX + vW / 2}
-
               y={vY - 3}
-
               fill="#475569"
-
               fontSize={7}
-
               textAnchor="middle"
-
               fontWeight="600"
-
             >
-
               Вент ({ventPosBottom} мм от низа)
-
             </text>
-
           </g>
-
         )}
-
       </svg>
 
-
+      {/* Интерактивные быстрые вкладки-подсказки под чертежом */}
+      {onSelectSection && !isFramuga && (
+        <div style={{
+          marginTop: 8,
+          padding: '6px 8px',
+          background: '#eff6ff',
+          border: '1px dashed #93c5fd',
+          borderRadius: 6,
+          width: '100%',
+          textAlign: 'center',
+          fontSize: 10,
+          color: '#1d4ed8',
+        }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            ⚡ Кликните на чертёж или выберите раздел:
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, justifyContent: 'center' }}>
+            <Tag
+              color={activeTab === 'dimensions' ? 'blue' : 'default'}
+              style={{ cursor: 'pointer', margin: 0, fontSize: 10 }}
+              onClick={() => onSelectSection('dimensions')}
+            >
+              📐 Размеры
+            </Tag>
+            <Tag
+              color={activeTab === 'finishing' ? 'blue' : 'default'}
+              style={{ cursor: 'pointer', margin: 0, fontSize: 10 }}
+              onClick={() => onSelectSection('finishing')}
+            >
+              🎨 Цвет RAL
+            </Tag>
+            {hasGlazing && (
+              <Tag
+                color={activeTab === 'glazing' ? 'blue' : 'default'}
+                style={{ cursor: 'pointer', margin: 0, fontSize: 10 }}
+                onClick={() => onSelectSection('glazing')}
+              >
+                🪟 Стекло
+              </Tag>
+            )}
+            <Tag
+              color={activeTab === 'hardware' ? 'blue' : 'default'}
+              style={{ cursor: 'pointer', margin: 0, fontSize: 10 }}
+              onClick={() => onSelectSection('hardware')}
+            >
+              🔐 Фурнитура
+            </Tag>
+          </div>
+        </div>
+      )}
 
       {/* Быстрые параметры чертежа */}
 
@@ -1157,49 +1096,35 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       setSchema(data)
 
-      setParams({
-
+      const initialParams: Record<string, any> = {
         ...data.default_params,
-
         width: undefined,
-
         height: undefined,
-
         working_leaf_width: undefined,
-
         opening: null,
-
         opening_side: null,
-
         box_metal_thickness: null,
-
         leaf_metal_thickness: null,
-
         metal_thickness: null,
-
         paint_type: null,
-
         color_ral: '',
-
         threshold: null,
-
         lock: null,
-
         handle: null,
-
         cylinder: null,
-
         with_nalichnik: false,
-
         nalichnik_width_zamkovaya: 0,
-
         nalichnik_width_verhniy: 0,
-
         nalichnik_width_petlevaya: 0,
-
         nalichnik_width_nizhniy: 0,
-
-      })
+      }
+      if (searchParams.get('variant') === 'framuga' || searchParams.get('class') === 'framuga') {
+        initialParams.pp_class = 'framuga'
+        initialParams.pp_variant = 'framuga_blind'
+        initialParams.width = 900
+        initialParams.height = 400
+      }
+      setParams(initialParams)
 
     } catch (e: any) {
 
@@ -5469,6 +5394,8 @@ const [activeTab, setActiveTab] = useState('dimensions')
                     glass2Width={params._g2_same ? params.glass_width : (params.glass2_width || params.glass_width || 300)}
                     glass2Height={params._g2_same ? params.glass_height : (params.glass2_height || params.glass_height || 500)}
                     g2Same={params._g2_same ?? true}
+                    onSelectSection={(sec) => setActiveTab(sec)}
+                    activeTab={activeTab}
                   />
                 </div>
 

@@ -268,3 +268,62 @@ def export_excel_schedule(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
+
+
+@router.get("/shop-monitor")
+def get_shop_monitor_data(user: dict = Depends(get_current_user)):
+    """Возвращает сгруппированные заказы и позиции для цехового терминала/монитора."""
+    with db.get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT o.id, o.title, o.stage, o.invoice_num, o.contract_num,
+                   o.launch_date, o.ready_date, o.ship_date, o.starting_shield_num,
+                   COALESCE(NULLIF(o.client_name, ''), c.name, 'Без клиента') as client_name
+            FROM orders o
+            LEFT JOIN clients c ON o.client_id = c.id AND c.company_code = 'fire_doors'
+            WHERE o.company_code = 'fire_doors'
+              AND o.archived_at IS NULL
+              AND o.stage IN ('approved', 'in_production', 'ready')
+            ORDER BY 
+              CASE o.stage 
+                WHEN 'in_production' THEN 1 
+                WHEN 'approved' THEN 2 
+                WHEN 'ready' THEN 3 
+                ELSE 4 
+              END,
+              COALESCE(o.ready_date, '9999-99-99') ASC,
+              o.id DESC
+        ''')
+        orders = [dict(r) for r in cursor.fetchall()]
+
+        if not orders:
+            return {"ok": True, "orders": []}
+
+        order_ids = [o["id"] for o in orders]
+        placeholders = ",".join("?" * len(order_ids))
+        cursor.execute(f'''
+            SELECT oi.id, oi.order_id, oi.item_number, oi.door_description,
+                   oi.client_marking, oi.width, oi.height, oi.panels, oi.quantity,
+                   oi.params_json
+            FROM order_items oi
+            WHERE oi.order_id IN ({placeholders})
+              AND oi.company_code = 'fire_doors'
+            ORDER BY oi.order_id, oi.item_number ASC
+        ''', order_ids)
+
+        items_by_order = {}
+        for r in cursor.fetchall():
+            row_dict = dict(r)
+            try:
+                row_dict["params"] = json.loads(row_dict.get("params_json") or "{}")
+            except Exception:
+                row_dict["params"] = {}
+            row_dict.pop("params_json", None)
+            items_by_order.setdefault(row_dict["order_id"], []).append(row_dict)
+
+        for o in orders:
+            o["items"] = items_by_order.get(o["id"], [])
+            o["total_doors"] = sum(it.get("quantity", 0) for it in o["items"])
+
+        return {"ok": True, "orders": orders}
+

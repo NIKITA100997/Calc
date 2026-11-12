@@ -1,0 +1,508 @@
+import { useState, useEffect, useCallback, useMemo } from 'react'
+import {
+  Card,
+  Tag,
+  Button,
+  Input,
+  Space,
+  Spin,
+  Switch,
+  message,
+  Popconfirm,
+  Segmented,
+  Empty,
+} from 'antd'
+import {
+  ReloadOutlined,
+  FileExcelOutlined,
+  TagOutlined,
+} from '@ant-design/icons'
+import { api } from '../api'
+import LabelPrintModal from '../components/LabelPrintModal'
+
+const RAL_HEX: Record<string, string> = {
+  '7035': '#d2d6d9',
+  '7040': '#9da3a6',
+  '7024': '#474a51',
+  '7016': '#383e42',
+  '9005': '#2c2d30',
+  '8017': '#4a2f26',
+  '9016': '#f4f5f5',
+  '9006': '#a5a8a6',
+  '5005': '#1b4f72',
+  '3000': '#922b21',
+}
+
+interface MonitorOrderItem {
+  id: number
+  order_id: number
+  item_number: number
+  door_description: string
+  client_marking?: string
+  width: number
+  height: number
+  panels: number
+  quantity: number
+  params: Record<string, any>
+}
+
+interface MonitorOrder {
+  id: number
+  title: string
+  stage: 'approved' | 'in_production' | 'ready' | 'shipped'
+  invoice_num?: string
+  contract_num?: string
+  launch_date?: string
+  ready_date?: string
+  ship_date?: string
+  starting_shield_num?: number
+  client_name: string
+  items: MonitorOrderItem[]
+  total_doors: number
+}
+
+const STAGE_CONFIG: Record<string, { label: string; color: string; nextLabel?: string; nextStage?: string }> = {
+  approved: {
+    label: 'Согласован (в очереди)',
+    color: 'orange',
+    nextLabel: '🚀 Запустить в работу',
+    nextStage: 'in_production',
+  },
+  in_production: {
+    label: 'В производстве (цех)',
+    color: 'blue',
+    nextLabel: '✅ Готово к отгрузке',
+    nextStage: 'ready',
+  },
+  ready: {
+    label: 'Готово к отгрузке',
+    color: 'green',
+    nextLabel: '🚚 Отгрузить заказ',
+    nextStage: 'shipped',
+  },
+}
+
+export default function ProductionMonitorPage() {
+  const [orders, setOrders] = useState<MonitorOrder[]>([])
+  const [loading, setLoading] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [stageFilter, setStageFilter] = useState<string>('all')
+  const [autoRefresh, setAutoRefresh] = useState(true)
+  const [refreshCountdown, setRefreshCountdown] = useState(30)
+  const [advancingOrderId, setAdvancingOrderId] = useState<number | null>(null)
+  const [labelModalData, setLabelModalData] = useState<{ open: boolean; orderId?: number; item?: any; isBatch?: boolean }>({ open: false })
+
+  const loadData = useCallback(async () => {
+    try {
+      setLoading(true)
+      const { data } = await api.get('/api/planning/shop-monitor')
+      if (data.ok) {
+        setOrders(data.orders || [])
+      }
+    } catch (e: any) {
+      console.error('Ошибка загрузки данных монитора цеха:', e)
+      message.error(e?.response?.data?.detail || 'Не удалось обновить данные цеха')
+    } finally {
+      setLoading(false)
+      setRefreshCountdown(30)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadData()
+  }, [loadData])
+
+  // Автообновление каждые 30 секунд
+  useEffect(() => {
+    if (!autoRefresh) return
+    const interval = setInterval(() => {
+      setRefreshCountdown((prev) => {
+        if (prev <= 1) {
+          loadData()
+          return 30
+        }
+        return prev - 1
+      })
+    }, 1000)
+    return () => clearInterval(interval)
+  }, [autoRefresh, loadData])
+
+  const handleAdvanceStage = async (orderId: number, nextStage: string) => {
+    try {
+      setAdvancingOrderId(orderId)
+      await api.put(`/api/orders/${orderId}`, { stage: nextStage })
+      message.success(`Заказ #${orderId} переведён на этап: «${STAGE_CONFIG[nextStage]?.label || nextStage}»`)
+      await loadData()
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || 'Ошибка обновления этапа заказа')
+    } finally {
+      setAdvancingOrderId(null)
+    }
+  }
+
+  const handleDownloadNaryads = async (orderId: number) => {
+    try {
+      const res = await api.get(`/api/naryad/export-zip/${orderId}`, { responseType: 'blob' })
+      const blob = new Blob([res.data], { type: 'application/zip' })
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `naryady_order_${orderId}.zip`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      window.URL.revokeObjectURL(url)
+      message.success(`Наряды заказа #${orderId} скачаны`)
+    } catch (e: any) {
+      message.error('Ошибка скачивания нарядов')
+    }
+  }
+
+  const filteredOrders = useMemo(() => {
+    let res = orders
+    if (stageFilter !== 'all') {
+      res = res.filter((o) => o.stage === stageFilter)
+    }
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return res
+
+    return res.filter((o) => {
+      if (String(o.id).includes(q)) return true
+      if (o.title?.toLowerCase().includes(q)) return true
+      if (o.client_name?.toLowerCase().includes(q)) return true
+      if (o.invoice_num?.toLowerCase().includes(q)) return true
+      return o.items.some((it) => {
+        const dimStr = `${it.height}x${it.width}`
+        const ral = String(it.params?.color_ral || '')
+        return dimStr.includes(q) || ral.includes(q) || it.door_description?.toLowerCase().includes(q) || it.client_marking?.toLowerCase().includes(q)
+      })
+    })
+  }, [orders, stageFilter, searchQuery])
+
+  const totalActiveDoors = useMemo(() => {
+    return filteredOrders.reduce((sum, o) => sum + (o.total_doors || 0), 0)
+  }, [filteredOrders])
+
+  return (
+    <div style={{ padding: '16px 20px', minHeight: '100vh', background: '#0f172a', color: '#f8fafc' }}>
+      {/* Верхняя панель управления монитором цеха */}
+      <div style={{
+        background: '#1e293b',
+        borderRadius: 12,
+        padding: '14px 20px',
+        marginBottom: 16,
+        border: '1px solid #334155',
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: 14,
+        alignItems: 'center',
+        justifyContent: 'space-between',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div style={{
+            background: '#2563eb',
+            borderRadius: 8,
+            width: 42,
+            height: 42,
+            display: 'grid',
+            placeItems: 'center',
+            fontSize: 22,
+          }}>
+            🏭
+          </div>
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span>Цеховой монитор производства</span>
+              <Tag color="cyan" style={{ margin: 0, fontWeight: 700 }}>
+                {filteredOrders.length} заказов · {totalActiveDoors} дверей
+              </Tag>
+            </div>
+            <div style={{ fontSize: 12, color: '#94a3b8' }}>
+              Крупный сенсорный экран для мастеров цеха: габариты, цвета RAL, стеклопакеты и смена этапов в 1 клик
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+          <Input
+            placeholder="🔍 Поиск: заказ, счёт, клиент, 2100x900..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            allowClear
+            style={{ width: 280, background: '#0f172a', borderColor: '#475569', color: '#f8fafc' }}
+          />
+
+          <Segmented
+            value={stageFilter}
+            onChange={(v) => setStageFilter(String(v))}
+            options={[
+              { label: 'Все в цехе', value: 'all' },
+              { label: '🏭 В производстве', value: 'in_production' },
+              { label: '⏳ В очереди', value: 'approved' },
+              { label: '✅ Готово', value: 'ready' },
+            ]}
+            style={{ background: '#0f172a' }}
+          />
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#0f172a', padding: '4px 10px', borderRadius: 6, border: '1px solid #334155' }}>
+            <span style={{ fontSize: 12, color: '#94a3b8' }}>Авто {refreshCountdown}с</span>
+            <Switch
+              size="small"
+              checked={autoRefresh}
+              onChange={setAutoRefresh}
+            />
+          </div>
+
+          <Button
+            type="primary"
+            icon={<ReloadOutlined spin={loading} />}
+            onClick={loadData}
+            style={{ background: '#3b82f6', borderColor: '#3b82f6', fontWeight: 600 }}
+          >
+            Обновить
+          </Button>
+        </div>
+      </div>
+
+      {/* Список карточек заказов цеха */}
+      {loading && orders.length === 0 ? (
+        <div style={{ textAlign: 'center', padding: '100px 0' }}>
+          <Spin size="large" tip="Загрузка очереди производства..." />
+        </div>
+      ) : filteredOrders.length === 0 ? (
+        <Card style={{ background: '#1e293b', borderColor: '#334155', textAlign: 'center', padding: '60px 0' }}>
+          <Empty description={<span style={{ color: '#94a3b8' }}>Нет заказов в выбранном статусе цеха</span>} />
+        </Card>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {filteredOrders.map((order) => {
+            const stageCfg = STAGE_CONFIG[order.stage] || { label: order.stage, color: 'default' }
+            const isUrgent = order.ready_date && new Date(order.ready_date) <= new Date(Date.now() + 86400000 * 2)
+
+            return (
+              <div
+                key={order.id}
+                style={{
+                  background: '#1e293b',
+                  borderRadius: 12,
+                  border: isUrgent ? '2px solid #ef4444' : '1px solid #334155',
+                  boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.3)',
+                  overflow: 'hidden',
+                }}
+              >
+                {/* Шапка карточки заказа */}
+                <div style={{
+                  padding: '12px 18px',
+                  background: '#0f172a',
+                  borderBottom: '1px solid #334155',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 18, fontWeight: 800, color: '#38bdf8' }}>
+                      #{order.id}
+                    </span>
+                    <span style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+                      {order.title || 'Без названия'}
+                    </span>
+                    <Tag color="cyan" style={{ fontSize: 12, fontWeight: 600 }}>
+                      👤 {order.client_name}
+                    </Tag>
+                    {order.invoice_num && (
+                      <Tag color="geekblue" style={{ fontSize: 12 }}>
+                        Счёт №{order.invoice_num}
+                      </Tag>
+                    )}
+                    {order.starting_shield_num && (
+                      <Tag color="gold" style={{ fontSize: 12, fontWeight: 700 }}>
+                        🏷️ Шильды с № {order.starting_shield_num}
+                      </Tag>
+                    )}
+                    <Tag color={stageCfg.color} style={{ fontSize: 12, fontWeight: 700, padding: '2px 8px' }}>
+                      {stageCfg.label}
+                    </Tag>
+                  </div>
+
+                  {/* Даты и Сроки */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12, color: '#94a3b8' }}>
+                    {order.launch_date && <span>Запуск: <b style={{ color: '#f8fafc' }}>{order.launch_date}</b></span>}
+                    {order.ready_date && (
+                      <span style={{ color: isUrgent ? '#f87171' : '#f8fafc' }}>
+                        📅 Готовность: <b style={{ fontSize: 13 }}>{order.ready_date}</b> {isUrgent && '🔥 СРОЧНО!'}
+                      </span>
+                    )}
+                    {order.ship_date && <span>Отгрузка: <b style={{ color: '#f8fafc' }}>{order.ship_date}</b></span>}
+                  </div>
+                </div>
+
+                {/* Таблица/Сетка дверей в этом заказе */}
+                <div style={{ padding: '14px 18px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: 12 }}>
+                    {order.items.map((it) => {
+                      const ral = String(it.params?.color_ral || '7035').replace(/[^\d]/g, '')
+                      const hexColor = RAL_HEX[ral] || '#94a3b8'
+                      const isFramuga = it.params?.pp_class === 'framuga'
+                      const hasGlass = it.params?.has_glazing || (it.params?.glass_width && it.params?.glass_height)
+                      const glassText = hasGlass ? `${it.params.glass_width || 300}×${it.params.glass_height || 500} мм` : 'Глухая'
+                      const lockName = it.params?.lock ? String(it.params.lock).replace(/_/g, ' ') : 'Стандарт'
+
+                      return (
+                        <div
+                          key={it.id}
+                          style={{
+                            background: '#0f172a',
+                            borderRadius: 8,
+                            padding: '12px 14px',
+                            border: '1px solid #334155',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>#{it.item_number}</span>
+                              <span style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc' }}>
+                                {isFramuga ? '🪟 Фрамуга' : (it.panels === 2 ? '🚪 2-польная' : '🚪 1-польная')}
+                              </span>
+                            </div>
+                            <Tag color="magenta" style={{ fontSize: 14, fontWeight: 800, padding: '2px 8px', margin: 0 }}>
+                              {it.quantity} шт.
+                            </Tag>
+                          </div>
+
+                          {/* Габариты крупным шрифтом */}
+                          <div style={{
+                            fontSize: 20,
+                            fontWeight: 800,
+                            color: '#38bdf8',
+                            letterSpacing: 0.5,
+                            margin: '4px 0',
+                          }}>
+                            {it.height} × {it.width} мм
+                          </div>
+
+                          {/* Спецификация: цвет, стекло, фурнитура */}
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                            {/* Плашка RAL с реальным цветом */}
+                            <div style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              padding: '2px 8px',
+                              borderRadius: 4,
+                              background: '#1e293b',
+                              border: '1px solid #475569',
+                              fontSize: 11,
+                              fontWeight: 600,
+                            }}>
+                              <span style={{ width: 12, height: 12, borderRadius: 2, background: hexColor, display: 'inline-block', border: '1px solid #cbd5e1' }} />
+                              <span>RAL {it.params?.color_ral || '7035'}</span>
+                            </div>
+
+                            {/* Остекление */}
+                            {hasGlass ? (
+                              <Tag color="cyan" style={{ fontSize: 11, fontWeight: 600, margin: 0 }}>
+                                🪟 {glassText}
+                              </Tag>
+                            ) : (
+                              <Tag style={{ fontSize: 11, color: '#94a3b8', margin: 0 }}>Глухая</Tag>
+                            )}
+
+                            {/* Замок */}
+                            {!isFramuga && (
+                              <Tag color="geekblue" style={{ fontSize: 11, margin: 0 }}>
+                                🔐 {lockName}
+                              </Tag>
+                            )}
+                          </div>
+
+                          {/* Примечание или маркировка клиента */}
+                          {it.client_marking && (
+                            <div style={{ fontSize: 11, color: '#cbd5e1', background: '#1e293b', padding: '3px 6px', borderRadius: 4, marginTop: 4 }}>
+                              🏷️ Маркировка: <b>{it.client_marking}</b>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Нижняя панель действий цеха */}
+                <div style={{
+                  padding: '10px 18px',
+                  background: '#0f172a',
+                  borderTop: '1px solid #334155',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}>
+                  <Space wrap size={8}>
+                    <Button
+                      size="middle"
+                      icon={<FileExcelOutlined style={{ color: '#22c55e' }} />}
+                      onClick={() => handleDownloadNaryads(order.id)}
+                      style={{ background: '#1e293b', borderColor: '#475569', color: '#f8fafc', fontWeight: 600 }}
+                    >
+                      📋 Скачать наряды (.zip)
+                    </Button>
+                    <Button
+                      size="middle"
+                      icon={<TagOutlined style={{ color: '#f59e0b' }} />}
+                      onClick={() => setLabelModalData({ open: true, orderId: order.id, item: order.items[0], isBatch: true })}
+                      style={{ background: '#1e293b', borderColor: '#475569', color: '#f8fafc', fontWeight: 600 }}
+                    >
+                      🏷️ Печать этикеток Godex
+                    </Button>
+                  </Space>
+
+                  {/* Кнопка продвижения стадии в 1 клик */}
+                  {stageCfg.nextStage && (
+                    <Popconfirm
+                      title={`Перевести заказ #${order.id} на этап «${STAGE_CONFIG[stageCfg.nextStage]?.label}»?`}
+                      onConfirm={() => handleAdvanceStage(order.id, stageCfg.nextStage!)}
+                      okText="Да, перевести"
+                      cancelText="Отмена"
+                    >
+                      <Button
+                        type="primary"
+                        size="large"
+                        loading={advancingOrderId === order.id}
+                        style={{
+                          background: stageCfg.nextStage === 'ready' ? '#16a34a' : stageCfg.nextStage === 'shipped' ? '#0284c7' : '#2563eb',
+                          borderColor: 'transparent',
+                          fontWeight: 700,
+                          fontSize: 14,
+                          height: 40,
+                        }}
+                      >
+                        {stageCfg.nextLabel}
+                      </Button>
+                    </Popconfirm>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Модальное окно печати этикеток */}
+      <LabelPrintModal
+        open={labelModalData.open}
+        onClose={() => setLabelModalData({ open: false })}
+        orderId={labelModalData.orderId}
+        params={labelModalData.item?.params}
+        doorDescription={labelModalData.item?.door_description}
+        clientMarking={labelModalData.item?.client_marking}
+        isBatch={labelModalData.isBatch}
+      />
+    </div>
+  )
+}

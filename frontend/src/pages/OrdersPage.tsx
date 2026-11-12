@@ -828,6 +828,9 @@ export default function OrdersPage() {
 
   const totalDoors = orderItems.reduce((acc, it) => acc + (it.quantity || 1), 0)
   const totalAmount = orderItems.reduce((acc, it) => acc + ((it.unit_price || 0) * (it.quantity || 1)), 0)
+  const totalCost = orderItems.reduce((acc, it) => acc + ((it.unit_cost || 0) * (it.quantity || 1)), 0)
+  const marginRub = totalAmount - totalCost
+  const marginPercent = totalAmount > 0 ? ((marginRub / totalAmount) * 100).toFixed(1) : '0.0'
   const isApproved = selectedOrder && ['in_production', 'ready', 'shipped'].includes(selectedOrder.stage)
   const nextStage: Record<string, { stage: string; label: string }> = {
     new: { stage: 'kp_sent', label: 'Отметить КП отправленным' },
@@ -1168,26 +1171,56 @@ export default function OrdersPage() {
               </div>
             </Card>
 
-            {/* Панель сводки */}
-            <Row gutter={12}>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic title="Контрагент" value={selectedOrder.client_display_name || 'Не указан'} styles={{ content: { fontSize: 14 } }} />
+            {/* Панель сводки и финансовые KPI заказа */}
+            <Row gutter={[10, 10]}>
+              <Col xs={24} sm={12} md={5}>
+                <Card size="small" style={{ height: '100%' }}>
+                  <Statistic
+                    title="Контрагент / Счёт"
+                    value={selectedOrder.client_display_name || 'Не указан'}
+                    styles={{ content: { fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }}
+                    suffix={<span style={{ fontSize: 11, color: '#64748b' }}>({selectedOrder.invoice_num ? `Счёт №${selectedOrder.invoice_num}` : 'без счёта'})</span>}
+                  />
                 </Card>
               </Col>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic title="Всего дверей" value={totalDoors} suffix="шт" styles={{ content: { color: '#2563eb' } }} />
+              <Col xs={12} sm={6} md={4}>
+                <Card size="small" style={{ height: '100%' }}>
+                  <Statistic
+                    title="Всего изделий"
+                    value={totalDoors}
+                    suffix={<span style={{ fontSize: 12, color: '#64748b' }}>шт ({orderItems.length} поз)</span>}
+                    styles={{ content: { color: '#2563eb', fontWeight: 700 } }}
+                  />
                 </Card>
               </Col>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic title="Сумма КП" value={totalAmount} suffix="₽" styles={{ content: { color: '#16a34a' } }} />
+              <Col xs={12} sm={6} md={5}>
+                <Card size="small" style={{ height: '100%' }}>
+                  <Statistic
+                    title="Сумма КП (продажа)"
+                    value={totalAmount}
+                    suffix="₽"
+                    styles={{ content: { color: '#16a34a', fontWeight: 700 } }}
+                  />
                 </Card>
               </Col>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic title="Номер счёта" value={selectedOrder.invoice_num || 'Не присвоен'} styles={{ content: { fontSize: 15 } }} />
+              <Col xs={12} sm={6} md={5}>
+                <Card size="small" style={{ height: '100%' }}>
+                  <Statistic
+                    title="Себестоимость фабрики"
+                    value={totalCost}
+                    suffix="₽"
+                    styles={{ content: { color: '#475569', fontWeight: 600 } }}
+                  />
+                </Card>
+              </Col>
+              <Col xs={12} sm={6} md={5}>
+                <Card size="small" style={{ height: '100%', borderColor: marginRub >= 0 ? '#bbf7d0' : '#fecaca', background: marginRub >= 0 ? '#f0fdf4' : '#fef2f2' }}>
+                  <Statistic
+                    title="Маржинальность"
+                    value={marginRub >= 0 ? `+${marginRub.toLocaleString('ru-RU')}` : marginRub.toLocaleString('ru-RU')}
+                    suffix={<span style={{ fontSize: 12, fontWeight: 700, color: marginRub >= 0 ? '#15803d' : '#b91c1c' }}>₽ ({marginPercent}%)</span>}
+                    styles={{ content: { color: marginRub >= 0 ? '#15803d' : '#b91c1c', fontWeight: 700 } }}
+                  />
                 </Card>
               </Col>
             </Row>
@@ -1316,13 +1349,25 @@ export default function OrdersPage() {
               </div>
               <Space wrap>
                 <Button size="small" onClick={() => setPositionColumnWidths(POSITION_COLUMN_DEFAULTS)}>Сбросить ширину</Button>
-                {companyPermissions['orders.edit'] && companyPermissions['calculator.pp.calculate'] && <Button
-                  type="dashed"
-                  icon={<PlusOutlined />}
-                  onClick={() => navigate(`/calculator?order_id=${selectedOrder.id}`)}
-                >
-                  Рассчитать и добавить дверь
-                </Button>}
+                {companyPermissions['orders.edit'] && companyPermissions['calculator.pp.calculate'] && (
+                  <>
+                    <Button
+                      type="primary"
+                      icon={<PlusOutlined />}
+                      onClick={() => navigate(`/calculator?order_id=${selectedOrder.id}`)}
+                      style={{ background: '#2563eb', borderColor: '#2563eb', fontWeight: 500 }}
+                    >
+                      🚪 Добавить дверь
+                    </Button>
+                    <Button
+                      icon={<PlusOutlined />}
+                      onClick={() => navigate(`/calculator?order_id=${selectedOrder.id}&variant=framuga`)}
+                      style={{ borderColor: '#0284c7', color: '#0284c7', fontWeight: 500, background: '#f0f9ff' }}
+                    >
+                      🪟 Добавить фрамугу
+                    </Button>
+                  </>
+                )}
               </Space>
             </div>
 
