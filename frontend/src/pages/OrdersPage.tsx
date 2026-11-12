@@ -52,6 +52,7 @@ import {
 import LabelPrintModal from '../components/LabelPrintModal'
 import MaterialsSummaryModal from '../components/MaterialsSummaryModal'
 import ClonePositionModal from '../components/ClonePositionModal'
+import InteractiveNaryadModal from '../components/InteractiveNaryadModal'
 import { CopyOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { api, authApi } from '../api'
@@ -221,6 +222,7 @@ export default function OrdersPage() {
   const [isMaterialsModalOpen, setIsMaterialsModalOpen] = useState(false)
   const [materialsModalOrderIds, setMaterialsModalOrderIds] = useState<number[]>([])
   const [cloneModalData, setCloneModalData] = useState<{ open: boolean; item: any | null }>({ open: false, item: null })
+  const [naryadModalData, setNaryadModalData] = useState<{ open: boolean; item?: any; index?: number }>({ open: false })
 
   const [createForm] = Form.useForm()
   const [approveForm] = Form.useForm()
@@ -1097,6 +1099,14 @@ export default function OrdersPage() {
                     📁 Документы заказа:
                   </Typography.Text>
                   <Button
+                    icon={<EyeOutlined style={{ color: '#2563eb' }} />}
+                    onClick={() => setNaryadModalData({ open: true, index: 0 })}
+                    disabled={orderItems.length === 0}
+                    style={{ fontWeight: 600, borderColor: '#93c5fd', background: '#eff6ff', color: '#1d4ed8' }}
+                  >
+                    👁️ Интерактивный наряд
+                  </Button>
+                  <Button
                     icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
                     loading={kpDownloading}
                     onClick={handleOpenKpModal}
@@ -1390,8 +1400,12 @@ export default function OrdersPage() {
                   render: (desc: string, r: any) => {
                     const title = (desc && (desc.startsWith('ДПМ') || desc.startsWith('ЛПМ'))) ? desc : (getDoorDesignation(r.params) || desc);
                     return (
-                      <div>
-                        <Typography.Text strong>{title}</Typography.Text>
+                      <div
+                        onClick={() => setNaryadModalData({ open: true, item: r })}
+                        title="Нажмите, чтобы открыть интерактивную карту наряда"
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <Typography.Text strong style={{ color: '#1d4ed8' }}>{title}</Typography.Text>
                         {r.params?.color_ral && (
                           <div style={{ fontSize: 11, color: '#64748b' }}>
                             RAL {r.params.color_ral} · {r.params.opening_side === 'right' ? 'Правая' : 'Левая'} · Металл: {r.params.box_metal_thickness || 1.2}/{r.params.leaf_metal_thickness || 1.2}мм
@@ -1461,6 +1475,7 @@ export default function OrdersPage() {
                         placement="bottomRight"
                         menu={{
                           items: [
+                            { key: 'interactive-naryad', icon: <EyeOutlined style={{ color: '#2563eb' }} />, label: '👁️ Интерактивный наряд' },
                             { key: 'clone', icon: <CopyOutlined />, label: 'Клонировать позицию' },
                             { key: 'scheme', icon: <PictureOutlined />, label: 'Открыть схему полотна' },
                             { key: 'edit-title', icon: <EditOutlined />, label: 'Изменить маркировку' },
@@ -1472,6 +1487,7 @@ export default function OrdersPage() {
                             { key: 'delete', danger: true, icon: <DeleteOutlined />, label: 'Удалить позицию' },
                           ],
                           onClick: ({ key }) => {
+                            if (key === 'interactive-naryad') setNaryadModalData({ open: true, item: r })
                             if (key === 'clone') setCloneModalData({ open: true, item: r })
                             if (key === 'scheme') navigate(`/door-scheme?context=order_item:${r.id}&params=${encodeURIComponent(JSON.stringify(r.params))}&order_id=${selectedOrder.id}`)
                             if (key === 'edit-title') handleOpenKpModal()
@@ -1767,6 +1783,18 @@ export default function OrdersPage() {
         orderId={selectedOrder?.id}
         onSuccess={() => {
           if (selectedOrder) openOrderDrawer(selectedOrder.id)
+        }}
+      />
+
+      {/* Интерактивная карточка наряда */}
+      <InteractiveNaryadModal
+        open={naryadModalData.open}
+        onClose={() => setNaryadModalData({ open: false })}
+        order={selectedOrder ? { ...selectedOrder, items: orderItems } : null}
+        initialItemId={naryadModalData.item?.id}
+        initialItemIndex={naryadModalData.index}
+        onOpenLabelModal={(_orderId, item) => {
+          setLabelModalData({ open: true, item, isBatch: false })
         }}
       />
 

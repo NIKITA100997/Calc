@@ -19,6 +19,7 @@ import {
 } from '@ant-design/icons'
 import { api } from '../api'
 import LabelPrintModal from '../components/LabelPrintModal'
+import InteractiveNaryadModal from '../components/InteractiveNaryadModal'
 
 const RAL_HEX: Record<string, string> = {
   '7035': '#d2d6d9',
@@ -91,6 +92,7 @@ export default function ProductionMonitorPage() {
   const [refreshCountdown, setRefreshCountdown] = useState(30)
   const [advancingOrderId, setAdvancingOrderId] = useState<number | null>(null)
   const [labelModalData, setLabelModalData] = useState<{ open: boolean; orderId?: number; item?: any; isBatch?: boolean }>({ open: false })
+  const [naryadModalData, setNaryadModalData] = useState<{ open: boolean; order: any | null; itemId?: number }>({ open: false, order: null })
 
   const loadData = useCallback(async () => {
     try {
@@ -352,6 +354,8 @@ export default function ProductionMonitorPage() {
                       return (
                         <div
                           key={it.id}
+                          onClick={() => setNaryadModalData({ open: true, order, itemId: it.id })}
+                          title="Кликните на дверь, чтобы открыть интерактивную карту наряда"
                           style={{
                             background: '#0f172a',
                             borderRadius: 8,
@@ -360,6 +364,18 @@ export default function ProductionMonitorPage() {
                             display: 'flex',
                             flexDirection: 'column',
                             gap: 6,
+                            cursor: 'pointer',
+                            transition: 'all 0.15s ease-in-out',
+                          }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.borderColor = '#38bdf8'
+                            e.currentTarget.style.transform = 'translateY(-2px)'
+                            e.currentTarget.style.boxShadow = '0 6px 12px rgba(56, 189, 248, 0.15)'
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.borderColor = '#334155'
+                            e.currentTarget.style.transform = 'none'
+                            e.currentTarget.style.boxShadow = 'none'
                           }}
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -369,9 +385,14 @@ export default function ProductionMonitorPage() {
                                 {isFramuga ? '🪟 Фрамуга' : (it.panels === 2 ? '🚪 2-польная' : '🚪 1-польная')}
                               </span>
                             </div>
-                            <Tag color="magenta" style={{ fontSize: 14, fontWeight: 800, padding: '2px 8px', margin: 0 }}>
-                              {it.quantity} шт.
-                            </Tag>
+                            <Space size={6}>
+                              <Tag color="blue" style={{ fontSize: 11, fontWeight: 600, padding: '1px 6px', margin: 0, border: 'none' }}>
+                                👁️ Наряд
+                              </Tag>
+                              <Tag color="magenta" style={{ fontSize: 14, fontWeight: 800, padding: '2px 8px', margin: 0 }}>
+                                {it.quantity} шт.
+                              </Tag>
+                            </Space>
                           </div>
 
                           {/* Габариты крупным шрифтом */}
@@ -502,6 +523,17 @@ export default function ProductionMonitorPage() {
         doorDescription={labelModalData.item?.door_description}
         clientMarking={labelModalData.item?.client_marking}
         isBatch={labelModalData.isBatch}
+      />
+
+      {/* Интерактивная карточка наряда (Цеховая техкарта двери) */}
+      <InteractiveNaryadModal
+        open={naryadModalData.open}
+        onClose={() => setNaryadModalData({ open: false, order: null })}
+        order={naryadModalData.order}
+        initialItemId={naryadModalData.itemId}
+        onOpenLabelModal={(orderId, item) => {
+          setLabelModalData({ open: true, orderId, item, isBatch: false })
+        }}
       />
     </div>
   )

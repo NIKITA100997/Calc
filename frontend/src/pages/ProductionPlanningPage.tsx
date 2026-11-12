@@ -6,9 +6,10 @@ import {
 import {
   CalendarOutlined, LeftOutlined, RightOutlined, DownloadOutlined,
   ReloadOutlined, DeleteOutlined, EditOutlined,
-  SearchOutlined, SettingOutlined
+  SearchOutlined, SettingOutlined, EyeOutlined
 } from '@ant-design/icons'
 import { api } from '../api'
+import InteractiveNaryadModal from '../components/InteractiveNaryadModal'
 
 interface UnassignedItem {
   order_item_id: number
@@ -84,6 +85,20 @@ export default function ProductionPlanningPage() {
   const [editingSchedule, setEditingSchedule] = useState<ScheduledItem | null>(null)
   const [editQty, setEditQty] = useState<number>(1)
   const [editNotes, setEditNotes] = useState<string>('')
+  const [naryadModalData, setNaryadModalData] = useState<{ open: boolean; order: any | null; itemId?: number }>({ open: false, order: null })
+
+  const handleOpenNaryad = async (orderId: number, itemId?: number) => {
+    try {
+      const { data } = await api.get(`/api/orders/${orderId}`)
+      setNaryadModalData({
+        open: true,
+        order: { ...data, items: data.items || [] },
+        itemId,
+      })
+    } catch (e: any) {
+      message.error('Ошибка загрузки данных заказа')
+    }
+  }
 
   // Модальное окно установки лимита на день
   const [dayCapacityModal, setDayCapacityModal] = useState<{ date: string; capacity: number } | null>(null)
@@ -499,18 +514,32 @@ export default function ProductionPlanningPage() {
                           >
                             {/* Верхняя строка: Клиент + счёт */}
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                              <div style={{ fontWeight: 700, fontSize: 12, color: '#1e293b', lineHeight: 1.2 }}>
+                              <div
+                                onClick={() => handleOpenNaryad(item.order_id, item.order_item_id)}
+                                title="Кликните, чтобы открыть интерактивную карту наряда"
+                                style={{ fontWeight: 700, fontSize: 12, color: '#1e3a8a', lineHeight: 1.2, cursor: 'pointer' }}
+                              >
                                 {item.client_name}
                               </div>
-                              <Button
-                                size="small"
-                                type="text"
-                                danger
-                                icon={<DeleteOutlined style={{ fontSize: 11 }} />}
-                                onClick={() => handleDeleteSchedule(item.schedule_id)}
-                                title="Удалить из дня (вернуть в пул)"
-                                style={{ width: 18, height: 18, minWidth: 18, padding: 0 }}
-                              />
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<EyeOutlined style={{ fontSize: 11, color: '#2563eb' }} />}
+                                  onClick={() => handleOpenNaryad(item.order_id, item.order_item_id)}
+                                  title="Открыть карту наряда"
+                                  style={{ width: 18, height: 18, minWidth: 18, padding: 0 }}
+                                />
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  danger
+                                  icon={<DeleteOutlined style={{ fontSize: 11 }} />}
+                                  onClick={() => handleDeleteSchedule(item.schedule_id)}
+                                  title="Удалить из дня (вернуть в пул)"
+                                  style={{ width: 18, height: 18, minWidth: 18, padding: 0 }}
+                                />
+                              </div>
                             </div>
 
                             <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
@@ -801,6 +830,13 @@ export default function ProductionPlanningPage() {
         )}
       </Modal>
 
+      {/* Интерактивная карточка наряда */}
+      <InteractiveNaryadModal
+        open={naryadModalData.open}
+        onClose={() => setNaryadModalData({ open: false, order: null })}
+        order={naryadModalData.order}
+        initialItemId={naryadModalData.itemId}
+      />
     </div>
   )
 }
