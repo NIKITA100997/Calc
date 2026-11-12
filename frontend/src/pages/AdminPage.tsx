@@ -104,6 +104,7 @@ export default function AdminPage() {
   const [editedNames, setEditedNames] = useState<Record<string, Record<string, string>>>({})
   const [editedDoorTypes, setEditedDoorTypes] = useState<Record<string, Record<string, string[]>>>({})
   const [editedLeafTypes, setEditedLeafTypes] = useState<Record<string, Record<string, string[]>>>({})
+  const [editedLimits, setEditedLimits] = useState<Record<string, Record<string, { min_w?: number; max_w?: number; min_h?: number; max_h?: number; max_glass_pct?: number }>>>({})
   const [savingCategory, setSavingCategory] = useState<string | null>(null)
   const [selectedPriceCategory, setSelectedPriceCategory] = useState<string>('all')
   const [priceSearchQuery, setPriceSearchQuery] = useState<string>('')
@@ -123,22 +124,32 @@ export default function AdminPage() {
         const initialNames: Record<string, Record<string, string>> = {}
         const initialDoorTypes: Record<string, Record<string, string[]>> = {}
         const initialLeafTypes: Record<string, Record<string, string[]>> = {}
+        const initialLimits: Record<string, Record<string, { min_w?: number; max_w?: number; min_h?: number; max_h?: number; max_glass_pct?: number }>> = {}
         for (const cat of pricesData.categories || []) {
           initialPrices[cat.id] = {}
           initialNames[cat.id] = {}
           initialDoorTypes[cat.id] = {}
           initialLeafTypes[cat.id] = {}
+          initialLimits[cat.id] = {}
           for (const it of cat.items) {
             initialPrices[cat.id][it.key] = it.price
             initialNames[cat.id][it.key] = it.name
             initialDoorTypes[cat.id][it.key] = it.door_types || []
             initialLeafTypes[cat.id][it.key] = it.leaf_types || []
+            initialLimits[cat.id][it.key] = {
+              min_w: it.min_w,
+              max_w: it.max_w,
+              min_h: it.min_h,
+              max_h: it.max_h,
+              max_glass_pct: it.max_glass_pct,
+            }
           }
         }
         setEditedPrices(initialPrices)
         setEditedNames(initialNames)
         setEditedDoorTypes(initialDoorTypes)
         setEditedLeafTypes(initialLeafTypes)
+        setEditedLimits(initialLimits)
       } catch (priceErr: any) {
         console.error('Ошибка загрузки цен:', priceErr)
         message.error('Ошибка загрузки прайс-листа: ' + (priceErr.response?.data?.detail || priceErr.message))
@@ -270,13 +281,32 @@ export default function AdminPage() {
     }))
   }
 
+  const handleLimitChange = (
+    categoryId: string,
+    key: string,
+    field: 'min_w' | 'max_w' | 'min_h' | 'max_h' | 'max_glass_pct',
+    value: number | null
+  ) => {
+    setEditedLimits((prev) => ({
+      ...prev,
+      [categoryId]: {
+        ...(prev[categoryId] || {}),
+        [key]: {
+          ...(prev[categoryId]?.[key] || {}),
+          [field]: value !== null ? value : undefined,
+        },
+      },
+    }))
+  }
+
   const handleSaveCategoryPrices = async (categoryId: string) => {
     setSavingCategory(categoryId)
     try {
       const categoryPrices = editedPrices[categoryId] || {}
       const categoryNames = editedNames[categoryId] || {}
-      await doorPricesApi.updateCategory(categoryId, categoryPrices, categoryNames)
-      message.success('Раздел успешно сохранён (цены и наименования)!')
+      const categoryLimits = editedLimits[categoryId] || {}
+      await doorPricesApi.updateCategory(categoryId, categoryPrices, categoryNames, categoryLimits)
+      message.success('Раздел успешно сохранён (цены, названия и габариты)!')
       const data = await doorPricesApi.getAll()
       setCategories(data.categories || [])
     } catch (err: any) {
@@ -292,7 +322,8 @@ export default function AdminPage() {
       for (const cat of categories) {
         const categoryPrices = editedPrices[cat.id] || {}
         const categoryNames = editedNames[cat.id] || {}
-        await doorPricesApi.updateCategory(cat.id, categoryPrices, categoryNames)
+        const categoryLimits = editedLimits[cat.id] || {}
+        await doorPricesApi.updateCategory(cat.id, categoryPrices, categoryNames, categoryLimits)
       }
       message.success('Все разделы прайс-листа успешно сохранены!')
       const data = await doorPricesApi.getAll()
@@ -840,13 +871,19 @@ export default function AdminPage() {
                 pagination={false}
                 size="small"
                 tableLayout="fixed"
-                scroll={{ x: !['raw_materials', 'base_constructions'].includes(cat.id) ? 1320 : 980 }}
+                scroll={{
+                  x: ['base_constructions', 'framugi_grilles'].includes(cat.id)
+                    ? 1420
+                    : !['raw_materials', 'base_constructions'].includes(cat.id)
+                    ? 1320
+                    : 980,
+                }}
                 columns={[
                   {
                     title: 'Наименование позиции',
                     dataIndex: 'name',
                     key: 'name',
-                    width: 420,
+                    width: 380,
                     render: (_: string, item: any) => {
                       const val = editedNames[cat.id]?.[item.key] ?? item.name
                       const isCustom = item.is_custom
@@ -901,6 +938,125 @@ export default function AdminPage() {
                       <span style={{ whiteSpace: 'nowrap', fontWeight: 500 }}>{u || 'шт.'}</span>
                     ),
                   },
+                  ...(['base_constructions', 'framugi_grilles'].includes(cat.id)
+                    ? [
+                        {
+                          title: (
+                            <Tooltip title="Минимальная и максимальная ширина изделия по прайсу (мм)">
+                              <span style={{ cursor: 'help' }}>Ширина W (мм)</span>
+                            </Tooltip>
+                          ),
+                          key: 'dims_w',
+                          width: 165,
+                          render: (_: any, item: any) => {
+                            const curMin =
+                              editedLimits[cat.id]?.[item.key]?.min_w !== undefined
+                                ? editedLimits[cat.id][item.key].min_w
+                                : item.min_w
+                            const curMax =
+                              editedLimits[cat.id]?.[item.key]?.max_w !== undefined
+                                ? editedLimits[cat.id][item.key].max_w
+                                : item.max_w
+                            return (
+                              <Space size={3} style={{ whiteSpace: 'nowrap' }}>
+                                <InputNumber
+                                  size="small"
+                                  placeholder="от"
+                                  value={curMin}
+                                  min={200}
+                                  max={4000}
+                                  step={50}
+                                  style={{ width: 66 }}
+                                  onChange={(v) => handleLimitChange(cat.id, item.key, 'min_w', v)}
+                                />
+                                <span>—</span>
+                                <InputNumber
+                                  size="small"
+                                  placeholder="до"
+                                  value={curMax}
+                                  min={300}
+                                  max={4000}
+                                  step={50}
+                                  style={{ width: 66 }}
+                                  onChange={(v) => handleLimitChange(cat.id, item.key, 'max_w', v)}
+                                />
+                              </Space>
+                            )
+                          },
+                        },
+                        {
+                          title: (
+                            <Tooltip title="Минимальная и максимальная высота изделия по прайсу (мм)">
+                              <span style={{ cursor: 'help' }}>Высота H (мм)</span>
+                            </Tooltip>
+                          ),
+                          key: 'dims_h',
+                          width: 165,
+                          render: (_: any, item: any) => {
+                            const curMin =
+                              editedLimits[cat.id]?.[item.key]?.min_h !== undefined
+                                ? editedLimits[cat.id][item.key].min_h
+                                : item.min_h
+                            const curMax =
+                              editedLimits[cat.id]?.[item.key]?.max_h !== undefined
+                                ? editedLimits[cat.id][item.key].max_h
+                                : item.max_h
+                            return (
+                              <Space size={3} style={{ whiteSpace: 'nowrap' }}>
+                                <InputNumber
+                                  size="small"
+                                  placeholder="от"
+                                  value={curMin}
+                                  min={200}
+                                  max={3500}
+                                  step={50}
+                                  style={{ width: 66 }}
+                                  onChange={(v) => handleLimitChange(cat.id, item.key, 'min_h', v)}
+                                />
+                                <span>—</span>
+                                <InputNumber
+                                  size="small"
+                                  placeholder="до"
+                                  value={curMax}
+                                  min={300}
+                                  max={3500}
+                                  step={50}
+                                  style={{ width: 66 }}
+                                  onChange={(v) => handleLimitChange(cat.id, item.key, 'max_h', v)}
+                                />
+                              </Space>
+                            )
+                          },
+                        },
+                        {
+                          title: (
+                            <Tooltip title="Максимально допустимый процент остекления от площади двери. Для противопожарных дверей EI-60 / EIS-60 норматив по ГОСТ и пожарному сертификату составляет не более 25%.">
+                              <span style={{ cursor: 'help' }}>Макс. стекло</span>
+                            </Tooltip>
+                          ),
+                          key: 'max_glass_pct',
+                          width: 110,
+                          render: (_: any, item: any) => {
+                            const curPct =
+                              editedLimits[cat.id]?.[item.key]?.max_glass_pct !== undefined
+                                ? editedLimits[cat.id][item.key].max_glass_pct
+                                : item.max_glass_pct
+                            return (
+                              <InputNumber
+                                size="small"
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={curPct}
+                                addonAfter="%"
+                                style={{ width: 95 }}
+                                onChange={(v) => handleLimitChange(cat.id, item.key, 'max_glass_pct', v)}
+                              />
+                            )
+                          },
+                        },
+                      ]
+                    : []),
                   ...(!['raw_materials', 'base_constructions'].includes(cat.id)
                     ? [
                         {

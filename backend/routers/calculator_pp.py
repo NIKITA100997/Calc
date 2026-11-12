@@ -289,15 +289,17 @@ def get_pp_schema():
     try:
         from backend.routers.door_prices import (
             load_door_price_overrides, DOOR_TYPE_CHOICES, LEAF_TYPE_CHOICES,
-            get_item_door_types, get_item_leaf_types
+            get_item_door_types, get_item_leaf_types, get_effective_dimension_limits
         )
         ovr = load_door_price_overrides()
+        dimension_limits = get_effective_dimension_limits()
     except Exception:
         ovr = {}
         DOOR_TYPE_CHOICES = []
         LEAF_TYPE_CHOICES = []
         get_item_door_types = lambda c, k, o: []
         get_item_leaf_types = lambda c, k, o: []
+        dimension_limits = {}
 
     return {
         "classes": PP_CLASSES,
@@ -387,6 +389,7 @@ def get_pp_schema():
             {"key": "inner", "label": "Выступает внутрь"},
         ],
         "base_items": BASE_ITEMS,
+        "dimension_limits": dimension_limits,
         "default_params": DEFAULT_PP_PARAMS,
     }
 
@@ -429,6 +432,19 @@ def calculate_pp_door(data: CalculateIn):
         params["hinges_count"] = 0
         params["protivosjem_qty"] = 0
         params["edge_bolt_qty"] = 0
+        # Для фрамуги нет отдельной толщины короба, доборов и нержавеющего порога
+        params["box_metal_thickness"] = params.get("leaf_metal_thickness", 1.2)
+        params["dobor_mm"] = 0
+        params["stainless_threshold"] = False
+        # Исключаем из базы наряда 7 элементов, которых физически нет во фрамуге
+        base_items = dict(params.get("base_items") or {})
+        for ex_k in [
+            "usilenie_dovodchik", "uteplenie_korobki", "zaglushki_anker",
+            "otvetnaya_planka", "kontur_korobka", "protivosjem", "zaklepki"
+        ]:
+            base_items[ex_k] = False
+        params["base_items"] = base_items
+
         if var_key == "framuga_glazed":
             params["framuga_type"] = "with_glass"
         elif var_key == "framuga_vent":
@@ -521,6 +537,34 @@ def export_pp_excel(data: CalculateIn):
             params["glass_height"] = 0
             params["glass2_width"] = 0
             params["glass2_height"] = 0
+
+    if cls_key == "framuga":
+        params["panels"] = 1
+        params["lock"] = "none"
+        params["handle"] = "none"
+        params["closer"] = "none"
+        params["cylinder"] = "none"
+        params["threshold"] = "none"
+        params["hinges_count"] = 0
+        params["protivosjem_qty"] = 0
+        params["edge_bolt_qty"] = 0
+        params["box_metal_thickness"] = params.get("leaf_metal_thickness", 1.2)
+        params["dobor_mm"] = 0
+        params["stainless_threshold"] = False
+        base_items = dict(params.get("base_items") or {})
+        for ex_k in [
+            "usilenie_dovodchik", "uteplenie_korobki", "zaglushki_anker",
+            "otvetnaya_planka", "kontur_korobka", "protivosjem", "zaklepki"
+        ]:
+            base_items[ex_k] = False
+        params["base_items"] = base_items
+
+        if var_key == "framuga_glazed":
+            params["framuga_type"] = "with_glass"
+        elif var_key == "framuga_vent":
+            params["framuga_type"] = "with_vent"
+        else:
+            params["framuga_type"] = "deaf_up_to_06"
 
     margin = params.get("margin_percent", 15)
     if margin is not None and margin > 1.0:

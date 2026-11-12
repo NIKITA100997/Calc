@@ -468,6 +468,11 @@ export interface DoorPriceItem {
   door_types?: string[]
   leaf_types?: string[]
   is_applicable?: boolean
+  min_w?: number
+  max_w?: number
+  min_h?: number
+  max_h?: number
+  max_glass_pct?: number
 }
 
 export interface DoorPriceCategory {
@@ -617,8 +622,17 @@ export const doorPricesApi = {
     const { data } = await api.get<DoorPricesCatalog>('/api/door-prices')
     return data
   },
-  updateCategory: async (category: string, prices: Record<string, number>, names?: Record<string, string>) => {
-    const { data } = await api.post('/api/door-prices', { category, prices, names })
+  updateCategory: async (
+    category: string,
+    prices?: Record<string, number>,
+    names?: Record<string, string>,
+    limits?: Record<string, { min_w?: number; max_w?: number; min_h?: number; max_h?: number; max_glass_pct?: number }>
+  ) => {
+    const { data } = await api.post('/api/door-prices', { category, prices, names, limits })
+    return data
+  },
+  updateItemLimits: async (item: { category: string; key: string; min_w?: number; max_w?: number; min_h?: number; max_h?: number; max_glass_pct?: number }) => {
+    const { data } = await api.post('/api/door-prices/item-limits', item)
     return data
   },
   addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string; door_types?: string[]; leaf_types?: string[] }) => {

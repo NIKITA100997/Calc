@@ -82,21 +82,21 @@ DEFAULT_ITEMS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
         {"key": "eur_rate", "name": "Курс евро (для валютных позиций)", "price": 100.0, "unit": "₽/€", "desc": "Для антипаники Doorlock и импортных замков"},
     ],
     "base_constructions": [
-        {"key": "tech_single", "name": "Техническая 1-листовая (1-польная до 900х2130)", "price": 10900.0, "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм"},
-        {"key": "tech_double", "name": "Техническая 1-листовая (2-польная до 1300х2130)", "price": 14800.0, "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм"},
-        {"key": "tech_nonstand_m2", "name": "Техническая 1-листовая нестандарт", "price": 5500.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "tech_1p_std", "name": "Техническая утепленная 1п. (до 900х2130)", "price": 14400.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-01"},
-        {"key": "tech_1p_m2", "name": "Техническая утепленная 1п. нестандарт", "price": 7600.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "tech_2p_std", "name": "Техническая утепленная 2п. (до 1400х2130)", "price": 22600.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-02"},
-        {"key": "tech_2p_m2", "name": "Техническая утепленная 2п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "ei60_1p_std", "name": "Противопожарная EI-60 1п. (до 900х2130)", "price": 14700.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01"},
-        {"key": "ei60_1p_m2", "name": "Противопожарная EI-60 1п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "ei60_2p_std", "name": "Противопожарная EI-60 2п. (до 1400х2130)", "price": 23100.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02"},
-        {"key": "ei60_2p_m2", "name": "Противопожарная EI-60 2п. нестандарт", "price": 7800.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "eis60_1p_std", "name": "Дымогазонепроницаемая EIS-60 1п. (до 900х2130)", "price": 14850.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01 EIS"},
-        {"key": "eis60_1p_m2", "name": "Дымогазонепроницаемая EIS-60 1п. нестандарт", "price": 7750.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
-        {"key": "eis60_2p_std", "name": "Дымогазонепроницаемая EIS-60 2п. (до 1400х2130)", "price": 23250.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02 EIS"},
-        {"key": "eis60_2p_m2", "name": "Дымогазонепроницаемая EIS-60 2п. нестандарт", "price": 7850.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр"},
+        {"key": "tech_single", "name": "Техническая 1-листовая (1-польная до 900х2130)", "price": 10900.0, "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм", "min_w": 600, "max_w": 900, "min_h": 1400, "max_h": 2130, "max_glass_pct": 80.0},
+        {"key": "tech_double", "name": "Техническая 1-листовая (2-польная до 1300х2130)", "price": 14800.0, "unit": "₽/изд", "desc": "Металл 1.2 мм, полотно 63 мм", "min_w": 900, "max_w": 1300, "min_h": 1400, "max_h": 2130, "max_glass_pct": 80.0},
+        {"key": "tech_nonstand_m2", "name": "Техническая 1-листовая нестандарт", "price": 5500.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 500, "max_w": 2400, "min_h": 1000, "max_h": 2500, "max_glass_pct": 80.0},
+        {"key": "tech_1p_std", "name": "Техническая утепленная 1п. (до 900х2130)", "price": 14400.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-01", "min_w": 600, "max_w": 900, "min_h": 1400, "max_h": 2130, "max_glass_pct": 80.0},
+        {"key": "tech_1p_m2", "name": "Техническая утепленная 1п. нестандарт", "price": 7600.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 500, "max_w": 1300, "min_h": 1000, "max_h": 2500, "max_glass_pct": 80.0},
+        {"key": "tech_2p_std", "name": "Техническая утепленная 2п. (до 1400х2130)", "price": 22600.0, "unit": "₽/изд", "desc": "Стандарт ДТМ-02", "min_w": 900, "max_w": 1400, "min_h": 1400, "max_h": 2130, "max_glass_pct": 80.0},
+        {"key": "tech_2p_m2", "name": "Техническая утепленная 2п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 1000, "max_w": 2500, "min_h": 1000, "max_h": 2500, "max_glass_pct": 80.0},
+        {"key": "ei60_1p_std", "name": "Противопожарная EI-60 1п. (до 900х2130)", "price": 14700.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01", "min_w": 600, "max_w": 900, "min_h": 1400, "max_h": 2130, "max_glass_pct": 25.0},
+        {"key": "ei60_1p_m2", "name": "Противопожарная EI-60 1п. нестандарт", "price": 7700.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 500, "max_w": 1300, "min_h": 1000, "max_h": 2500, "max_glass_pct": 25.0},
+        {"key": "ei60_2p_std", "name": "Противопожарная EI-60 2п. (до 1400х2130)", "price": 23100.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02", "min_w": 900, "max_w": 1400, "min_h": 1400, "max_h": 2130, "max_glass_pct": 25.0},
+        {"key": "ei60_2p_m2", "name": "Противопожарная EI-60 2п. нестандарт", "price": 7800.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 1000, "max_w": 2500, "min_h": 1000, "max_h": 2500, "max_glass_pct": 25.0},
+        {"key": "eis60_1p_std", "name": "Дымогазонепроницаемая EIS-60 1п. (до 900х2130)", "price": 14850.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-01 EIS", "min_w": 600, "max_w": 900, "min_h": 1400, "max_h": 2130, "max_glass_pct": 25.0},
+        {"key": "eis60_1p_m2", "name": "Дымогазонепроницаемая EIS-60 1п. нестандарт", "price": 7750.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 500, "max_w": 1300, "min_h": 1000, "max_h": 2500, "max_glass_pct": 25.0},
+        {"key": "eis60_2p_std", "name": "Дымогазонепроницаемая EIS-60 2п. (до 1400х2130)", "price": 23250.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02 EIS", "min_w": 900, "max_w": 1400, "min_h": 1400, "max_h": 2130, "max_glass_pct": 25.0},
+        {"key": "eis60_2p_m2", "name": "Дымогазонепроницаемая EIS-60 2п. нестандарт", "price": 7850.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 1000, "max_w": 2500, "min_h": 1000, "max_h": 2500, "max_glass_pct": 25.0},
     ],
     "extra_solutions": [
         {"key": "prep_antipanic", "name": "Подготовка под систему антипаника", "price": 1000.0, "unit": "₽/изд", "desc": "Закладные под систему антипаника"},
@@ -198,10 +198,10 @@ DEFAULT_ITEMS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
     ],
     "framugi_grilles": [
         {"key": "dtm_leaf_blind", "name": "Глухая нерабочая створка к двупольной ДТМ", "price": 2000.0, "unit": "₽/шт"},
-        {"key": "deaf_up_to_06", "name": "Фрамуга глухая до 0.6 м² (за изделие)", "price": 7100.0, "unit": "₽/шт"},
-        {"key": "deaf_nonstand", "name": "Фрамуга глухая съёмная нестандарт", "price": 7100.0, "unit": "₽/м²"},
-        {"key": "with_glass", "name": "Фрамуга съёмная со стеклом (+ стекло)", "price": 7100.0, "unit": "₽/м²"},
-        {"key": "with_vent", "name": "Фрамуга с вентиляционной решёткой", "price": 15500.0, "unit": "₽/м²"},
+        {"key": "deaf_up_to_06", "name": "Фрамуга глухая до 0.6 м² (за изделие)", "price": 7100.0, "unit": "₽/шт", "min_w": 300, "max_w": 3000, "min_h": 200, "max_h": 1500, "max_glass_pct": 0.0},
+        {"key": "deaf_nonstand", "name": "Фрамуга глухая съёмная нестандарт", "price": 7100.0, "unit": "₽/м²", "min_w": 300, "max_w": 3000, "min_h": 200, "max_h": 1500, "max_glass_pct": 0.0},
+        {"key": "with_glass", "name": "Фрамуга съёмная со стеклом (+ стекло)", "price": 7100.0, "unit": "₽/м²", "min_w": 300, "max_w": 3000, "min_h": 200, "max_h": 1500, "max_glass_pct": 85.0},
+        {"key": "with_vent", "name": "Фрамуга с вентиляционной решёткой", "price": 15500.0, "unit": "₽/м²", "min_w": 300, "max_w": 3000, "min_h": 200, "max_h": 1500, "max_glass_pct": 0.0},
         {"key": "vent_standart", "name": "Вент. решётка стандарт (200х600, 300х600)", "price": 2000.0, "unit": "₽/шт"},
         {"key": "vent_nonstand", "name": "Вент. решётка нестандартный размер", "price": 8100.0, "unit": "₽/м²"},
         {"key": "luke_in_leaf", "name": "Лючок в полотне / окно раздаточное", "price": 6100.0, "unit": "₽/шт"},
@@ -521,6 +521,33 @@ def get_item_leaf_types(category: str, key: str, ovr: dict) -> List[str]:
     return LEAF_TYPE_DEFAULT_MAP.get(f"{category}:{key}", [])
 
 
+def get_item_limits(category: str, key: str, ovr: dict, base_item: Optional[dict] = None) -> dict:
+    """Возвращает предельные габариты и макс. процент остекления для позиции (Вариант В)."""
+    base = base_item or {}
+    lim_map = ovr.get("item_limits", {})
+    overridden = lim_map.get(f"{category}:{key}") or lim_map.get(key) or {}
+    return {
+        "min_w": overridden.get("min_w") if overridden.get("min_w") is not None else base.get("min_w"),
+        "max_w": overridden.get("max_w") if overridden.get("max_w") is not None else base.get("max_w"),
+        "min_h": overridden.get("min_h") if overridden.get("min_h") is not None else base.get("min_h"),
+        "max_h": overridden.get("max_h") if overridden.get("max_h") is not None else base.get("max_h"),
+        "max_glass_pct": overridden.get("max_glass_pct") if overridden.get("max_glass_pct") is not None else base.get("max_glass_pct"),
+    }
+
+
+def get_effective_dimension_limits() -> Dict[str, Dict[str, Any]]:
+    """Возвращает актуальную карту лимитов габаритов для калькулятора."""
+    ovr = load_door_price_overrides()
+    res = {}
+    for cat_id in ["base_constructions", "framugi_grilles"]:
+        for it in DEFAULT_ITEMS_BY_CATEGORY.get(cat_id, []):
+            k = it["key"]
+            lims = get_item_limits(cat_id, k, ovr, it)
+            if any(v is not None for v in lims.values()):
+                res[k] = lims
+    return res
+
+
 def check_price_edit_permission(user: Optional[dict]):
     """Проверка прав на редактирование прайса (платформ-админ, директор, начальник отдела продаж, админ)."""
     if not user:
@@ -538,6 +565,17 @@ class UpdatePricesIn(BaseModel):
     category: str
     prices: Optional[Dict[str, float]] = None
     names: Optional[Dict[str, str]] = None
+    limits: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+class UpdateItemLimitsIn(BaseModel):
+    category: str
+    key: str
+    min_w: Optional[int] = None
+    max_w: Optional[int] = None
+    min_h: Optional[int] = None
+    max_h: Optional[int] = None
+    max_glass_pct: Optional[float] = None
 
 
 class UpdateDoorTypesIn(BaseModel):
@@ -624,6 +662,9 @@ def get_all_door_prices():
                 it["door_types"] = []
                 it["leaf_types"] = []
 
+            # Предельные габариты и остекление (Вариант В)
+            it.update(get_item_limits(cat_id, k, ovr, it))
+
             # Проверяем переименование
             if cat_id in names_map and k in names_map[cat_id]:
                 it["name"] = names_map[cat_id][k]
@@ -654,6 +695,9 @@ def get_all_door_prices():
             else:
                 item_copy["door_types"] = []
                 item_copy["leaf_types"] = []
+
+            # Предельные габариты и остекление (Вариант В)
+            item_copy.update(get_item_limits(cat_id, k, ovr, added_it))
 
             if cat_id in names_map and k in names_map[cat_id]:
                 item_copy["name"] = names_map[cat_id][k]
@@ -687,7 +731,7 @@ def get_all_door_prices():
 @router.post("")
 def update_door_prices(data: UpdatePricesIn, user: dict = Depends(get_optional_user)):
     """
-    Массово сохраняет изменённые цены и/или названия в выбранном разделе.
+    Массово сохраняет изменённые цены, названия и лимиты габаритов в выбранном разделе.
     Синхронизирует с JSON, таблицами base_prices/label_overrides и рантаймом калькулятора.
     """
     check_price_edit_permission(user)
@@ -731,6 +775,21 @@ def update_door_prices(data: UpdatePricesIn, user: dict = Depends(get_optional_u
                 except Exception:
                     pass
 
+    # Обновление предельных габаритов и остекления (Вариант В)
+    if data.limits:
+        lim_map = ovr.setdefault("item_limits", {})
+        for k, v in data.limits.items():
+            if isinstance(v, dict):
+                ck = f"{data.category}:{k}"
+                cur = lim_map.get(ck, {})
+                lim_map[ck] = {
+                    "min_w": int(v["min_w"]) if v.get("min_w") is not None else cur.get("min_w"),
+                    "max_w": int(v["max_w"]) if v.get("max_w") is not None else cur.get("max_w"),
+                    "min_h": int(v["min_h"]) if v.get("min_h") is not None else cur.get("min_h"),
+                    "max_h": int(v["max_h"]) if v.get("max_h") is not None else cur.get("max_h"),
+                    "max_glass_pct": float(v["max_glass_pct"]) if v.get("max_glass_pct") is not None else cur.get("max_glass_pct"),
+                }
+
     save_door_price_overrides(ovr)
     apply_overrides_to_calculator()
 
@@ -739,7 +798,26 @@ def update_door_prices(data: UpdatePricesIn, user: dict = Depends(get_optional_u
         "category": data.category,
         "updated_prices_count": len(data.prices or {}),
         "updated_names_count": len(data.names or {}),
+        "updated_limits_count": len(data.limits or {}),
     }
+
+
+@router.post("/item-limits")
+def update_item_limits(data: UpdateItemLimitsIn, user: dict = Depends(get_optional_user)):
+    """Сохраняет предельные габариты и макс. процент остекления для конкретной позиции."""
+    check_price_edit_permission(user)
+    ovr = load_door_price_overrides()
+    lim_map = ovr.setdefault("item_limits", {})
+    ck = f"{data.category}:{data.key}"
+    lim_map[ck] = {
+        "min_w": data.min_w,
+        "max_w": data.max_w,
+        "min_h": data.min_h,
+        "max_h": data.max_h,
+        "max_glass_pct": data.max_glass_pct,
+    }
+    save_door_price_overrides(ovr)
+    return {"ok": True, "key": ck, "limits": lim_map[ck]}
 
 
 @router.post("/item")
