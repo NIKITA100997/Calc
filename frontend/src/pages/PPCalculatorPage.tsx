@@ -1324,6 +1324,26 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
   const hasGlazing = schema?.variants?.[params.pp_variant]?.has_glazing ?? false
 
+  // Габариты полотна и расчет отступов стекла (правило: отступ от края полотна не менее 100 мм)
+  const leaf1W = isFramuga
+    ? (params.width || 900)
+    : (isDouble ? (params.working_leaf_width || 900) - 50 : (params.width || 900) - 70)
+  const leafH = isFramuga
+    ? (params.height || 400)
+    : (params.height || 2100) - 50
+
+  const maxGlass1W = Math.max(150, leaf1W - 200)
+  const maxGlass1H = Math.max(150, leafH - 200)
+
+  const sideMargin1 = Math.round((leaf1W - (params.glass_width || 150)) / 2)
+  const topBottomMargin1 = Math.round((leafH - (params.glass_height || 150)) / 2)
+  const isMargin1Valid = !hasGlazing || (sideMargin1 >= 100 && topBottomMargin1 >= 100)
+
+  const leaf2W = isDouble ? ((params.width || 1200) - (params.working_leaf_width || 900) - 50) : 0
+  const maxGlass2W = Math.max(150, leaf2W - 200)
+  const sideMargin2 = isDouble ? Math.round((leaf2W - ((params._g2_same ?? true) ? (params.glass_width || 150) : (params.glass2_width || 150))) / 2) : 100
+  const isMargin2Valid = !hasGlazing || !isDouble || ((params._g2_same ?? true) ? isMargin1Valid : (sideMargin2 >= 100 && topBottomMargin1 >= 100))
+
 
 
   // Автоматический перенос с вкладки остекления, если дверь глухая (требование 2)
@@ -1544,13 +1564,15 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
         key: 'glass_sizes',
 
-        label: 'Размеры стеклопакета в свету',
+        label: (!isMargin1Valid || !isMargin2Valid)
+          ? `Размеры стекла (отступ ${Math.min(sideMargin1, topBottomMargin1, sideMargin2)} мм < 100 мм!)`
+          : 'Размеры стеклопакета в свету',
 
         tab: 'Остекление',
 
         tabKey: 'glazing',
 
-        ok: Number(params.glass_width) > 0 && Number(params.glass_height) > 0,
+        ok: Number(params.glass_width) >= 150 && Number(params.glass_height) >= 150 && isMargin1Valid && isMargin2Valid,
 
       })
 
@@ -3418,7 +3440,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                               min={150}
 
-                              max={isFramuga ? Math.max((params.width || 900) - 80, 200) : 900}
+                              max={maxGlass1W}
 
                               step={10}
 
@@ -3442,7 +3464,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                               min={150}
 
-                              max={isFramuga ? Math.max((params.height || 400) - 80, 150) : 1600}
+                              max={maxGlass1H}
 
                               step={10}
 
@@ -3459,6 +3481,28 @@ const [activeTab, setActiveTab] = useState('dimensions')
                         </Col>
 
                       </Row>
+
+                      {/* Индикатор отступов от краев полотна (правило: отступ ≥ 100 мм со всех сторон) */}
+                      <div style={{
+                        marginTop: 2,
+                        marginBottom: 10,
+                        padding: '6px 10px',
+                        borderRadius: 6,
+                        fontSize: 12,
+                        background: isMargin1Valid ? '#f0fdf4' : '#fef2f2',
+                        border: `1px solid ${isMargin1Valid ? '#bbf7d0' : '#fecaca'}`,
+                        color: isMargin1Valid ? '#15803d' : '#b91c1c',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between'
+                      }}>
+                        <span>
+                          {isMargin1Valid ? '✓' : '⚠️'} Отступы стекла от края {isFramuga ? 'фрамуги' : 'створки'}: слева/справа <b>{sideMargin1} мм</b>, сверху/снизу <b>{topBottomMargin1} мм</b>
+                        </span>
+                        <span style={{ fontWeight: 600 }}>
+                          {isMargin1Valid ? 'Норма (отступ ≥ 100 мм)' : 'Ошибка: отступ менее 100 мм!'}
+                        </span>
+                      </div>
 
 
 
@@ -3587,8 +3631,8 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
                       {!params._g2_same && (
-
-                        <Row gutter={12}>
+                        <>
+                          <Row gutter={12}>
 
                           <Col span={12}>
 
@@ -3624,7 +3668,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                 min={150}
 
-                                max={900}
+                                max={maxGlass2W}
 
                                 value={params.glass2_width}
 
@@ -3646,7 +3690,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                 min={150}
 
-                                max={1600}
+                                max={maxGlass1H}
 
                                 value={params.glass2_height}
 
@@ -3662,7 +3706,28 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                         </Row>
 
-                      )}
+                        <div style={{
+                          marginTop: 2,
+                          marginBottom: 6,
+                          padding: '6px 10px',
+                          borderRadius: 6,
+                          fontSize: 12,
+                          background: (sideMargin2 >= 100) ? '#f0fdf4' : '#fef2f2',
+                          border: `1px solid ${(sideMargin2 >= 100) ? '#bbf7d0' : '#fecaca'}`,
+                          color: (sideMargin2 >= 100) ? '#15803d' : '#b91c1c',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between'
+                        }}>
+                          <span>
+                            {(sideMargin2 >= 100) ? '✓' : '⚠️'} Отступы 2-й створки: боковые <b>{sideMargin2} мм</b>, верх/низ <b>{topBottomMargin1} мм</b>
+                          </span>
+                          <span style={{ fontWeight: 600 }}>
+                            {(sideMargin2 >= 100) ? 'Норма (отступ ≥ 100 мм)' : 'Ошибка: отступ менее 100 мм!'}
+                          </span>
+                        </div>
+                      </>
+                    )}
 
                     </Card>
 
