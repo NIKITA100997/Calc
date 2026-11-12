@@ -183,55 +183,55 @@ export default function InteractiveNaryadModal({
       <div className="interactive-naryad-container" style={{ padding: '4px 0' }}>
         {/* ВЕРХНЯЯ ШАПКА: Заказ и Контекст объекта */}
         <div style={{
-          background: '#0f172a',
-          color: '#f8fafc',
+          background: '#f8fafc',
+          color: '#0f172a',
           padding: '16px 20px',
           borderRadius: 10,
           marginBottom: 16,
-          border: '1px solid #334155',
+          border: '1.5px solid #e2e8f0',
         }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 22, fontWeight: 900, color: '#38bdf8' }}>
+                <span style={{ fontSize: 22, fontWeight: 900, color: '#1d4ed8' }}>
                   НАРЯД В ЦЕХ #{order.id}
                 </span>
-                <span style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9' }}>
+                <span style={{ fontSize: 18, fontWeight: 700, color: '#0f172a' }}>
                   «{order.title || 'Без названия'}»
                 </span>
                 <Tag color={stageInfo.color} style={{ fontSize: 13, fontWeight: 700, padding: '2px 10px' }}>
                   {stageInfo.label}
                 </Tag>
               </div>
-              <div style={{ fontSize: 13, color: '#94a3b8', marginTop: 4, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                <span>Заказчик: <b style={{ color: '#e2e8f0' }}>{order.client_name || order.contractor || 'Частный заказчик'}</b></span>
-                {order.invoice_num && <span>Счёт: <b style={{ color: '#e2e8f0' }}>№ {order.invoice_num}</b></span>}
-                {order.contract_num && <span>Договор: <b style={{ color: '#e2e8f0' }}>№ {order.contract_num}</b></span>}
+              <div style={{ fontSize: 13, color: '#64748b', marginTop: 4, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                <span>Заказчик: <b style={{ color: '#0f172a' }}>{order.client_name || order.contractor || 'Частный заказчик'}</b></span>
+                {order.invoice_num && <span>Счёт: <b style={{ color: '#0f172a' }}>№ {order.invoice_num}</b></span>}
+                {order.contract_num && <span>Договор: <b style={{ color: '#0f172a' }}>№ {order.contract_num}</b></span>}
               </div>
             </div>
 
             {/* Даты производства */}
-            <div style={{ display: 'flex', gap: 16, background: '#1e293b', padding: '8px 14px', borderRadius: 8, border: '1px solid #475569' }}>
+            <div style={{ display: 'flex', gap: 16, background: '#ffffff', padding: '8px 14px', borderRadius: 8, border: '1px solid #cbd5e1' }}>
               <div>
-                <div style={{ fontSize: 11, color: '#94a3b8' }}>Запуск</div>
-                <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc' }}>{order.launch_date || '—'}</div>
+                <div style={{ fontSize: 11, color: '#64748b' }}>Запуск</div>
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{order.launch_date || '—'}</div>
               </div>
-              <div style={{ borderLeft: '1px solid #475569', paddingLeft: 14 }}>
-                <div style={{ fontSize: 11, color: '#38bdf8' }}>Готовность (цех)</div>
-                <div style={{ fontSize: 14, fontWeight: 800, color: '#38bdf8' }}>{order.ready_date || '—'}</div>
+              <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: 14 }}>
+                <div style={{ fontSize: 11, color: '#2563eb' }}>Готовность (цех)</div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: '#1d4ed8' }}>{order.ready_date || '—'}</div>
               </div>
-              <div style={{ borderLeft: '1px solid #475569', paddingLeft: 14 }}>
-                <div style={{ fontSize: 11, color: '#94a3b8' }}>Отгрузка</div>
-                <div style={{ fontSize: 13, fontWeight: 700, color: '#4ade80' }}>{order.ship_date || '—'}</div>
+              <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: 14 }}>
+                <div style={{ fontSize: 11, color: '#64748b' }}>Отгрузка</div>
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#16a34a' }}>{order.ship_date || '—'}</div>
               </div>
             </div>
           </div>
 
           {/* НАВИГАЦИЯ ПО ПОЗИЦИЯМ ЗАКАЗА */}
           {items.length > 1 && (
-            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 12, color: '#94a3b8', marginRight: 4 }}>Позиции заказа:</span>
+                <span style={{ fontSize: 12, color: '#64748b', marginRight: 4 }}>Позиции заказа:</span>
                 {items.map((it, idx) => {
                   const isSelected = idx === selectedIndex
                   return (
@@ -243,9 +243,9 @@ export default function InteractiveNaryadModal({
                       style={{
                         borderRadius: 6,
                         fontWeight: isSelected ? 700 : 500,
-                        background: isSelected ? '#2563eb' : '#1e293b',
-                        borderColor: isSelected ? '#3b82f6' : '#475569',
-                        color: isSelected ? '#ffffff' : '#cbd5e1',
+                        background: isSelected ? '#2563eb' : '#ffffff',
+                        borderColor: isSelected ? '#2563eb' : '#cbd5e1',
+                        color: isSelected ? '#ffffff' : '#334155',
                       }}
                     >
                       Поз. #{it.item_number} ({it.quantity} шт)
@@ -260,11 +260,11 @@ export default function InteractiveNaryadModal({
                   icon={<ArrowLeftOutlined />}
                   disabled={selectedIndex === 0}
                   onClick={() => setSelectedIndex((prev) => Math.max(0, prev - 1))}
-                  style={{ background: '#1e293b', borderColor: '#475569', color: '#cbd5e1' }}
+                  style={{ background: '#ffffff', borderColor: '#cbd5e1', color: '#334155' }}
                 >
                   Пред.
                 </Button>
-                <span style={{ fontSize: 12, color: '#94a3b8', padding: '0 4px' }}>
+                <span style={{ fontSize: 12, color: '#64748b', padding: '0 4px' }}>
                   {selectedIndex + 1} из {items.length}
                 </span>
                 <Button
@@ -272,7 +272,7 @@ export default function InteractiveNaryadModal({
                   icon={<ArrowRightOutlined />}
                   disabled={selectedIndex === items.length - 1}
                   onClick={() => setSelectedIndex((prev) => Math.min(items.length - 1, prev + 1))}
-                  style={{ background: '#1e293b', borderColor: '#475569', color: '#cbd5e1' }}
+                  style={{ background: '#ffffff', borderColor: '#cbd5e1', color: '#334155' }}
                 >
                   След.
                 </Button>

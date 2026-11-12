@@ -186,14 +186,15 @@ export default function ProductionMonitorPage() {
   }, [filteredOrders])
 
   return (
-    <div style={{ padding: '16px 20px', minHeight: '100vh', background: '#0f172a', color: '#f8fafc' }}>
+    <div style={{ padding: '16px 20px', minHeight: '100vh', background: '#f1f5f9', color: '#0f172a' }}>
       {/* Верхняя панель управления монитором цеха */}
       <div style={{
-        background: '#1e293b',
+        background: '#ffffff',
         borderRadius: 12,
         padding: '14px 20px',
         marginBottom: 16,
-        border: '1px solid #334155',
+        border: '1px solid #cbd5e1',
+        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)',
         display: 'flex',
         flexWrap: 'wrap',
         gap: 14,
@@ -203,6 +204,7 @@ export default function ProductionMonitorPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <div style={{
             background: '#2563eb',
+            color: '#ffffff',
             borderRadius: 8,
             width: 42,
             height: 42,
@@ -213,13 +215,13 @@ export default function ProductionMonitorPage() {
             🏭
           </div>
           <div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ fontSize: 18, fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 8 }}>
               <span>Цеховой монитор производства</span>
               <Tag color="cyan" style={{ margin: 0, fontWeight: 700 }}>
                 {filteredOrders.length} заказов · {totalActiveDoors} дверей
               </Tag>
             </div>
-            <div style={{ fontSize: 12, color: '#94a3b8' }}>
+            <div style={{ fontSize: 12, color: '#64748b' }}>
               Крупный сенсорный экран для мастеров цеха: габариты, цвета RAL, стеклопакеты и смена этапов в 1 клик
             </div>
           </div>
@@ -231,7 +233,7 @@ export default function ProductionMonitorPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             allowClear
-            style={{ width: 280, background: '#0f172a', borderColor: '#475569', color: '#f8fafc' }}
+            style={{ width: 280 }}
           />
 
           <Segmented
@@ -243,11 +245,10 @@ export default function ProductionMonitorPage() {
               { label: '⏳ В очереди', value: 'approved' },
               { label: '✅ Готово', value: 'ready' },
             ]}
-            style={{ background: '#0f172a' }}
           />
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#0f172a', padding: '4px 10px', borderRadius: 6, border: '1px solid #334155' }}>
-            <span style={{ fontSize: 12, color: '#94a3b8' }}>Авто {refreshCountdown}с</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#f8fafc', padding: '4px 10px', borderRadius: 6, border: '1px solid #e2e8f0' }}>
+            <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Авто {refreshCountdown}с</span>
             <Switch
               size="small"
               checked={autoRefresh}
@@ -259,7 +260,7 @@ export default function ProductionMonitorPage() {
             type="primary"
             icon={<ReloadOutlined spin={loading} />}
             onClick={loadData}
-            style={{ background: '#3b82f6', borderColor: '#3b82f6', fontWeight: 600 }}
+            style={{ background: '#2563eb', borderColor: '#2563eb', fontWeight: 600 }}
           >
             Обновить
           </Button>
@@ -272,8 +273,8 @@ export default function ProductionMonitorPage() {
           <Spin size="large" tip="Загрузка очереди производства..." />
         </div>
       ) : filteredOrders.length === 0 ? (
-        <Card style={{ background: '#1e293b', borderColor: '#334155', textAlign: 'center', padding: '60px 0' }}>
-          <Empty description={<span style={{ color: '#94a3b8' }}>Нет заказов в выбранном статусе цеха</span>} />
+        <Card style={{ background: '#ffffff', borderColor: '#cbd5e1', textAlign: 'center', padding: '60px 0' }}>
+          <Empty description={<span style={{ color: '#64748b' }}>Нет заказов в выбранном статусе цеха</span>} />
         </Card>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -285,18 +286,18 @@ export default function ProductionMonitorPage() {
               <div
                 key={order.id}
                 style={{
-                  background: '#1e293b',
+                  background: '#ffffff',
                   borderRadius: 12,
-                  border: isUrgent ? '2px solid #ef4444' : '1px solid #334155',
-                  boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.3)',
+                  border: isUrgent ? '2px solid #ef4444' : '1px solid #cbd5e1',
+                  boxShadow: '0 2px 6px rgba(0, 0, 0, 0.05)',
                   overflow: 'hidden',
                 }}
               >
                 {/* Шапка карточки заказа */}
                 <div style={{
                   padding: '12px 18px',
-                  background: '#0f172a',
-                  borderBottom: '1px solid #334155',
+                  background: '#f8fafc',
+                  borderBottom: '1px solid #e2e8f0',
                   display: 'flex',
                   flexWrap: 'wrap',
                   gap: 12,
@@ -304,10 +305,10 @@ export default function ProductionMonitorPage() {
                   alignItems: 'center',
                 }}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-                    <span style={{ fontSize: 18, fontWeight: 800, color: '#38bdf8' }}>
+                    <span style={{ fontSize: 18, fontWeight: 900, color: '#1d4ed8' }}>
                       #{order.id}
                     </span>
-                    <span style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+                    <span style={{ fontSize: 16, fontWeight: 700, color: '#0f172a' }}>
                       {order.title || 'Без названия'}
                     </span>
                     <Tag color="cyan" style={{ fontSize: 12, fontWeight: 600 }}>
@@ -329,19 +330,19 @@ export default function ProductionMonitorPage() {
                   </div>
 
                   {/* Даты и Сроки */}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12, color: '#94a3b8' }}>
-                    {order.launch_date && <span>Запуск: <b style={{ color: '#f8fafc' }}>{order.launch_date}</b></span>}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12, color: '#64748b' }}>
+                    {order.launch_date && <span>Запуск: <b style={{ color: '#0f172a' }}>{order.launch_date}</b></span>}
                     {order.ready_date && (
-                      <span style={{ color: isUrgent ? '#f87171' : '#f8fafc' }}>
-                        📅 Готовность: <b style={{ fontSize: 13 }}>{order.ready_date}</b> {isUrgent && '🔥 СРОЧНО!'}
+                      <span style={{ color: isUrgent ? '#dc2626' : '#0f172a' }}>
+                        📅 Готовность: <b style={{ fontSize: 13, color: isUrgent ? '#dc2626' : '#0f172a' }}>{order.ready_date}</b> {isUrgent && '🔥 СРОЧНО!'}
                       </span>
                     )}
-                    {order.ship_date && <span>Отгрузка: <b style={{ color: '#f8fafc' }}>{order.ship_date}</b></span>}
+                    {order.ship_date && <span>Отгрузка: <b style={{ color: '#0f172a' }}>{order.ship_date}</b></span>}
                   </div>
                 </div>
 
                 {/* Таблица/Сетка дверей в этом заказе */}
-                <div style={{ padding: '14px 18px' }}>
+                <div style={{ padding: '14px 18px', background: '#ffffff' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: 12 }}>
                     {order.items.map((it) => {
                       const ral = String(it.params?.color_ral || '7035').replace(/[^\d]/g, '')
@@ -357,10 +358,10 @@ export default function ProductionMonitorPage() {
                           onClick={() => setNaryadModalData({ open: true, order, itemId: it.id })}
                           title="Кликните на дверь, чтобы открыть интерактивную карту наряда"
                           style={{
-                            background: '#0f172a',
+                            background: '#f8fafc',
                             borderRadius: 8,
                             padding: '12px 14px',
-                            border: '1px solid #334155',
+                            border: '1.5px solid #e2e8f0',
                             display: 'flex',
                             flexDirection: 'column',
                             gap: 6,
@@ -368,12 +369,14 @@ export default function ProductionMonitorPage() {
                             transition: 'all 0.15s ease-in-out',
                           }}
                           onMouseEnter={(e) => {
-                            e.currentTarget.style.borderColor = '#38bdf8'
+                            e.currentTarget.style.borderColor = '#2563eb'
+                            e.currentTarget.style.background = '#eff6ff'
                             e.currentTarget.style.transform = 'translateY(-2px)'
-                            e.currentTarget.style.boxShadow = '0 6px 12px rgba(56, 189, 248, 0.15)'
+                            e.currentTarget.style.boxShadow = '0 6px 12px rgba(37, 99, 235, 0.12)'
                           }}
                           onMouseLeave={(e) => {
-                            e.currentTarget.style.borderColor = '#334155'
+                            e.currentTarget.style.borderColor = '#e2e8f0'
+                            e.currentTarget.style.background = '#f8fafc'
                             e.currentTarget.style.transform = 'none'
                             e.currentTarget.style.boxShadow = 'none'
                           }}
@@ -381,12 +384,12 @@ export default function ProductionMonitorPage() {
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                               <span style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>#{it.item_number}</span>
-                              <span style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc' }}>
+                              <span style={{ fontSize: 15, fontWeight: 700, color: '#0f172a' }}>
                                 {isFramuga ? '🪟 Фрамуга' : (it.panels === 2 ? '🚪 2-польная' : '🚪 1-польная')}
                               </span>
                             </div>
                             <Space size={6}>
-                              <Tag color="blue" style={{ fontSize: 11, fontWeight: 600, padding: '1px 6px', margin: 0, border: 'none' }}>
+                              <Tag color="blue" style={{ fontSize: 11, fontWeight: 600, padding: '1px 6px', margin: 0 }}>
                                 👁️ Наряд
                               </Tag>
                               <Tag color="magenta" style={{ fontSize: 14, fontWeight: 800, padding: '2px 8px', margin: 0 }}>
@@ -397,9 +400,9 @@ export default function ProductionMonitorPage() {
 
                           {/* Габариты крупным шрифтом */}
                           <div style={{
-                            fontSize: 20,
+                            fontSize: 22,
                             fontWeight: 800,
-                            color: '#38bdf8',
+                            color: '#1d4ed8',
                             letterSpacing: 0.5,
                             margin: '4px 0',
                           }}>
@@ -415,12 +418,13 @@ export default function ProductionMonitorPage() {
                               gap: 6,
                               padding: '2px 8px',
                               borderRadius: 4,
-                              background: '#1e293b',
-                              border: '1px solid #475569',
+                              background: '#ffffff',
+                              border: '1px solid #cbd5e1',
                               fontSize: 11,
                               fontWeight: 600,
+                              color: '#1e293b',
                             }}>
-                              <span style={{ width: 12, height: 12, borderRadius: 2, background: hexColor, display: 'inline-block', border: '1px solid #cbd5e1' }} />
+                              <span style={{ width: 12, height: 12, borderRadius: 2, background: hexColor, display: 'inline-block', border: '1px solid #94a3b8' }} />
                               <span>RAL {it.params?.color_ral || '7035'}</span>
                             </div>
 
@@ -430,7 +434,7 @@ export default function ProductionMonitorPage() {
                                 🪟 {glassText}
                               </Tag>
                             ) : (
-                              <Tag style={{ fontSize: 11, color: '#94a3b8', margin: 0 }}>Глухая</Tag>
+                              <Tag style={{ fontSize: 11, color: '#64748b', margin: 0 }}>Глухая</Tag>
                             )}
 
                             {/* Замок */}
@@ -443,7 +447,7 @@ export default function ProductionMonitorPage() {
 
                           {/* Примечание или маркировка клиента */}
                           {it.client_marking && (
-                            <div style={{ fontSize: 11, color: '#cbd5e1', background: '#1e293b', padding: '3px 6px', borderRadius: 4, marginTop: 4 }}>
+                            <div style={{ fontSize: 11, color: '#1e40af', background: '#dbeafe', border: '1px solid #bfdbfe', padding: '3px 6px', borderRadius: 4, marginTop: 4 }}>
                               🏷️ Маркировка: <b>{it.client_marking}</b>
                             </div>
                           )}
@@ -456,8 +460,8 @@ export default function ProductionMonitorPage() {
                 {/* Нижняя панель действий цеха */}
                 <div style={{
                   padding: '10px 18px',
-                  background: '#0f172a',
-                  borderTop: '1px solid #334155',
+                  background: '#f8fafc',
+                  borderTop: '1px solid #e2e8f0',
                   display: 'flex',
                   flexWrap: 'wrap',
                   gap: 10,
@@ -467,17 +471,17 @@ export default function ProductionMonitorPage() {
                   <Space wrap size={8}>
                     <Button
                       size="middle"
-                      icon={<FileExcelOutlined style={{ color: '#22c55e' }} />}
+                      icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
                       onClick={() => handleDownloadNaryads(order.id)}
-                      style={{ background: '#1e293b', borderColor: '#475569', color: '#f8fafc', fontWeight: 600 }}
+                      style={{ fontWeight: 600 }}
                     >
                       📋 Скачать наряды (.zip)
                     </Button>
                     <Button
                       size="middle"
-                      icon={<TagOutlined style={{ color: '#f59e0b' }} />}
+                      icon={<TagOutlined style={{ color: '#d97706' }} />}
                       onClick={() => setLabelModalData({ open: true, orderId: order.id, item: order.items[0], isBatch: true })}
-                      style={{ background: '#1e293b', borderColor: '#475569', color: '#f8fafc', fontWeight: 600 }}
+                      style={{ fontWeight: 600 }}
                     >
                       🏷️ Печать этикеток Godex
                     </Button>
