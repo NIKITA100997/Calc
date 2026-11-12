@@ -339,6 +339,7 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/steklo/orders/archive", {"GET"}, "history.view"),
         ("/api/analytics/", {"GET"}, "analytics.view"),
         # Planning / Production calendar
+        ("/api/planning/shop-monitor", {"GET"}, "orders.view"),
         ("/api/planning/unassigned", {"GET"}, "orders.view"),
         ("/api/planning/schedule", {"GET"}, "orders.view"),
         ("/api/planning/schedule", {"POST"}, "orders.edit"),
