@@ -274,6 +274,10 @@ export default function StekloPage() {
       setCGlasses(['3.1.3'])
       setCSpacers([])
       setCTempers([''])
+    } else if (newType === 'Стекло (отдельно)') {
+      setCGlasses(['4М1'])
+      setCSpacers([])
+      setCTempers([''])
     } else {
       setCGlasses(['4М1', '4М1'])
       setCSpacers(['16 алюм'])
@@ -823,6 +827,10 @@ export default function StekloPage() {
                     >
                       {(packetType === 'Противопожарный'
                         ? catalog?.fire_glasses
+                        : packetType === 'Триплекс (отдельно)'
+                        ? catalog?.simple_glass_groups?.['Триплекс'] || ['3.1.3', '4.1.4']
+                        : packetType === 'Стекло (отдельно)'
+                        ? catalog?.simple_glasses?.filter(g => !['3.1.3', '4.1.4', '4.1.4-зерк'].includes(g))
                         : catalog?.simple_glasses
                       )?.map((opt) => (
                         <Select.Option key={opt} value={opt}>
@@ -853,7 +861,7 @@ export default function StekloPage() {
                     )}
                   </Space>
                 ))}
-                {packetType !== 'Триплекс (отдельно)' && cGlasses.length < 3 && (
+                {!['Триплекс (отдельно)', 'Стекло (отдельно)'].includes(packetType) && cGlasses.length < 3 && (
                   <Button size="small" type="dashed" onClick={handleAddCamera}>
                     + Камера
                   </Button>
@@ -2115,6 +2123,7 @@ export default function StekloPage() {
                 setNewProdPacketType(val)
                 if (val === 'Противопожарный') setNewProdFormula('4М1-16-4М1')
                 else if (val === 'Триплекс (отдельно)') setNewProdFormula('3.1.3')
+                else if (val === 'Стекло (отдельно)') setNewProdFormula('4М1')
                 else setNewProdFormula('4М1-16-4М1')
               }}
               style={{ width: '100%', marginTop: 4 }}
@@ -2123,6 +2132,7 @@ export default function StekloPage() {
               <Select.Option value="Однокамерный (СПО)">🪟 Однокамерный (СПО, 2 стекла)</Select.Option>
               <Select.Option value="Двухкамерный (СПД)">🪟 Двухкамерный (СПД, 3 стекла)</Select.Option>
               <Select.Option value="Триплекс (отдельно)">🛡️ Триплекс (отдельно)</Select.Option>
+              <Select.Option value="Стекло (отдельно)">🪟 Стекло (отдельно)</Select.Option>
             </Select>
           </div>
 

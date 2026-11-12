@@ -25,8 +25,9 @@ from openpyxl.utils import get_column_letter
 OUTPUT_DIR = "steklo_output"
 
 # --- Каталог конструктора ----------------------------------------------------
-PACKET_TYPES = ["Противопожарный", "Простой", "Триплекс (отдельно)"]
+PACKET_TYPES = ["Противопожарный", "Простой", "Триплекс (отдельно)", "Стекло (отдельно)"]
 TRIPLEX_ONLY_TYPE = "Триплекс (отдельно)"
+GLASS_ONLY_TYPE = "Стекло (отдельно)"
 
 # Противопожарный: стекло только 4М1/5М1, дистанция только 14/16.
 FIRE_GLASSES = ["4М1", "5М1"]
@@ -67,13 +68,16 @@ def glass_options(packet_type):
         return list(FIRE_GLASSES)
     if packet_type == TRIPLEX_ONLY_TYPE:
         return list(SIMPLE_GLASS_GROUPS["Триплекс"])   # только 3.1.3 / 4.1.4
+    if packet_type == GLASS_ONLY_TYPE:
+        # Листовые стёкла в нарезку (без триплекса)
+        return [g for g in SIMPLE_GLASSES if g not in SIMPLE_GLASS_GROUPS["Триплекс"]]
     return list(SIMPLE_GLASSES)
 
 
 def spacer_options(packet_type):
     if packet_type == "Противопожарный":
         return list(FIRE_SPACERS)
-    if packet_type == TRIPLEX_ONLY_TYPE:
+    if packet_type in (TRIPLEX_ONLY_TYPE, GLASS_ONLY_TYPE):
         return []                                       # рамки нет — это не стеклопакет
     return list(SIMPLE_SPACERS)
 
@@ -414,6 +418,9 @@ COST_MODELS = {
     # Триплекс отдельно (не стеклопакет): только стекло + плёнка/скотч + закалка +
     # кромка + раскрой + печь. Нет рамки/герметиков/сита/ФОТ сборки стеклопакета.
     "Триплекс": dict(aux_rate=0.05, consumables=[]),
+    # Стекло отдельно (не стеклопакет, не триплекс): только стекло + закалка (если выбрана) +
+    # кромка + раскрой. Нет рамки/герметиков/сита/ФОТ сборки стеклопакета/печи триплекса.
+    "Стекло": dict(aux_rate=0.05, consumables=[]),
 }
 
 
@@ -552,6 +559,8 @@ def _frame_len_m(width_mm, height_mm, n_spacers):
 def _cost_model_key(packet_type, spacers, glasses=None):
     if packet_type == TRIPLEX_ONLY_TYPE:
         return "Триплекс" if len(glasses or []) == 1 else None
+    if packet_type == GLASS_ONLY_TYPE:
+        return "Стекло" if len(glasses or []) == 1 else None
     n = len(spacers or [])
     if packet_type == "Противопожарный":
         return "Противопожарный" if n == 1 else None
@@ -611,7 +620,9 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
            "unit_cost": None, "unit_cost_known": 0.0, "row_cost": None, "row_cost_known": 0.0,
            "cost_m2": None, "cost_m2_known": 0.0, "missing": []}
     _triplex_only = packet_type == TRIPLEX_ONLY_TYPE
-    if not glasses or (not spacers and not _triplex_only):
+    _glass_only = packet_type == GLASS_ONLY_TYPE
+    _no_spacers = _triplex_only or _glass_only
+    if not glasses or (not spacers and not _no_spacers):
         out["missing"].append("нет состава (стекло/рамка) — пересоберите позицию в конструкторе")
         return out
     mkey = _cost_model_key(packet_type, spacers, glasses)
@@ -619,6 +630,8 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
         out["missing"].append(
             "триплекс отдельно — ровно одно стекло (3.1.3 или 4.1.4)"
             if _triplex_only else
+            "стекло отдельно — ровно одно стекло (напр. 4М1, 5М1)"
+            if _glass_only else
             "нет норматива: противопожарный стеклопакет только однокамерный"
             if packet_type == "Противопожарный"
             else f"нет норматива для {len(spacers)}-камерного стеклопакета")
@@ -840,9 +853,9 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
                   "per_unit": True})
 
     # --- ФОТ участка сборки: з/п ÷ производительность → ₽/м² × площадь ---
-    # (для отдельного триплекса участка сборки стеклопакета нет — только печь)
+    # (для отдельного стекла и триплекса участка сборки стеклопакета нет)
     fot = 0
-    if mkey != "Триплекс":
+    if mkey not in ("Триплекс", "Стекло"):
         if mkey == "Противопожарный":
             zp = _ovr("norm::ППЖ::zp_day", FIRE_ZP_DAY)
             prod = _ovr("norm::ППЖ::prod_day_m2", FIRE_PROD_DAY_M2)
@@ -2511,7 +2524,8 @@ def build_kp_items(rows):
         price_total = r.get("price_with_markup") or 0
         unit_price = round(price_total / qty, 2) if qty else price_total
         is_triplex_pos = r.get("packet_type") == TRIPLEX_ONLY_TYPE
-        kind_word = "Триплекс" if is_triplex_pos else "Стеклопакет"
+        is_glass_pos = r.get("packet_type") == GLASS_ONLY_TYPE
+        kind_word = "Стекло" if is_glass_pos else ("Триплекс" if is_triplex_pos else "Стеклопакет")
         name = f"{kind_word} {r['filling']}"
         if is_triplex_pos:
             glasses = r.get("glasses") or []
@@ -2621,7 +2635,8 @@ _TEMPER_LINE_RE = re.compile(
     r"(?:,\s*лист\s*(?P<pane>\d)/2)?\)(?P<manual> — цена вписана вручную)?$")
 _FILM_LINE_RE = re.compile(r"^Плёнка триплекса (?P<label>.+?) \[партия \d+ шт\]$")
 _KIND_LABEL_REV = {"обычная": "regular", "энергосберегающая": "energy"}
-_MODEL_TO_PACKET_TYPE = {"Триплекс": TRIPLEX_ONLY_TYPE, "Противопожарный": "Противопожарный",
+_MODEL_TO_PACKET_TYPE = {"Триплекс": TRIPLEX_ONLY_TYPE, "Стекло": GLASS_ONLY_TYPE,
+                         "Противопожарный": "Противопожарный",
                          "Однокамерный": "Простой", "Двухкамерный": "Простой"}
 
 

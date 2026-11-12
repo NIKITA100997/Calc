@@ -28,6 +28,7 @@ from steklo_order_generator import (
     generate_steklo_report_excel, compute_rows as _steklo_compute_rows,
     build_filling as _steklo_build_filling, PACKET_TYPES as _STEKLO_PACKET_TYPES,
     TRIPLEX_ONLY_TYPE as _STEKLO_TRIPLEX_ONLY,
+    GLASS_ONLY_TYPE as _STEKLO_GLASS_ONLY,
     glass_options as _steklo_glass_options, spacer_options as _steklo_spacer_options,
     cost_price_catalog as _steklo_price_catalog,
     generate_cost_price_template_excel as _steklo_price_template_xlsx,
@@ -9140,6 +9141,8 @@ def steklo_order_page():
         g_opts = _steklo_glass_options(ptype)
         s_opts = _steklo_spacer_options(ptype)
         _triplex_only = ptype == _STEKLO_TRIPLEX_ONLY
+        _glass_only = ptype == _STEKLO_GLASS_ONLY
+        _no_spacer = _triplex_only or _glass_only
 
         # смена типа — сбрасываем структуру и виджеты конструктора (у нового типа
         # другие допустимые марки/рамки, старое значение в st.session_state[key]
@@ -9149,7 +9152,7 @@ def steklo_order_page():
                       if k.startswith(("steklo_cg_", "steklo_cs_", "steklo_ct_", "steklo_ctp_",
                                        "steklo_ctp2_", "steklo_cft_"))]:
                 del st.session_state[k]
-            if _triplex_only:
+            if _no_spacer:
                 st.session_state["steklo_c_glasses"] = [g_opts[0]]
                 st.session_state["steklo_c_spacers"] = []
                 st.session_state["steklo_c_tempers"] = [""]
@@ -9165,9 +9168,9 @@ def steklo_order_page():
                 st.session_state["steklo_c_film_types"] = [_STEKLO_FILM_TYPE_DEFAULT] * 2
             st.session_state["_steklo_prev_type"] = ptype
 
-        _g_def = [g_opts[0]] if _triplex_only else [g_opts[0], g_opts[0]]
+        _g_def = [g_opts[0]] if _no_spacer else [g_opts[0], g_opts[0]]
         glasses = st.session_state.get("steklo_c_glasses") or _g_def
-        spacers = [] if _triplex_only else (st.session_state.get("steklo_c_spacers") or [s_opts[0]])
+        spacers = [] if _no_spacer else (st.session_state.get("steklo_c_spacers") or [s_opts[0]])
         tempers = st.session_state.get("steklo_c_tempers") or [""] * len(glasses)
         temper_prices = st.session_state.get("steklo_c_temper_prices") or [None] * len(glasses)
         temper_prices2 = st.session_state.get("steklo_c_temper_prices2") or [None] * len(glasses)
@@ -9181,10 +9184,12 @@ def steklo_order_page():
 
         st.caption("Триплекс отдельно — одно стекло (3.1.3 / 4.1.4), без рамки."
                    if _triplex_only else
-                   "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
-                   "закалки (в формуле «(зак)»/«(энергозак)»); цену закалки, если она "
-                   "есть, впишите вручную — она у поставщиков часто меняется. Кнопка "
-                   "ниже добавляет ещё одну камеру.")
+                   ("Стекло отдельно — один лист стекла в размер (4М1 / 5М1 / с покрытием / зеркало), без рамки."
+                    if _glass_only else
+                    "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
+                    "закалки (в формуле «(зак)»/«(энергозак)»); цену закалки, если она "
+                    "есть, впишите вручную — она у поставщиков часто меняется. Кнопка "
+                    "ниже добавляет ещё одну камеру."))
         new_g, new_s, new_t, new_tp, new_tp2, new_ft = [], [], [], [], [], []
         for i in range(len(glasses)):
             gc1, gc2, gc3 = st.columns([3, 2, 2])
@@ -9264,7 +9269,7 @@ def steklo_order_page():
 
         bc1, bc2 = st.columns(2)
         with bc1:
-            if not _triplex_only and st.button("➕ Добавить камеру", key="steklo_add_cam",
+            if not _no_spacer and st.button("➕ Добавить камеру", key="steklo_add_cam",
                                                use_container_width=True):
                 st.session_state["steklo_c_glasses"] = new_g + [g_opts[0]]
                 st.session_state["steklo_c_spacers"] = new_s + [s_opts[0]]
@@ -9274,7 +9279,7 @@ def steklo_order_page():
                 st.session_state["steklo_c_film_types"] = new_ft + [_STEKLO_FILM_TYPE_DEFAULT]
                 st.rerun()
         with bc2:
-            if not _triplex_only and len(new_g) > 2 and st.button(
+            if not _no_spacer and len(new_g) > 2 and st.button(
                     "➖ Убрать последнюю камеру", key="steklo_del_cam",
                     use_container_width=True):
                 st.session_state.pop(f"steklo_cg_{len(new_g) - 1}", None)
@@ -9890,12 +9895,14 @@ def steklo_sales_order_page():
         g_opts = _steklo_glass_options(ptype)
         s_opts = _steklo_spacer_options(ptype)
         _triplex_only = ptype == _STEKLO_TRIPLEX_ONLY
+        _glass_only = ptype == _STEKLO_GLASS_ONLY
+        _no_spacer = _triplex_only or _glass_only
 
         if st.session_state.get("_steklo_s_prev_type") != ptype:
             for k in [k for k in st.session_state
                       if k.startswith(("steklo_scg_", "steklo_scs_", "steklo_sct_", "steklo_scft_"))]:
                 del st.session_state[k]
-            if _triplex_only:
+            if _no_spacer:
                 st.session_state["steklo_sc_glasses"] = [g_opts[0]]
                 st.session_state["steklo_sc_spacers"] = []
                 st.session_state["steklo_sc_tempers"] = [""]
@@ -9907,9 +9914,9 @@ def steklo_sales_order_page():
                 st.session_state["steklo_sc_film_types"] = [_STEKLO_FILM_TYPE_DEFAULT] * 2
             st.session_state["_steklo_s_prev_type"] = ptype
 
-        _g_def = [g_opts[0]] if _triplex_only else [g_opts[0], g_opts[0]]
+        _g_def = [g_opts[0]] if _no_spacer else [g_opts[0], g_opts[0]]
         glasses = st.session_state.get("steklo_sc_glasses") or _g_def
-        spacers = [] if _triplex_only else (st.session_state.get("steklo_sc_spacers") or [s_opts[0]])
+        spacers = [] if _no_spacer else (st.session_state.get("steklo_sc_spacers") or [s_opts[0]])
         tempers = st.session_state.get("steklo_sc_tempers") or [""] * len(glasses)
         film_types = st.session_state.get("steklo_sc_film_types") or [_STEKLO_FILM_TYPE_DEFAULT] * len(glasses)
         glasses = [g if g in g_opts else g_opts[0] for g in glasses]
@@ -9919,9 +9926,11 @@ def steklo_sales_order_page():
 
         st.caption("Триплекс отдельно — одно стекло (3.1.3 / 4.1.4), без рамки."
                    if _triplex_only else
-                   "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
-                   "закалки (в формуле «(зак)»/«(энергозак)»). Кнопка ниже добавляет "
-                   "ещё одну камеру.")
+                   ("Стекло отдельно — один лист стекла в размер (4М1 / 5М1 / с покрытием / зеркало), без рамки."
+                    if _glass_only else
+                    "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
+                    "закалки (в формуле «(зак)»/«(энергозак)»). Кнопка ниже добавляет "
+                    "ещё одну камеру."))
         new_g, new_s, new_t, new_ft = [], [], [], []
         for i in range(len(glasses)):
             gc1, gc2 = st.columns([5, 3])
@@ -9963,7 +9972,7 @@ def steklo_sales_order_page():
 
         bc1, bc2 = st.columns(2)
         with bc1:
-            if not _triplex_only and st.button("➕ Добавить камеру", key="steklo_s_add_cam",
+            if not _no_spacer and st.button("➕ Добавить камеру", key="steklo_s_add_cam",
                                                use_container_width=True):
                 st.session_state["steklo_sc_glasses"] = new_g + [g_opts[0]]
                 st.session_state["steklo_sc_spacers"] = new_s + [s_opts[0]]
@@ -9971,7 +9980,7 @@ def steklo_sales_order_page():
                 st.session_state["steklo_sc_film_types"] = new_ft + [_STEKLO_FILM_TYPE_DEFAULT]
                 st.rerun()
         with bc2:
-            if not _triplex_only and len(new_g) > 2 and st.button(
+            if not _no_spacer and len(new_g) > 2 and st.button(
                     "➖ Убрать последнюю камеру", key="steklo_s_del_cam",
                     use_container_width=True):
                 st.session_state.pop(f"steklo_scg_{len(new_g) - 1}", None)
