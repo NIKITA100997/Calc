@@ -173,6 +173,17 @@ function DoorBlueprint({
     const ralKey = (colorRal || '7035').replace(/[^\d]/g, '')
     const fillColor = RAL_HEX_MAP[ralKey] || '#94a3b8'
 
+    const hasVentFramuga = ventGrilles > 0
+    const fgW = Math.max(8, Math.min(sW - 12, Math.round((glassWidth || 150) * fScale)))
+    const fgH = Math.max(8, Math.min(sH - 12, Math.round((glassHeight || 150) * fScale)))
+    const fgX = pad + (sW - fgW) / 2
+    const fgY = pad + (sH - fgH) / 2
+
+    const fvW = Math.max(12, Math.min(sW - 12, Math.round((ventWidth || 300) * fScale)))
+    const fvH = Math.max(8, Math.min(sH - 12, Math.round((ventHeight || 150) * fScale)))
+    const fvX = pad + (sW - fvW) / 2
+    const fvY = pad + (sH - fvH) / 2
+
     return (
       <div style={{ textAlign: 'center', padding: '10px 0' }}>
         <svg
@@ -191,22 +202,40 @@ function DoorBlueprint({
           <text x={pad + sW / 2} y={pad - 9} fill="#64748b" fontSize={9} textAnchor="middle">{fw} мм</text>
           <text x={pad - 9} y={pad + sH / 2} fill="#64748b" fontSize={9} textAnchor="middle" transform={`rotate(-90 ${pad - 9} ${pad + sH / 2})`}>{fh} мм</text>
 
+          {/* Рама фрамуги */}
           <rect x={pad} y={pad} width={sW} height={sH} fill="#334155" rx={1} />
+          {/* Полотно фрамуги */}
+          <rect x={pad + 3} y={pad + 3} width={Math.max(6, sW - 6)} height={Math.max(6, sH - 6)} fill={fillColor} />
           
           {hasGlazing ? (
             <g>
-              <rect x={pad + 6} y={pad + 6} width={Math.max(10, sW - 12)} height={Math.max(10, sH - 12)} fill="#bae6fd" stroke="#0284c7" strokeWidth={1} />
-              <text x={pad + sW / 2} y={pad + sH / 2 + 3} fill="#0369a1" fontSize={8} textAnchor="middle">
-                Стекло {Math.max(glassWidth || fw - 150, 100)}×{Math.max(glassHeight || fh - 150, 80)} мм
+              <rect x={fgX} y={fgY} width={fgW} height={fgH} fill="#bae6fd" stroke="#0284c7" strokeWidth={1.5} rx={1} />
+              <text x={fgX + fgW / 2} y={fgY + fgH / 2 + 3} fill="#0369a1" fontSize={8} textAnchor="middle" fontWeight="bold">
+                {glassWidth || 150}×{glassHeight || 150}
+              </text>
+            </g>
+          ) : hasVentFramuga ? (
+            <g>
+              <rect x={fvX} y={fvY} width={fvW} height={fvH} fill="#334155" stroke="#0f172a" strokeWidth={1} rx={1} />
+              {Array.from({ length: 3 }).map((_, li) => (
+                <line
+                  key={li}
+                  x1={fvX + 2}
+                  y1={fvY + 2 + (li * (fvH - 4)) / 2}
+                  x2={fvX + fvW - 2}
+                  y2={fvY + 2 + (li * (fvH - 4)) / 2}
+                  stroke="#94a3b8"
+                  strokeWidth={1}
+                />
+              ))}
+              <text x={fvX + fvW / 2} y={fvY + fvH / 2 + 3} fill="#ffffff" fontSize={8} textAnchor="middle" fontWeight="bold">
+                {ventWidth || 300}×{ventHeight || 150}
               </text>
             </g>
           ) : (
-            <g>
-              <rect x={pad + 4} y={pad + 4} width={Math.max(10, sW - 8)} height={Math.max(10, sH - 8)} fill={fillColor} />
-              <text x={pad + sW / 2} y={pad + sH / 2 + 3} fill="#ffffff" fontSize={8} textAnchor="middle">
-                Фрамуга {fw}×{fh}
-              </text>
-            </g>
+            <text x={pad + sW / 2} y={pad + sH / 2 + 3} fill="#ffffff" fontSize={8} textAnchor="middle">
+              Фрамуга глухая {fw}×{fh}
+            </text>
           )}
         </svg>
       </div>
@@ -268,8 +297,8 @@ function DoorBlueprint({
 
   // Остекление
   const showGlass = hasGlazing && glazingType && glazingType !== 'none'
-  const gW = Math.max(14, Math.round((glassWidth || 300) * scale))
-  const gH = Math.max(20, Math.round((glassHeight || 500) * scale))
+  const gW = Math.max(6, Math.round((glassWidth || 300) * scale))
+  const gH = Math.max(6, Math.round((glassHeight || 500) * scale))
 
   const isG2Active = (g2Same ?? true)
     ? showGlass
@@ -277,8 +306,8 @@ function DoorBlueprint({
   const showGlass2 = isDouble && isG2Active
   const actualG2W = (g2Same ?? true) ? (glassWidth || 300) : (glass2Width || 300)
   const actualG2H = (g2Same ?? true) ? (glassHeight || 500) : (glass2Height || 500)
-  const g2W = Math.max(14, Math.round(actualG2W * scale))
-  const g2H = Math.max(20, Math.round(actualG2H * scale))
+  const g2W = Math.max(6, Math.round(actualG2W * scale))
+  const g2H = Math.max(6, Math.round(actualG2H * scale))
 
 
 
@@ -286,9 +315,9 @@ function DoorBlueprint({
 
   const hasVent = ventGrilles > 0
 
-  const vW = Math.max(16, Math.round((ventWidth || 300) * scale))
+  const vW = Math.max(8, Math.round((ventWidth || 300) * scale))
 
-  const vH = Math.max(10, Math.round((ventHeight || 150) * scale))
+  const vH = Math.max(6, Math.round((ventHeight || 150) * scale))
 
   const vBottomOffset = Math.round((ventPosBottom || 150) * scale)
 
@@ -768,11 +797,11 @@ function DoorBlueprint({
 
                 x1={vX + 2}
 
-                y1={vY + 3 + (li * (vH - 6)) / 2}
+                y1={vY + 2 + (li * (vH - 4)) / 2}
 
                 x2={vX + vW - 2}
 
-                y2={vY + 3 + (li * (vH - 6)) / 2}
+                y2={vY + 2 + (li * (vH - 4)) / 2}
 
                 stroke="#94a3b8"
 
@@ -781,6 +810,26 @@ function DoorBlueprint({
               />
 
             ))}
+
+            <text
+
+              x={vX + vW / 2}
+
+              y={vY + vH / 2 + 3}
+
+              fill="#ffffff"
+
+              fontSize={7}
+
+              textAnchor="middle"
+
+              fontWeight="bold"
+
+            >
+
+              {ventWidth || 300}×{ventHeight || 150}
+
+            </text>
 
             <text
 
@@ -798,7 +847,7 @@ function DoorBlueprint({
 
             >
 
-              Вент {ventWidth}×{ventHeight} ({ventPosBottom} мм от низа)
+              Вент ({ventPosBottom} мм от низа)
 
             </text>
 
@@ -2383,11 +2432,23 @@ const [activeTab, setActiveTab] = useState('dimensions')
                   updateParam('glazing_type', 'pp_small_300x400')
                   updateParam('glass_width', Math.min(params.width - 150, 400))
                   updateParam('glass_height', Math.min(params.height - 150, 300))
+                  updateParam('vent_grilles', 0)
+                } else if (val === 'framuga_vent') {
+                  updateParam('glazing_type', 'none')
+                  updateParam('glazing2_type', 'none')
+                  updateParam('glass_width', 0)
+                  updateParam('glass_height', 0)
+                  updateParam('vent_grilles', 1)
+                  updateParam('vent_width_mm', Math.min(params.width - 150, 400))
+                  updateParam('vent_height_mm', Math.min(params.height - 100, 200))
                 } else if (!v.has_glazing) {
                   updateParam('glazing_type', 'none')
                   updateParam('glazing2_type', 'none')
                   updateParam('glass_width', 0)
                   updateParam('glass_height', 0)
+                  if (val === 'framuga_deaf') {
+                    updateParam('vent_grilles', 0)
+                  }
                 } else if (params.glazing_type === 'none') {
                   updateParam('glazing_type', 'ei60_24')
                   updateParam('glass_width', 300)
@@ -2603,6 +2664,40 @@ const [activeTab, setActiveTab] = useState('dimensions')
                       Площадь {isFramuga ? 'фрамуги' : 'полотна'}: <b>{(((params.width || 0) * (params.height || 0)) / 1000000).toFixed(2)} м²</b>
                     </div>
                   </Card>
+
+                  {isFramuga && params.pp_variant === 'framuga_vent' && (
+                    <Card size="small" title="Параметры вентиляционной решётки">
+                      <Row gutter={12}>
+                        <Col span={12}>
+                          <Form.Item label="Ширина решётки, мм" style={{ marginBottom: 6 }}>
+                            <InputNumber
+                              min={100}
+                              max={Math.max((params.width || 900) - 80, 200)}
+                              step={10}
+                              value={params.vent_width_mm || 300}
+                              onChange={(v) => updateParam('vent_width_mm', v !== null && v !== undefined ? v : 100)}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </Col>
+                        <Col span={12}>
+                          <Form.Item label="Высота решётки, мм" style={{ marginBottom: 6 }}>
+                            <InputNumber
+                              min={100}
+                              max={Math.max((params.height || 400) - 60, 150)}
+                              step={10}
+                              value={params.vent_height_mm || 150}
+                              onChange={(v) => updateParam('vent_height_mm', v !== null && v !== undefined ? v : 100)}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <div style={{ fontSize: 12, color: '#64748b' }}>
+                        Площадь решётки: <b>{(((params.vent_width_mm || 300) * (params.vent_height_mm || 150)) / 1000000).toFixed(3)} м²</b>
+                      </div>
+                    </Card>
+                  )}
 
                   {!isFramuga && (
                     <Card size="small" title="Тип открывания, позиционирование и порог">
@@ -3323,13 +3418,13 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                               min={150}
 
-                              max={900}
+                              max={isFramuga ? Math.max((params.width || 900) - 80, 200) : 900}
 
                               step={10}
 
                               value={params.glass_width}
 
-                              onChange={(v) => updateParam('glass_width', v || 300)}
+                              onChange={(v) => updateParam('glass_width', v !== null && v !== undefined ? v : 150)}
 
                               style={{ width: '100%' }}
 
@@ -3347,13 +3442,13 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                               min={150}
 
-                              max={1600}
+                              max={isFramuga ? Math.max((params.height || 400) - 80, 150) : 1600}
 
                               step={10}
 
                               value={params.glass_height}
 
-                              onChange={(v) => updateParam('glass_height', v || 500)}
+                              onChange={(v) => updateParam('glass_height', v !== null && v !== undefined ? v : 150)}
 
                               style={{ width: '100%' }}
 
@@ -3533,7 +3628,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                 value={params.glass2_width}
 
-                                onChange={(v) => updateParam('glass2_width', v || 300)}
+                                onChange={(v) => updateParam('glass2_width', v !== null && v !== undefined ? v : 150)}
 
                                 style={{ width: '100%' }}
 
@@ -3555,7 +3650,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                 value={params.glass2_height}
 
-                                onChange={(v) => updateParam('glass2_height', v || 500)}
+                                onChange={(v) => updateParam('glass2_height', v !== null && v !== undefined ? v : 150)}
 
                                 style={{ width: '100%' }}
 
@@ -4653,10 +4748,10 @@ const [activeTab, setActiveTab] = useState('dimensions')
                     colorRal={params.color_ral || '7035'}
                     hasGlazing={hasGlazing}
                     glazingType={params.glazing_type}
-                    glassWidth={params.glass_width}
-                    glassHeight={params.glass_height}
+                    glassWidth={params.glass_width || 150}
+                    glassHeight={params.glass_height || 150}
                     extraHinges={params.extra_hinges}
-                    ventGrilles={params.vent_grilles || 0}
+                    ventGrilles={params.vent_grilles || (params.pp_variant === 'framuga_vent' ? 1 : 0)}
                     ventWidth={params.vent_width_mm || 300}
                     ventHeight={params.vent_height_mm || 150}
                     ventPosBottom={params.vent_pos_bottom_mm || 150}

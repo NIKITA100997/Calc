@@ -164,6 +164,52 @@ def extract_scheme_params(calc_params):
     luke_w_mm = calc_params.get('luke_width_mm', 0)
     luke_h_mm = calc_params.get('luke_height_mm', 0)
 
+    pp_class = calc_params.get('pp_class', '')
+    pp_variant = calc_params.get('pp_variant', '')
+    is_framuga = (pp_class == 'framuga') or (pp_variant in ('framuga_deaf', 'framuga_glazed', 'framuga_vent'))
+    if is_framuga:
+        panels = 1
+        working_leaf_width = width
+        if pp_variant == 'framuga_glazed':
+            glazing_type = 'rect'
+            glazing_type_work = 'rect'
+            glazing_leaf = 'working'
+            if not glass_w:
+                raw_gw = calc_params.get('glass_width')
+                glass_w = int(raw_gw) if raw_gw and int(raw_gw) > 0 else 300
+            if not glass_h:
+                raw_gh = calc_params.get('glass_height')
+                glass_h = int(raw_gh) if raw_gh and int(raw_gh) > 0 else 200
+        elif pp_variant == 'framuga_vent':
+            glazing_type = 'none'
+            glazing_type_work = 'none'
+            glazing_leaf = 'none'
+            vent_count = 1
+            if not vent_w_mm:
+                raw_vw = calc_params.get('vent_width_mm') or calc_params.get('vent_width')
+                vent_w_mm = int(raw_vw) if raw_vw and int(raw_vw) > 0 else 300
+            if not vent_h_mm:
+                raw_vh = calc_params.get('vent_height_mm') or calc_params.get('vent_height')
+                vent_h_mm = int(raw_vh) if raw_vh and int(raw_vh) > 0 else 150
+        else:
+            glazing_type = 'none'
+            glazing_type_work = 'none'
+            glazing_leaf = 'none'
+            vent_count = 0
+    else:
+        if vent_count is None or vent_count == 0:
+            if calc_params.get('vent_grille') or calc_params.get('vent_grilles'):
+                try:
+                    vent_count = int(calc_params.get('vent_grilles') or 1)
+                except Exception:
+                    vent_count = 1
+            else:
+                vent_count = 0
+        if not vent_w_mm:
+            vent_w_mm = int(calc_params.get('vent_width') or 0)
+        if not vent_h_mm:
+            vent_h_mm = int(calc_params.get('vent_height') or 0)
+
     bumper_raw = calc_params.get('bumper', 'none')
     if bumper_raw == 'none':
         bumper_type = 'none'
@@ -183,7 +229,7 @@ def extract_scheme_params(calc_params):
         vent_count=vent_count, vent_w_mm=vent_w_mm, vent_h_mm=vent_h_mm,
         vent_pos_bottom_mm=vent_pos_bottom_mm, vent_anchor=vent_anchor,
         lukes_count=lukes_count, luke_w_mm=luke_w_mm, luke_h_mm=luke_h_mm,
-        bumper_type=bumper_type,
+        bumper_type=bumper_type, is_framuga=is_framuga,
     )
 
 
@@ -355,7 +401,7 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
     # реальный размер решётки, если задан в секции чертежей — иначе прежний
     # плейсхолдер (доля от ширины створки / условная высота)
     vent_gw = p['vent_w_mm'] * scale if p['vent_w_mm'] > 0 else (leaves['working'][2] - leaves['working'][0]) * 0.55
-    vent_gh = (p['vent_h_mm'] * scale + 14) if p['vent_h_mm'] > 0 else 120 * scale + 14
+    vent_gh = p['vent_h_mm'] * scale if p['vent_h_mm'] > 0 else 120 * scale
     vent_block_h = (vent_count * (vent_gh + 8) - 8) if vent_count > 0 else 0
 
     lukes_count = p['lukes_count']
@@ -575,20 +621,21 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
                 d.line([(x0_h + x1_h) / 2, y0_h, (x0_h + x1_h) / 2, y1_h], fill=LINE, width=1)
         records['hinges'][leaf_key] = rects
 
-    _draw_hinges('working', leaves['working'], hinge_side_working, hinge_count_working)
-    if panels == 2 and 'secondary' in leaves:
-        # Для 2-й створки петли на противоположной стороне проёма
-        hinge_side_sec = 'left' if hinge_side_working == 'right' else 'right'
-        _draw_hinges('secondary', leaves['secondary'], hinge_side_sec, 3)
+    if not p.get('is_framuga'):
+        _draw_hinges('working', leaves['working'], hinge_side_working, hinge_count_working)
+        if panels == 2 and 'secondary' in leaves:
+            # Для 2-й створки петли на противоположной стороне проёма
+            hinge_side_sec = 'left' if hinge_side_working == 'right' else 'right'
+            _draw_hinges('secondary', leaves['secondary'], hinge_side_sec, 3)
 
-    # --- ручка ---
-    hx0, hy0, hx1, hy1 = leaves['working']
-    handle_y = hy0 + (hy1 - hy0) * 0.5
-    # ручка — на стороне, противоположной петле ("Правая" = петля справа => ручка слева)
-    handle_x = hx0 + 10 if p['opening_side'] == 'right' else hx1 - 10
-    records['handle'] = {'x': handle_x, 'y': handle_y, 'r': 4}
-    if not dry_run:
-        d.ellipse([handle_x - 4, handle_y - 4, handle_x + 4, handle_y + 4], outline=LINE, width=2)
+        # --- ручка ---
+        hx0, hy0, hx1, hy1 = leaves['working']
+        handle_y = hy0 + (hy1 - hy0) * 0.5
+        # ручка — на стороне, противоположной петле ("Правая" = петля справа => ручка слева)
+        handle_x = hx0 + 10 if p['opening_side'] == 'right' else hx1 - 10
+        records['handle'] = {'x': handle_x, 'y': handle_y, 'r': 4}
+        if not dry_run:
+            d.ellipse([handle_x - 4, handle_y - 4, handle_x + 4, handle_y + 4], outline=LINE, width=2)
 
     # --- размеры вставных элементов (видимый размер) ---
     # Наряд показывает габарит по световому проёму; технологические +30 мм
