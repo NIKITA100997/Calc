@@ -1848,7 +1848,19 @@ const [activeTab, setActiveTab] = useState('dimensions')
         if (data.ok) {
           message.success(`Дверь успешно добавлена в Заказ #${targetOrderId} (${doorQuantity} шт.)!`)
           setIsAddToOrderOpen(false)
-          navigate('/orders')
+          Modal.confirm({
+            title: 'Позиция добавлена в заказ / КП',
+            content: `Дверь успешно добавлена в Заказ #${targetOrderId} (${doorQuantity} шт.). Выберите следующее действие:`,
+            okText: '📄 Перейти в заказ / КП',
+            cancelText: '➕ Просчитать ещё позицию',
+            okButtonProps: { type: 'primary' },
+            onOk: () => {
+              navigate('/orders')
+            },
+            onCancel: () => {
+              handleResetForNewOrder()
+            },
+          })
         }
       }
     } catch (e: any) {
@@ -4550,7 +4562,17 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             value={params.closer}
 
-                            onChange={(v) => updateParam('closer', v)}
+                            onChange={(v) => {
+                              updateParam('closer', v)
+                              if (v && v !== 'none') {
+                                const found = (schema?.closers || []).find((c: any) => c.key === v)
+                                if (found && found.price) {
+                                  updateParam('closer_custom_price', found.price)
+                                }
+                              } else {
+                                updateParam('closer_custom_price', null)
+                              }
+                            }}
 
                             options={filterOptionsByDoorType(schema.closers).map((c: any) => ({ value: c.key, label: c.label }))}
 
@@ -5411,8 +5433,8 @@ const [activeTab, setActiveTab] = useState('dimensions')
                       value={params.use_pricelist_base ? 'price' : 'calc'}
                       onChange={(val) => updateParam('use_pricelist_base', val === 'price')}
                       options={[
-                        { label: '🧮 По калькулятору', value: 'calc' },
                         { label: '💰 По прайсу НГ', value: 'price' },
+                        { label: '🧮 По калькулятору', value: 'calc' },
                       ]}
                     />
                   </div>

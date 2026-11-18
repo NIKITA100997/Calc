@@ -229,7 +229,7 @@ DEFAULT_PP_PARAMS = {
     "cylinder": "kl_kl_40_40",
     "closer": "none",
     "closer_custom_name": "",
-    "closer_custom_price": 0,
+    "closer_custom_price": None,
     "additional_lock": False,
     "additional_lock_name": "",
     "additional_lock_price": 0,
@@ -276,7 +276,7 @@ DEFAULT_PP_PARAMS = {
     # Дополнительные решения (множественный выбор)
     "extra_solutions": [],
     # Экономика
-    "use_pricelist_base": False,
+    "use_pricelist_base": True,
     "margin_percent": 15.0,
     "extra_markup_percent": 0.0,
     "price_rounding_step": 50,

@@ -164,7 +164,7 @@ DEFAULT_CALC_PARAMS = {
     # дефолтов её рендер упал бы с KeyError.
     'hardware_sides': 1, 'no_cylinder': False, 'standalone_cylinder': False,
     'anti_vandal_frame': False,
-    'use_pricelist_base': False, 'galvanized_steel': False,
+    'use_pricelist_base': True, 'galvanized_steel': False,
     'montaj_ushi_size_mm': 150, 'zaglushki_anker_qty': 6,
     'protivosjem_diameter_mm': 14, 'kontur_polotno_profile': 'D-12×10',
     'kontur_korobka_profile': 'D-9×8', 'zaklepki_malyar_qty': 8, 'zaklepki_sborka_qty': 2,
@@ -1330,6 +1330,39 @@ def _render_custom_extras(params, params_key, catalog_items=None):
                 st.rerun()
     if st.button("➕ Добавить доп. позицию", key=f"{params_key}_extra_add_btn"):
         _add_custom_extra_dialog(params_key)
+
+
+@st.dialog("Позиция добавлена в КП")
+def _kp_post_add_dialog(params_key='calc_params', order_mode=False):
+    """Диалог быстрого перехода после добавления двери в КП."""
+    total = len(st.session_state.get('kp_items', []))
+    st.success(f"✅ Позиция успешно добавлена в КП! (Всего в КП: {total})")
+    st.write("Выберите следующее действие:")
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("➕ Просчитать ещё позицию", type="primary", use_container_width=True, key="dlg_btn_calc_more"):
+            prefix = "calc_"
+            if params_key == 'metal_calc_params':
+                prefix = "metal_"
+                st.session_state[params_key] = DEFAULT_METAL_PARAMS.copy()
+            elif params_key == 'interior_calc_params':
+                prefix = "interior_"
+                st.session_state[params_key] = DEFAULT_INTERIOR_PARAMS.copy()
+            else:
+                st.session_state['calc_params'] = DEFAULT_CALC_PARAMS.copy()
+
+            for k in list(st.session_state.keys()):
+                if k.startswith(prefix) or k in ('last_result', 'metal_last_result', 'interior_last_result'):
+                    del st.session_state[k]
+
+            st.rerun()
+    with c2:
+        target_menu = "📁 Заказ" if order_mode else "📄 Коммерческое предложение"
+        btn_label = "📁 Перейти в заказ" if order_mode else "📄 Перейти в КП"
+        if st.button(btn_label, use_container_width=True, key="dlg_btn_go_to_kp"):
+            st.session_state._force_menu = target_menu
+            st.rerun()
+
 
 
 # ============================================================================
@@ -2988,11 +3021,11 @@ def calculator_page_legacy():
         _preview = calc.calculate_cost({**params, 'use_pricelist_base': False})
         calc_base = _preview['base_door_cost']
         price_base = _preview['base_price']
-        base_options = [False, True]
+        base_options = [True, False]
         params['use_pricelist_base'] = st.radio(
             "База «полотна» (допы добавляются сверху в любом случае)",
             base_options,
-            index=_idx(base_options, params['use_pricelist_base']),
+            index=_idx(base_options, params['use_pricelist_base'], 0),
             format_func=lambda x: (f"💰 Прайс НГ-ГРУПП ({price_base:,} ₽)".replace(",", " ") if x
                                     else f"🧮 Расчёт калькулятора ({calc_base:,} ₽)".replace(",", " ")),
         )
@@ -3135,16 +3168,8 @@ def calculator_page_legacy():
                         item['calc_kind'] = 'pp'
                         item['quantity'] = 1
                         st.session_state.kp_items.append(item)
-                        # На странице заказа КП рисуется ВЫШЕ этого калькулятора в том же
-                        # прогоне скрипта — без rerun только что добавленная позиция не
-                        # попадёт в уже отрисованный (до этого клика) блок КП, хотя
-                        # сообщение "добавлено" показалось бы. flash-message (не st.success
-                        # напрямую) — чтобы сообщение пережило rerun и было видно там, где
-                        # реально отрисуется КП. Подтверждено пользователем 2026-07-28 (баг
-                        # именно на странице заказа/при уже существующих позициях другого
-                        # типа выше в списке).
                         st.session_state.kp_flash_message = f"✅ В КП (позиций: {len(st.session_state.kp_items)})"
-                        st.rerun()
+                        _kp_post_add_dialog(params_key='calc_params', order_mode=bool(st.session_state.get('order_detail_id')))
 
             c1, c2 = st.columns(2)
             with c1:
@@ -3222,11 +3247,11 @@ def _pp_result_column(params):
         _preview = calc.calculate_cost({**params, 'use_pricelist_base': False})
         calc_base = _preview['base_door_cost']
         price_base = _preview['base_price']
-        base_options = [False, True]
+        base_options = [True, False]
         params['use_pricelist_base'] = st.radio(
             "База «полотна» (допы добавляются сверху в любом случае)",
             base_options,
-            index=_idx(base_options, params['use_pricelist_base']),
+            index=_idx(base_options, params['use_pricelist_base'], 0),
             format_func=lambda x: (f"💰 Прайс НГ-ГРУПП ({price_base:,} ₽)".replace(",", " ") if x
                                     else f"🧮 Расчёт калькулятора ({calc_base:,} ₽)".replace(",", " ")),
         )
@@ -3370,7 +3395,7 @@ def _pp_result_column(params):
                     item['quantity'] = 1
                     st.session_state.kp_items.append(item)
                     st.session_state.kp_flash_message = f"✅ В КП (позиций: {len(st.session_state.kp_items)})"
-                    st.rerun()
+                    _kp_post_add_dialog(params_key='calc_params', order_mode=bool(st.session_state.get('order_detail_id')))
 
         c1, c2 = st.columns(2)
         with c1:
@@ -4966,10 +4991,8 @@ def metal_door_calculator_page():
                     item['_name'] = _describe_metal_item_name(params)
                     item['_hardware'] = _describe_metal_item_hardware(params)
                     st.session_state.kp_items.append(item)
-                    # rerun+flash — см. комментарий у ПП-калькулятора: на странице заказа
-                    # КП рисуется выше этого калькулятора в том же прогоне скрипта.
                     st.session_state.kp_flash_message = f"✅ В КП (позиций: {len(st.session_state.kp_items)})"
-                    st.rerun()
+                    _kp_post_add_dialog(params_key='metal_calc_params', order_mode=bool(st.session_state.get('order_detail_id')))
 
             with st.expander("📊 Раскрой металла по группам толщины", expanded=True):
                 steel = result['steel_detail']
@@ -6237,10 +6260,8 @@ def interior_door_calculator_page():
                         item['_name'] = _describe_interior_item_name(params)
                         item['_hardware'] = _describe_interior_item_hardware(params)
                         st.session_state.kp_items.append(item)
-                        # rerun+flash — см. комментарий у ПП-калькулятора: на странице
-                        # заказа КП рисуется выше этого калькулятора в том же прогоне.
                         st.session_state.kp_flash_message = f"✅ В КП (позиций: {len(st.session_state.kp_items)})"
-                        st.rerun()
+                        _kp_post_add_dialog(params_key='interior_calc_params', order_mode=bool(st.session_state.get('order_detail_id')))
         else:
             st.caption("👈 Заполните параметры слева и нажмите «Рассчитать»")
 

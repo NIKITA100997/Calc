@@ -130,7 +130,9 @@ def get_default_margin(): return _get_price('margin_default', 0.15)
 def get_default_labor(): return _get_price('labor_default', 1449)
 def get_eur_rate(): return _get_price('eur_rate', 100)
 def get_usd_rate(): return _get_price('usd_rate', 90)
-def get_additional_lock_price(): return _get_price('additional_lock_price', 0)
+def get_additional_lock_price():
+    p = _get_price('additional_lock_price', 2200)
+    return float(p) if p and float(p) > 0 else 2200.0
 def get_standalone_cylinder_price(): return _get_price('standalone_cylinder_price', 0)
 def get_anti_vandal_frame_price(): return _get_price('anti_vandal_frame_price', 0)
 
@@ -521,6 +523,20 @@ EXTRA_SOLUTIONS = {
         'price_2p': 500,
         'unit': '₽/изд',
         'desc': 'Подготовка в коробе и полотне под доводчик',
+    },
+    'prep_gerkon': {
+        'name': 'Подготовка под герконы',
+        'price_1p': 600,
+        'price_2p': 600,
+        'unit': '₽/изд',
+        'desc': 'Подготовка отверстий и посадочных мест под герконовые датчики',
+    },
+    'prep_coordinator': {
+        'name': 'Координатор закрывания створок',
+        'price_1p': 3000,
+        'price_2p': 3000,
+        'unit': '₽/изд',
+        'desc': 'Координатор для правильной очерёдности закрывания двухстворчатых дверей',
     },
     'disassemblable_box': {
         'name': 'Разборная коробка (болтовое соединение)',
@@ -983,12 +999,12 @@ def calculate_cost(params, custom_hardware=None):
         # closer_type_text). Поведение по умолчанию (поля не трогали) не
         # меняется — число предзаполняется ценой из каталога в самом UI.
         _cc_price = params.get('closer_custom_price')
-        if _cc_price is not None:
-            closer_cost = round(_cc_price)
+        if _cc_price is not None and float(_cc_price) > 0:
+            closer_cost = round(float(_cc_price))
         elif custom_hardware and closer in custom_hardware:
             closer_cost = custom_hardware[closer]
         else:
-            closer_cost = CLOSERS.get(closer, 0)
+            closer_cost = closer_price(closer)
         _cc_name = (params.get('closer_custom_name') or '').strip() or CLOSER_LABELS.get(closer, closer)
         hardware_details.append(f"Доводчик: {_cc_name} (+{closer_cost}₽)")
         hardware_cost += closer_cost
@@ -1026,11 +1042,11 @@ def calculate_cost(params, custom_hardware=None):
         hardware_cost += leaf_lukes * GRILLES_LUKES['luke_in_leaf']
         hardware_details.append(f"Лючки: {leaf_lukes}шт × 6100₽")
 
-    # Доп. замок — решение пользователя 2026-10-24: (а) название+цена
-    # вписываются вручную (было: фикс. админ-цена get_additional_lock_price());
-    # (б) недоступен у противопожарных дверей (та же защита, что у лючков).
+    # Доп. замок — если задана цена вручную, используем её, иначе берём базовую цену из справочника
     if params.get('additional_lock') and door_type not in ('ei60', 'eis60'):
-        _alp = round(params.get('additional_lock_price', 0) or 0)
+        _alp = round(float(params.get('additional_lock_price') or 0))
+        if _alp <= 0:
+            _alp = round(get_additional_lock_price())
         _alname = (params.get('additional_lock_name') or '').strip() or 'Доп. замок'
         hardware_cost += _alp
         hardware_details.append(f"{_alname} (+{_alp}₽)")
@@ -1123,11 +1139,29 @@ def calculate_cost(params, custom_hardware=None):
     # === 10. ДОПОЛНИТЕЛЬНЫЕ РЕШЕНИЯ (Множественный выбор, ПРАЙС НОВЫЙ 29.10.2026 Лист1) ===
     extra_solutions = list(params.get('extra_solutions') or [])
     
-    # Обратная совместимость с ранее сохранёнными заказами (булевы флаги)
+    # Обратная совместимость с ранее сохранёнными заказами и полями Streamlit (булевы флаги)
     if params.get('disassemblable_box') and 'disassemblable_box' not in extra_solutions:
         extra_solutions.append('disassemblable_box')
     if params.get('extended_box') and 'extended_box' not in extra_solutions:
         extra_solutions.append('extended_box')
+    if (params.get('prep_antipanik') or params.get('prep_antipanic')) and 'prep_antipanic' not in extra_solutions:
+        extra_solutions.append('prep_antipanic')
+    if params.get('prep_domofon') and 'prep_domofon' not in extra_solutions:
+        extra_solutions.append('prep_domofon')
+    if params.get('prep_skud') and 'prep_skud' not in extra_solutions:
+        extra_solutions.append('prep_skud')
+    if params.get('prep_recessed_closer') and 'prep_recessed_closer' not in extra_solutions:
+        extra_solutions.append('prep_recessed_closer')
+    if params.get('prep_closer') and 'prep_closer' not in extra_solutions:
+        extra_solutions.append('prep_closer')
+    if params.get('prep_hanging_lock') and 'padlock_ears' not in extra_solutions:
+        extra_solutions.append('padlock_ears')
+    if params.get('prep_grounding') and 'grounding_bolt' not in extra_solutions:
+        extra_solutions.append('grounding_bolt')
+    if params.get('prep_gerkon') and 'prep_gerkon' not in extra_solutions:
+        extra_solutions.append('prep_gerkon')
+    if params.get('prep_coordinator') and 'prep_coordinator' not in extra_solutions:
+        extra_solutions.append('prep_coordinator')
     if params.get('nonstand_packaging') and 'oversize_packaging' not in extra_solutions:
         extra_solutions.append('oversize_packaging')
     if params.get('stretch_film') and 'stretch_wrap' not in extra_solutions:
@@ -1259,9 +1293,9 @@ def calculate_cost(params, custom_hardware=None):
 
     # === 17. УПАКОВКА ===
     packaging_cost = 0
-    if params.get('nonstand_packaging'):
+    if params.get('nonstand_packaging') and 'oversize_packaging' not in extra_solutions:
         packaging_cost += PACKAGING['nonstand']
-    if params.get('stretch_film'):
+    if params.get('stretch_film') and 'stretch_wrap' not in extra_solutions:
         packaging_cost += PACKAGING['stretch_1p'] if panels == 1 else PACKAGING['stretch_2p']
 
     # ========================================================================
