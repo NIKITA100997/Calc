@@ -5,7 +5,6 @@ import {
   Button,
   Card,
   Col,
-  Collapse,
   Descriptions,
   Divider,
   Empty,
@@ -18,7 +17,6 @@ import {
   Statistic,
   Table,
   Tag,
-  Tooltip,
   Typography,
   Upload,
   message,
@@ -27,14 +25,15 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import type { RcFile } from 'antd/es/upload'
 import {
+  CheckCircleOutlined,
   DownloadOutlined,
-  EyeOutlined,
   FileExcelOutlined,
   InfoCircleOutlined,
   PrinterOutlined,
   ReloadOutlined,
   SettingOutlined,
   ThunderboltOutlined,
+  UndoOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
@@ -194,13 +193,23 @@ export default function QuickLabelsPage() {
     }
   }, [messageApi])
 
+  const resetToDetected = useCallback(() => {
+    if (!previewData) return
+    const initialMap: Record<number, string> = {}
+    previewData.columns_info.forEach((col) => {
+      initialMap[col.col_index] = col.detected_role || 'ignore'
+    })
+    setColMapping(initialMap)
+    setCustomInvoice(previewData.invoice_num || '')
+    messageApi.info('Назначение столбцов сброшено к автоопределению')
+  }, [previewData, messageApi])
+
   const handleParseWithMapping = useCallback(async () => {
     if (!selectedFile || !previewData) return
 
-    // Проверяем обязательное поле "quantity"
     const hasQuantity = Object.values(colMapping).includes('quantity')
     if (!hasQuantity) {
-      messageApi.warning('Необходимо назначить колонку «Количество дверей»')
+      messageApi.warning('Необходимо назначить столбец «Количество дверей»')
       return
     }
 
@@ -371,130 +380,133 @@ export default function QuickLabelsPage() {
     { title: 'Строка', dataIndex: 'source_row', width: 72 },
   ]
 
-  const mappingColumns: ColumnsType<ColumnInfo> = [
-    {
-      title: 'Колонка',
-      width: 100,
-      render: (_, col) => {
-        const role = colMapping[col.col_index] || 'ignore'
-        const isMapped = role !== 'ignore'
-        return (
-          <Tag color={isMapped ? 'blue' : 'default'} style={{ fontWeight: 600, fontSize: 13, padding: '2px 8px' }}>
-            {col.col_letter} ({col.col_index})
-          </Tag>
-        )
-      },
-    },
-    {
-      title: 'Заголовок в таблице',
-      dataIndex: 'header_text',
-      width: 260,
-      render: (text) => (
-        <Typography.Text strong style={{ fontSize: 13 }}>
-          {text || <span style={{ color: '#bbb' }}>— без заголовка —</span>}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: 'Примеры значений',
-      dataIndex: 'sample_values',
-      render: (samples: string[]) => {
-        if (!samples || samples.length === 0) {
-          return <Typography.Text type="secondary" italic style={{ fontSize: 12 }}>нет данных</Typography.Text>
-        }
-        return (
-          <Space orientation="vertical" size={2} style={{ width: '100%' }}>
-            {samples.slice(0, 3).map((val, idx) => (
-              <Tag key={idx} style={{ maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' }}>
-                {val}
-              </Tag>
-            ))}
-          </Space>
-        )
-      },
-    },
-    {
-      title: 'Назначение колонки',
-      width: 320,
-      render: (_, col) => {
-        const currentRole = colMapping[col.col_index] || 'ignore'
-        return (
-          <Select
-            value={currentRole}
-            style={{ width: '100%' }}
-            onChange={(val) => {
-              setColMapping((prev) => {
-                const next = { ...prev }
-                if (val !== 'ignore') {
-                  // Освобождаем эту роль на других столбцах, чтобы не дублировать
-                  Object.keys(next).forEach((k) => {
-                    const cIdx = Number(k)
-                    if (cIdx !== col.col_index && next[cIdx] === val) {
-                      next[cIdx] = 'ignore'
-                    }
-                  })
-                }
-                next[col.col_index] = val
-                return next
-              })
-            }}
-            options={previewData?.available_roles.map((r) => ({
-              value: r.key,
-              label: (
-                <span>
-                  {r.label}
-                  {r.required ? <span style={{ color: '#ff4d4f' }}> *</span> : ''}
-                </span>
-              ),
-            }))}
-          />
-        )
-      },
-    },
-  ]
-
-  const sampleRowsColumns: ColumnsType<SampleRow> = useMemo(() => {
+  // Единая интерактивная таблица Excel-предпросмотра с селектором роли прямо в шапке каждого столбца
+  const unifiedSpreadsheetColumns: ColumnsType<SampleRow> = useMemo(() => {
     if (!previewData) return []
+
     const cols: ColumnsType<SampleRow> = [
       {
-        title: 'Строка',
+        title: (
+          <div style={{ textAlign: 'center', fontWeight: 700, fontSize: 13, minWidth: 65 }}>
+            Строка
+          </div>
+        ),
         dataIndex: 'row_num',
-        width: 80,
+        width: 75,
         fixed: 'left',
         render: (rNum, record) => (
-          <span>
-            {rNum} {record.is_header ? <Tag color="orange" style={{ fontSize: 10, padding: '0 4px' }}>Шапка</Tag> : null}
-          </span>
+          <div style={{ textAlign: 'center' }}>
+            <span style={{ fontWeight: 600, color: '#475569' }}>{rNum}</span>
+            {record.is_header && (
+              <div style={{ marginTop: 2 }}>
+                <Tag color="orange" style={{ fontSize: 9, padding: '0 4px', margin: 0, lineHeight: '14px' }}>
+                  Шапка
+                </Tag>
+              </div>
+            )}
+          </div>
         ),
       },
     ]
 
     previewData.columns_info.forEach((c) => {
-      const role = colMapping[c.col_index]
-      const roleLabel = role && role !== 'ignore'
-        ? previewData.available_roles.find((r) => r.key === role)?.label || role
-        : null
+      const currentRole = colMapping[c.col_index] || 'ignore'
+      const isMapped = currentRole !== 'ignore'
+      const isQuantity = currentRole === 'quantity'
 
       cols.push({
         title: (
-          <Tooltip title={`Столбец ${c.col_letter} (${c.col_index}): ${c.header_text}`}>
-            <div style={{ textAlign: 'center', lineHeight: 1.2 }}>
-              <div style={{ fontWeight: 600 }}>{c.col_letter}</div>
-              {roleLabel && (
-                <div style={{ fontSize: 10, color: '#1677ff', maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {roleLabel}
-                </div>
+          <div style={{ minWidth: 210, maxWidth: 260, padding: '2px 0' }}>
+            {/* 1. Буква столбца, номер и статус */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <Tag
+                color={isQuantity ? 'green' : isMapped ? 'blue' : 'default'}
+                style={{ fontWeight: 700, fontSize: 13, padding: '1px 8px', margin: 0 }}
+              >
+                {c.col_letter} ({c.col_index})
+              </Tag>
+              {isMapped ? (
+                <span style={{ fontSize: 11, color: isQuantity ? '#278451' : '#1677ff', fontWeight: 600 }}>
+                  {isQuantity ? '✓ Кол-во' : '✓ Назначен'}
+                </span>
+              ) : (
+                <span style={{ fontSize: 11, color: '#94a3b8' }}>Пропуск</span>
               )}
             </div>
-          </Tooltip>
+
+            {/* 2. Селектор роли столбца */}
+            <div style={{ marginBottom: 6 }}>
+              <Select
+                size="small"
+                value={currentRole}
+                style={{ width: '100%' }}
+                dropdownMatchSelectWidth={false}
+                onChange={(val) => {
+                  setColMapping((prev) => {
+                    const next = { ...prev }
+                    if (val !== 'ignore') {
+                      Object.keys(next).forEach((k) => {
+                        const cIdx = Number(k)
+                        if (cIdx !== c.col_index && next[cIdx] === val) {
+                          next[cIdx] = 'ignore'
+                        }
+                      })
+                    }
+                    next[c.col_index] = val
+                    return next
+                  })
+                }}
+                options={previewData.available_roles.map((r) => ({
+                  value: r.key,
+                  label: (
+                    <span>
+                      {r.label}
+                      {r.required ? <span style={{ color: '#ff4d4f' }}> *</span> : ''}
+                    </span>
+                  ),
+                }))}
+              />
+            </div>
+
+            {/* 3. Исходный заголовок из Excel */}
+            <div
+              title={c.header_text}
+              style={{
+                fontSize: 11,
+                color: '#334155',
+                lineHeight: 1.3,
+                maxHeight: 38,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'normal',
+                background: isMapped ? '#eff6ff' : '#f8fafc',
+                padding: '4px 6px',
+                borderRadius: 4,
+                border: `1px solid ${isMapped ? '#bfdbfe' : '#e2e8f0'}`,
+              }}
+            >
+              {c.header_text || <span style={{ color: '#94a3b8' }}>— без заголовка —</span>}
+            </div>
+          </div>
         ),
-        width: 130,
+        width: 230,
         render: (_, record) => {
           const val = record.cells[String(c.col_index)] || ''
           return (
-            <span style={{ fontSize: 12, wordBreak: 'break-word', fontWeight: record.is_header ? 600 : 400 }}>
+            <div
+              style={{
+                fontSize: 12,
+                wordBreak: 'break-word',
+                fontWeight: record.is_header ? 600 : 400,
+                color: record.is_header ? '#1e293b' : undefined,
+                background: isMapped && !record.is_header ? 'rgba(39, 132, 81, 0.05)' : undefined,
+                padding: '2px 4px',
+                borderRadius: 3,
+                minHeight: 20,
+              }}
+            >
               {val}
-            </span>
+            </div>
           )
         },
       })
@@ -502,6 +514,30 @@ export default function QuickLabelsPage() {
 
     return cols
   }, [previewData, colMapping])
+
+  // Список уже назначенных ролей для верхней информационной плашки
+  const mappedSummary = useMemo(() => {
+    if (!previewData) return []
+    const res: { role: string; label: string; colLetter: string; isReq?: boolean }[] = []
+    Object.entries(colMapping).forEach(([colIdxStr, role]) => {
+      if (role && role !== 'ignore') {
+        const colIdx = Number(colIdxStr)
+        const colInfo = previewData.columns_info.find((c) => c.col_index === colIdx)
+        const roleMeta = previewData.available_roles.find((r) => r.key === role)
+        if (colInfo && roleMeta) {
+          res.push({
+            role,
+            label: roleMeta.label,
+            colLetter: colInfo.col_letter,
+            isReq: roleMeta.required,
+          })
+        }
+      }
+    })
+    return res
+  }, [previewData, colMapping])
+
+  const hasQuantity = Object.values(colMapping).includes('quantity')
 
   return (
     <div style={{ maxWidth: 1500, margin: '0 auto', padding: '20px 24px 40px' }}>
@@ -526,23 +562,27 @@ export default function QuickLabelsPage() {
           >
             {busyPreview ? <Spin size="large" /> : <UploadOutlined style={{ color: '#278451', fontSize: 34 }} />}
             <p className="ant-upload-text">Перетащите спецификацию сюда или выберите файл</p>
-            <p className="ant-upload-hint">Поддерживается XLSX до 15 МБ. Перед формированием откроется настройка колонок.</p>
+            <p className="ant-upload-hint">Поддерживается XLSX до 15 МБ. Перед формированием откроется таблица сопоставления колонок.</p>
           </Upload.Dragger>
         </Card>
       )}
 
-      {/* Модальное окно настройки соответствия колонок */}
+      {/* Модальное окно: Единая таблица сопоставления и предпросмотра колонок Excel */}
       <Modal
         title={
           <Space align="center" style={{ fontSize: 16 }}>
             <FileExcelOutlined style={{ color: '#278451', fontSize: 22 }} />
-            <span>Настройка колонок спецификации · {previewData?.filename}</span>
+            <span>Сопоставление столбцов спецификации · {previewData?.filename}</span>
           </Space>
         }
         open={isMappingModalOpen}
         onCancel={() => setIsMappingModalOpen(false)}
-        width={1050}
+        width="min(98vw, 1500px)"
+        style={{ top: 20 }}
         footer={[
+          <Button key="reset" icon={<UndoOutlined />} onClick={resetToDetected} style={{ float: 'left' }}>
+            Сбросить к автоопределению
+          </Button>,
           <Button key="cancel" onClick={() => setIsMappingModalOpen(false)}>
             Отмена
           </Button>,
@@ -551,6 +591,7 @@ export default function QuickLabelsPage() {
             type="primary"
             icon={<ThunderboltOutlined />}
             loading={busyParsing}
+            disabled={!hasQuantity}
             onClick={handleParseWithMapping}
             style={{ background: '#278451', borderColor: '#278451' }}
           >
@@ -559,73 +600,69 @@ export default function QuickLabelsPage() {
         ]}
       >
         {previewData && (
-          <Space direction="vertical" size={14} style={{ width: '100%' }}>
-            <Alert
-              type="info"
-              showIcon
-              icon={<InfoCircleOutlined />}
-              message="Проверьте сопоставление столбцов таблицы"
-              description="Система автоматически распознала назначение столбцов. При необходимости вы можете изменить назначение любого столбца (например, указать столбцы «Маркировка изделий» или «Тип изделия / Доп. инфо»), а также сверить значения по предпросмотру строк."
-            />
-
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Row gutter={[16, 12]} align="middle">
-              <Col xs={24} sm={10}>
+              <Col xs={24} sm={8}>
                 <Typography.Text strong style={{ display: 'block', marginBottom: 4 }}>
-                  Общий счёт / заявка (номер для этикеток):
+                  Общий счёт / заявка для этикеток:
                 </Typography.Text>
                 <Input
                   value={customInvoice}
                   onChange={(e) => setCustomInvoice(e.target.value)}
-                  placeholder="Например: 78 или 75"
+                  placeholder="Например: 75 или 78"
                 />
               </Col>
-              <Col xs={12} sm={7}>
+              <Col xs={12} sm={5}>
                 <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>Лист спецификации:</Typography.Text>
                 <Tag color="cyan" style={{ fontSize: 13, marginTop: 4 }}>{previewData.sheet_name}</Tag>
               </Col>
-              <Col xs={12} sm={7}>
-                <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>Строка заголовков:</Typography.Text>
+              <Col xs={12} sm={5}>
+                <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>Строка шапки:</Typography.Text>
                 <Tag color="geekblue" style={{ fontSize: 13, marginTop: 4 }}>Строка {previewData.header_row}</Tag>
+              </Col>
+              <Col xs={24} sm={6} style={{ textAlign: 'right' }}>
+                {hasQuantity ? (
+                  <Tag color="success" icon={<CheckCircleOutlined />} style={{ fontSize: 12, padding: '4px 8px' }}>
+                    Количество дверей назначено
+                  </Tag>
+                ) : (
+                  <Tag color="error" style={{ fontSize: 12, padding: '4px 8px' }}>
+                    ⚠ Назначьте столбец количества
+                  </Tag>
+                )}
               </Col>
             </Row>
 
-            <Typography.Text strong style={{ fontSize: 14, marginTop: 4 }}>
-              Назначение столбцов:
-            </Typography.Text>
+            {/* Активные назначения */}
+            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 6, padding: '8px 12px' }}>
+              <Space wrap size={[6, 6]}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: '#475569' }}>Назначенные столбцы:</span>
+                {mappedSummary.map((m) => (
+                  <Tag key={m.role} color={m.isReq ? 'green' : 'blue'} style={{ fontSize: 11 }}>
+                    {m.label.split('(')[0].trim()}: <strong>{m.colLetter}</strong>
+                  </Tag>
+                ))}
+              </Space>
+            </div>
 
-            <Table<ColumnInfo>
-              rowKey="col_index"
-              size="small"
-              columns={mappingColumns}
-              dataSource={previewData.columns_info}
-              pagination={false}
-              scroll={{ y: 320 }}
+            <Alert
+              type="info"
+              showIcon
+              icon={<InfoCircleOutlined />}
+              message="Выберите назначение прямо в шапке нужного столбца таблицы"
+              description="Столбцы соответствуют реальному файлу Excel. Под каждым выпадающим списком видны реальные строки спецификации. Для формирования этикеток обязательно должен быть выбран столбец «Количество дверей»."
+              style={{ padding: '6px 12px' }}
             />
 
-            <Collapse
+            {/* Единая горизонтальная таблица сопоставления и предпросмотра */}
+            <Table<SampleRow>
+              rowKey="row_num"
               size="small"
-              items={[
-                {
-                  key: 'preview_rows',
-                  label: (
-                    <Space>
-                      <EyeOutlined />
-                      <span>Предпросмотр первых строк таблицы для сверки (сырые данные из Excel)</span>
-                    </Space>
-                  ),
-                  children: (
-                    <Table<SampleRow>
-                      rowKey="row_num"
-                      size="small"
-                      columns={sampleRowsColumns}
-                      dataSource={previewData.sample_rows}
-                      pagination={false}
-                      scroll={{ x: 'max-content', y: 220 }}
-                      bordered
-                    />
-                  ),
-                },
-              ]}
+              columns={unifiedSpreadsheetColumns}
+              dataSource={previewData.sample_rows}
+              pagination={false}
+              scroll={{ x: 'max-content', y: 440 }}
+              bordered
             />
           </Space>
         )}

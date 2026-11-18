@@ -252,7 +252,7 @@ def preview_specification(content: bytes, filename: str) -> dict[str, Any]:
             })
 
         sample_rows = []
-        for r in range(max(1, header_row), min(header_row + 7, ws.max_row + 1)):
+        for r in range(max(1, header_row), min(header_row + 15, ws.max_row + 1)):
             row_vals = {}
             has_data = False
             for col_idx in range(1, ws.max_column + 1):
