@@ -33,6 +33,32 @@ _session.mount("https://", _adapter)
 _session.mount("http://", _adapter)
 
 
+def _safe_ascii_filename(filename, fallback_prefix="order_file"):
+    """Преобразует имя файла в безопасный латинский ASCII-вид для Bitrix24 REST API
+    (Битрикс24 Диск зависает/вызывает таймаут при передаче кириллицы в параметре FILES crm.timeline.comment.add)."""
+    translit_map = {
+        'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'e',
+        'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
+        'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
+        'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch',
+        'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya',
+    }
+    base, ext = os.path.splitext(filename)
+    res = []
+    for ch in base:
+        low = ch.lower()
+        if low in translit_map:
+            res.append(translit_map[low].upper() if ch.isupper() else translit_map[low])
+        elif ch.isalnum() or ch in ('_', '-'):
+            res.append(ch)
+        else:
+            res.append('_')
+    safe_name = ''.join(res).strip('_')
+    if not safe_name:
+        safe_name = fallback_prefix
+    return f"{safe_name}{ext}"
+
+
 class BitrixSyncError(Exception):
     """Ошибка обращения к Bitrix24 REST (сеть/лимит/невалидный ответ/не настроено) —
     вызывающий UI-код должен показать текст пользователю, не проглатывать молча."""
@@ -219,7 +245,7 @@ def push_order_to_bitrix(order_id, user_id=None):
             continue
         with open(path, 'rb') as f:
             content_b64 = base64.b64encode(f.read()).decode('ascii')
-        files.append([os.path.basename(path), content_b64])
+        files.append([_safe_ascii_filename(os.path.basename(path)), content_b64])
 
     if files:
         _call('crm.timeline.comment.add', {
@@ -371,7 +397,8 @@ def push_steklo_sales_order_to_spa(order_no, items, note=None, author_name=None,
             try:
                 with open(file_path, 'rb') as f:
                     content_b64 = base64.b64encode(f.read()).decode('ascii')
-                timeline_fields['FILES'] = [[os.path.basename(file_path), content_b64]]
+                safe_fname = _safe_ascii_filename(os.path.basename(file_path), fallback_prefix=f"order_{order_no or 'steklo'}")
+                timeline_fields['FILES'] = [[safe_fname, content_b64]]
             except OSError as e:
                 file_error = f"Не удалось прочитать файл для вложения: {e}"
         try:
