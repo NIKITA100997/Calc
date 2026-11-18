@@ -5,17 +5,20 @@ import {
   Button,
   Card,
   Col,
+  Collapse,
   Descriptions,
   Divider,
   Empty,
   Input,
   Radio,
   Row,
+  Select,
   Space,
   Spin,
   Statistic,
   Table,
   Tag,
+  Tooltip,
   Typography,
   Upload,
   message,
@@ -25,9 +28,13 @@ import type { ColumnsType } from 'antd/es/table'
 import type { RcFile } from 'antd/es/upload'
 import {
   DownloadOutlined,
+  EyeOutlined,
   FileExcelOutlined,
+  InfoCircleOutlined,
   PrinterOutlined,
   ReloadOutlined,
+  SettingOutlined,
+  ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
@@ -74,6 +81,38 @@ type ParsedSpecification = {
   issues: ParseIssue[]
 }
 
+type ColumnInfo = {
+  col_index: number
+  col_letter: string
+  header_text: string
+  detected_role: string
+  sample_values: string[]
+}
+
+type SampleRow = {
+  row_num: number
+  is_header: boolean
+  cells: Record<string, string>
+}
+
+type AvailableRole = {
+  key: string
+  label: string
+  required?: boolean
+}
+
+type SpecificationPreview = {
+  filename: string
+  invoice_num: string
+  sheet_name: string
+  sheets: string[]
+  header_row: number
+  detected_columns: Record<string, number>
+  columns_info: ColumnInfo[]
+  sample_rows: SampleRow[]
+  available_roles: AvailableRole[]
+}
+
 const EDITABLE_FIELDS: { key: keyof LabelFields; label: string; required?: boolean }[] = [
   { key: 'client_marking', label: 'Маркировка' },
   { key: 'door_num', label: 'Порядковый № в заказе', required: true },
@@ -105,13 +144,21 @@ function printableFields(fields: LabelFields): LabelFields {
 }
 
 export default function QuickLabelsPage() {
+  const [selectedFile, setSelectedFile] = useState<RcFile | null>(null)
+  const [previewData, setPreviewData] = useState<SpecificationPreview | null>(null)
+  const [isMappingModalOpen, setIsMappingModalOpen] = useState(false)
+  const [colMapping, setColMapping] = useState<Record<number, string>>({})
+  const [customInvoice, setCustomInvoice] = useState('')
+  const [busyPreview, setBusyPreview] = useState(false)
+  const [busyParsing, setBusyParsing] = useState(false)
+
   const [parsed, setParsed] = useState<ParsedSpecification | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [messageApi, messageContext] = message.useMessage()
+
   const canExport = (() => {
     try {
       const user = JSON.parse(localStorage.getItem('calc_dev_user') || '{}')
@@ -124,24 +171,74 @@ export default function QuickLabelsPage() {
   const labels = parsed?.labels ?? []
   const selected = labels.find((label) => label.id === selectedId) ?? labels[0] ?? null
 
-  const parseFile = useCallback(async (file: RcFile) => {
-    setBusy(true)
-    setParsed(null)
-    setPreviewUrl(null)
+  const handleSelectFile = useCallback(async (file: RcFile) => {
+    setSelectedFile(file)
+    setBusyPreview(true)
     try {
       const body = new FormData()
       body.append('file', file)
+      const { data } = await api.post<SpecificationPreview>('/api/labels/specification/preview', body)
+      setPreviewData(data)
+      setCustomInvoice(data.invoice_num || '')
+      const initialMap: Record<number, string> = {}
+      data.columns_info.forEach((col) => {
+        initialMap[col.col_index] = col.detected_role || 'ignore'
+      })
+      setColMapping(initialMap)
+      setIsMappingModalOpen(true)
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail
+      messageApi.error(typeof detail === 'string' ? detail : 'Не удалось прочитать структуру спецификации')
+    } finally {
+      setBusyPreview(false)
+    }
+  }, [messageApi])
+
+  const handleParseWithMapping = useCallback(async () => {
+    if (!selectedFile || !previewData) return
+
+    // Проверяем обязательное поле "quantity"
+    const hasQuantity = Object.values(colMapping).includes('quantity')
+    if (!hasQuantity) {
+      messageApi.warning('Необходимо назначить колонку «Количество дверей»')
+      return
+    }
+
+    setBusyParsing(true)
+    try {
+      const body = new FormData()
+      body.append('file', selectedFile)
+
+      const roleToCol: Record<string, number> = {}
+      Object.entries(colMapping).forEach(([colIdxStr, role]) => {
+        if (role && role !== 'ignore') {
+          roleToCol[role] = Number(colIdxStr)
+        }
+      })
+
+      body.append('custom_columns', JSON.stringify(roleToCol))
+      if (customInvoice.trim()) {
+        body.append('invoice_num', customInvoice.trim())
+      }
+      if (previewData.header_row) {
+        body.append('header_row', String(previewData.header_row))
+      }
+      if (previewData.sheet_name) {
+        body.append('sheet_name', previewData.sheet_name)
+      }
+
       const { data } = await api.post<ParsedSpecification>('/api/labels/specification/parse', body)
       setParsed(data)
       setSelectedId(data.labels[0]?.id ?? null)
-      messageApi.success(`Распознано ${data.labels.length} этикеток из ${data.groups.length} строк спецификации`)
+      setIsMappingModalOpen(false)
+      messageApi.success(`Успешно сформировано ${data.labels.length} этикеток из ${data.groups.length} строк`)
     } catch (error: any) {
       const detail = error?.response?.data?.detail
-      messageApi.error(typeof detail === 'string' ? detail : 'Не удалось разобрать спецификацию')
+      messageApi.error(typeof detail === 'string' ? detail : 'Ошибка формирования этикеток')
     } finally {
-      setBusy(false)
+      setBusyParsing(false)
     }
-  }, [messageApi])
+  }, [selectedFile, previewData, colMapping, customInvoice, messageApi])
 
   useEffect(() => {
     if (!selected) {
@@ -274,6 +371,138 @@ export default function QuickLabelsPage() {
     { title: 'Строка', dataIndex: 'source_row', width: 72 },
   ]
 
+  const mappingColumns: ColumnsType<ColumnInfo> = [
+    {
+      title: 'Колонка',
+      width: 100,
+      render: (_, col) => {
+        const role = colMapping[col.col_index] || 'ignore'
+        const isMapped = role !== 'ignore'
+        return (
+          <Tag color={isMapped ? 'blue' : 'default'} style={{ fontWeight: 600, fontSize: 13, padding: '2px 8px' }}>
+            {col.col_letter} ({col.col_index})
+          </Tag>
+        )
+      },
+    },
+    {
+      title: 'Заголовок в таблице',
+      dataIndex: 'header_text',
+      width: 260,
+      render: (text) => (
+        <Typography.Text strong style={{ fontSize: 13 }}>
+          {text || <span style={{ color: '#bbb' }}>— без заголовка —</span>}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: 'Примеры значений',
+      dataIndex: 'sample_values',
+      render: (samples: string[]) => {
+        if (!samples || samples.length === 0) {
+          return <Typography.Text type="secondary" italic style={{ fontSize: 12 }}>нет данных</Typography.Text>
+        }
+        return (
+          <Space orientation="vertical" size={2} style={{ width: '100%' }}>
+            {samples.slice(0, 3).map((val, idx) => (
+              <Tag key={idx} style={{ maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' }}>
+                {val}
+              </Tag>
+            ))}
+          </Space>
+        )
+      },
+    },
+    {
+      title: 'Назначение колонки',
+      width: 320,
+      render: (_, col) => {
+        const currentRole = colMapping[col.col_index] || 'ignore'
+        return (
+          <Select
+            value={currentRole}
+            style={{ width: '100%' }}
+            onChange={(val) => {
+              setColMapping((prev) => {
+                const next = { ...prev }
+                if (val !== 'ignore') {
+                  // Освобождаем эту роль на других столбцах, чтобы не дублировать
+                  Object.keys(next).forEach((k) => {
+                    const cIdx = Number(k)
+                    if (cIdx !== col.col_index && next[cIdx] === val) {
+                      next[cIdx] = 'ignore'
+                    }
+                  })
+                }
+                next[col.col_index] = val
+                return next
+              })
+            }}
+            options={previewData?.available_roles.map((r) => ({
+              value: r.key,
+              label: (
+                <span>
+                  {r.label}
+                  {r.required ? <span style={{ color: '#ff4d4f' }}> *</span> : ''}
+                </span>
+              ),
+            }))}
+          />
+        )
+      },
+    },
+  ]
+
+  const sampleRowsColumns: ColumnsType<SampleRow> = useMemo(() => {
+    if (!previewData) return []
+    const cols: ColumnsType<SampleRow> = [
+      {
+        title: 'Строка',
+        dataIndex: 'row_num',
+        width: 80,
+        fixed: 'left',
+        render: (rNum, record) => (
+          <span>
+            {rNum} {record.is_header ? <Tag color="orange" style={{ fontSize: 10, padding: '0 4px' }}>Шапка</Tag> : null}
+          </span>
+        ),
+      },
+    ]
+
+    previewData.columns_info.forEach((c) => {
+      const role = colMapping[c.col_index]
+      const roleLabel = role && role !== 'ignore'
+        ? previewData.available_roles.find((r) => r.key === role)?.label || role
+        : null
+
+      cols.push({
+        title: (
+          <Tooltip title={`Столбец ${c.col_letter} (${c.col_index}): ${c.header_text}`}>
+            <div style={{ textAlign: 'center', lineHeight: 1.2 }}>
+              <div style={{ fontWeight: 600 }}>{c.col_letter}</div>
+              {roleLabel && (
+                <div style={{ fontSize: 10, color: '#1677ff', maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {roleLabel}
+                </div>
+              )}
+            </div>
+          </Tooltip>
+        ),
+        width: 130,
+        render: (_, record) => {
+          const val = record.cells[String(c.col_index)] || ''
+          return (
+            <span style={{ fontSize: 12, wordBreak: 'break-word', fontWeight: record.is_header ? 600 : 400 }}>
+              {val}
+            </span>
+          )
+        },
+      })
+    })
+
+    return cols
+  }, [previewData, colMapping])
+
   return (
     <div style={{ maxWidth: 1500, margin: '0 auto', padding: '20px 24px 40px' }}>
       {messageContext}
@@ -291,30 +520,160 @@ export default function QuickLabelsPage() {
             accept=".xlsx"
             maxCount={1}
             showUploadList={false}
-            beforeUpload={(file) => { void parseFile(file); return false }}
-            disabled={busy}
+            beforeUpload={(file) => { void handleSelectFile(file); return false }}
+            disabled={busyPreview}
             aria-label="Загрузить Excel-спецификацию"
           >
-            {busy ? <Spin size="large" /> : <UploadOutlined style={{ color: '#278451', fontSize: 34 }} />}
+            {busyPreview ? <Spin size="large" /> : <UploadOutlined style={{ color: '#278451', fontSize: 34 }} />}
             <p className="ant-upload-text">Перетащите спецификацию сюда или выберите файл</p>
-            <p className="ant-upload-hint">Поддерживается XLSX до 15 МБ. Файл используется только для разбора и не сохраняется.</p>
+            <p className="ant-upload-hint">Поддерживается XLSX до 15 МБ. Перед формированием откроется настройка колонок.</p>
           </Upload.Dragger>
         </Card>
       )}
+
+      {/* Модальное окно настройки соответствия колонок */}
+      <Modal
+        title={
+          <Space align="center" style={{ fontSize: 16 }}>
+            <FileExcelOutlined style={{ color: '#278451', fontSize: 22 }} />
+            <span>Настройка колонок спецификации · {previewData?.filename}</span>
+          </Space>
+        }
+        open={isMappingModalOpen}
+        onCancel={() => setIsMappingModalOpen(false)}
+        width={1050}
+        footer={[
+          <Button key="cancel" onClick={() => setIsMappingModalOpen(false)}>
+            Отмена
+          </Button>,
+          <Button
+            key="submit"
+            type="primary"
+            icon={<ThunderboltOutlined />}
+            loading={busyParsing}
+            onClick={handleParseWithMapping}
+            style={{ background: '#278451', borderColor: '#278451' }}
+          >
+            Сформировать этикетки
+          </Button>,
+        ]}
+      >
+        {previewData && (
+          <Space direction="vertical" size={14} style={{ width: '100%' }}>
+            <Alert
+              type="info"
+              showIcon
+              icon={<InfoCircleOutlined />}
+              message="Проверьте сопоставление столбцов таблицы"
+              description="Система автоматически распознала назначение столбцов. При необходимости вы можете изменить назначение любого столбца (например, указать столбцы «Маркировка изделий» или «Тип изделия / Доп. инфо»), а также сверить значения по предпросмотру строк."
+            />
+
+            <Row gutter={[16, 12]} align="middle">
+              <Col xs={24} sm={10}>
+                <Typography.Text strong style={{ display: 'block', marginBottom: 4 }}>
+                  Общий счёт / заявка (номер для этикеток):
+                </Typography.Text>
+                <Input
+                  value={customInvoice}
+                  onChange={(e) => setCustomInvoice(e.target.value)}
+                  placeholder="Например: 78 или 75"
+                />
+              </Col>
+              <Col xs={12} sm={7}>
+                <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>Лист спецификации:</Typography.Text>
+                <Tag color="cyan" style={{ fontSize: 13, marginTop: 4 }}>{previewData.sheet_name}</Tag>
+              </Col>
+              <Col xs={12} sm={7}>
+                <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>Строка заголовков:</Typography.Text>
+                <Tag color="geekblue" style={{ fontSize: 13, marginTop: 4 }}>Строка {previewData.header_row}</Tag>
+              </Col>
+            </Row>
+
+            <Typography.Text strong style={{ fontSize: 14, marginTop: 4 }}>
+              Назначение столбцов:
+            </Typography.Text>
+
+            <Table<ColumnInfo>
+              rowKey="col_index"
+              size="small"
+              columns={mappingColumns}
+              dataSource={previewData.columns_info}
+              pagination={false}
+              scroll={{ y: 320 }}
+            />
+
+            <Collapse
+              size="small"
+              items={[
+                {
+                  key: 'preview_rows',
+                  label: (
+                    <Space>
+                      <EyeOutlined />
+                      <span>Предпросмотр первых строк таблицы для сверки (сырые данные из Excel)</span>
+                    </Space>
+                  ),
+                  children: (
+                    <Table<SampleRow>
+                      rowKey="row_num"
+                      size="small"
+                      columns={sampleRowsColumns}
+                      dataSource={previewData.sample_rows}
+                      pagination={false}
+                      scroll={{ x: 'max-content', y: 220 }}
+                      bordered
+                    />
+                  ),
+                },
+              ]}
+            />
+          </Space>
+        )}
+      </Modal>
 
       {parsed && (
         <>
           <Card size="small" style={{ marginTop: 18, marginBottom: 14 }}>
             <Row gutter={[18, 12]} align="middle">
-              <Col xs={24} md={7}><Typography.Text strong><FileExcelOutlined /> {parsed.filename}</Typography.Text><br /><Typography.Text type="secondary">Лист «{parsed.spec_sheet}»{parsed.auxiliary_sheet ? ` · данные нарядов из «${parsed.auxiliary_sheet}»` : ''}</Typography.Text></Col>
-              <Col xs={12} md={4}><Statistic title="Дверей / этикеток" value={labels.length} /></Col>
-              <Col xs={12} md={4}><Statistic title="Строк спецификации" value={parsed.groups.length} /></Col>
+              <Col xs={24} md={6}>
+                <Typography.Text strong><FileExcelOutlined /> {parsed.filename}</Typography.Text>
+                <br />
+                <Typography.Text type="secondary">
+                  Лист «{parsed.spec_sheet}»{parsed.auxiliary_sheet ? ` · данные нарядов из «${parsed.auxiliary_sheet}»` : ''}
+                </Typography.Text>
+              </Col>
+              <Col xs={12} md={3}><Statistic title="Дверей / этикеток" value={labels.length} /></Col>
+              <Col xs={12} md={3}><Statistic title="Строк спецификации" value={parsed.groups.length} /></Col>
               <Col xs={24} md={5}>
                 <Typography.Text strong>Общий счёт / заявка</Typography.Text>
                 <Input value={parsed.invoice_num} onChange={(event) => updateOrderNumberForAll(event.target.value)} aria-label="Номер счёта для всех этикеток" />
               </Col>
-              <Col xs={24} md={4}>
-                <Button icon={<ReloadOutlined />} onClick={() => { setParsed(null); setSelectedId(null); setPreviewUrl(null) }}>Загрузить другой</Button>
+              <Col xs={24} md={7}>
+                <Space wrap>
+                  <Button
+                    icon={<SettingOutlined />}
+                    onClick={() => {
+                      if (previewData) {
+                        setIsMappingModalOpen(true)
+                      }
+                    }}
+                    disabled={!previewData}
+                  >
+                    Настроить колонки
+                  </Button>
+                  <Button
+                    icon={<ReloadOutlined />}
+                    onClick={() => {
+                      setParsed(null)
+                      setSelectedId(null)
+                      setPreviewUrl(null)
+                      setSelectedFile(null)
+                      setPreviewData(null)
+                    }}
+                  >
+                    Загрузить другой
+                  </Button>
+                </Space>
               </Col>
             </Row>
           </Card>

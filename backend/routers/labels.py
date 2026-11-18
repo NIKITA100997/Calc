@@ -12,13 +12,13 @@ import sys
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import database as db
 import label_generator as lg
-from backend.services.specification_labels import parse_specification
+from backend.services.specification_labels import parse_specification, preview_specification
 
 router = APIRouter(prefix="/api/labels", tags=["labels"])
 
@@ -42,12 +42,45 @@ class SpecificationLabelsPdfIn(BaseModel):
     orientation: Literal["vertical", "horizontal"] = "horizontal"
 
 
-@router.post("/specification/parse")
-async def parse_specification_file(file: UploadFile = File(...)):
-    """Parse a supported sales specification into one editable record per physical door."""
+@router.post("/specification/preview")
+async def preview_specification_file(file: UploadFile = File(...)):
+    """Предпросмотр структуры файла спецификации для ручного сопоставления колонок."""
     content = await file.read(15 * 1024 * 1024 + 1)
     try:
-        result = parse_specification(content, file.filename or "")
+        result = preview_specification(content, file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        await file.close()
+    return result
+
+
+@router.post("/specification/parse")
+async def parse_specification_file(
+    file: UploadFile = File(...),
+    custom_columns: Optional[str] = Form(None),
+    header_row: Optional[int] = Form(None),
+    sheet_name: Optional[str] = Form(None),
+    invoice_num: Optional[str] = Form(None),
+):
+    """Распознавание спецификации с поддержкой пользовательского маппинга колонок."""
+    content = await file.read(15 * 1024 * 1024 + 1)
+    parsed_columns = None
+    if custom_columns:
+        try:
+            parsed_columns = json.loads(custom_columns)
+        except Exception:
+            parsed_columns = None
+
+    try:
+        result = parse_specification(
+            content,
+            file.filename or "",
+            custom_columns=parsed_columns,
+            header_row_override=header_row,
+            sheet_name_override=sheet_name,
+            custom_invoice=invoice_num,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:

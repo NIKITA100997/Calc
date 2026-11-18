@@ -823,153 +823,8 @@ function DoorBlueprint({
 
 
 // ============================================================================
-
 // ОСНОВНОЙ КОМПОНЕНТ СТРАНИЦЫ КАЛЬКУЛЯТОРА ПП ДВЕРЕЙ
-
 // ============================================================================
-
-const DOOR_PRESETS = [
-  {
-    id: 'dpm_single_std',
-    title: '🚪 ДПМ-01/60 Глухая (2100×900)',
-    params: {
-      pp_variant: 'ei60_single',
-      panels: 1,
-      door_type: 'ei60',
-      width: 900,
-      height: 2100,
-      opening: 'outer',
-      opening_side: 'right',
-      box_metal_thickness: 1.2,
-      leaf_metal_thickness: 1.2,
-      color_ral: '7035',
-      paint_type: 'шагрень',
-      lock: 'standart',
-      handle: 'black_planka',
-      closer: 'prep',
-      glazing_type: 'none',
-      with_nalichnik: true,
-    },
-  },
-  {
-    id: 'dpmo_single_window',
-    title: '🪟 ДПМО-01/60 Окно 300×600',
-    params: {
-      pp_variant: 'ei60_single',
-      panels: 1,
-      door_type: 'ei60',
-      width: 900,
-      height: 2100,
-      opening: 'outer',
-      opening_side: 'right',
-      box_metal_thickness: 1.2,
-      leaf_metal_thickness: 1.2,
-      color_ral: '7035',
-      paint_type: 'шагрень',
-      lock: 'standart',
-      handle: 'black_planka',
-      closer: 'prep',
-      glazing_type: '300x600',
-      glass_width: 300,
-      glass_height: 600,
-      frame_type: 'simple_no_zinc',
-      with_nalichnik: true,
-    },
-  },
-  {
-    id: 'dpm_double_std',
-    title: '🚪🚪 ДПМ-02/60 Равнопольная (2100×1300)',
-    params: {
-      pp_variant: 'ei60_double',
-      panels: 2,
-      door_type: 'ei60',
-      width: 1300,
-      height: 2100,
-      working_leaf_width: 650,
-      opening: 'outer',
-      opening_side: 'right',
-      box_metal_thickness: 1.2,
-      leaf_metal_thickness: 1.2,
-      color_ral: '7035',
-      paint_type: 'шагрень',
-      lock: 'standart',
-      handle: 'black_planka',
-      closer: 'prep',
-      glazing_type: 'none',
-      with_nalichnik: true,
-    },
-  },
-  {
-    id: 'dpmo_double_window',
-    title: '🚪🚪🪟 ДПМО-02/60 (2100×1400, раб. 900)',
-    params: {
-      pp_variant: 'ei60_double',
-      panels: 2,
-      door_type: 'ei60',
-      width: 1400,
-      height: 2100,
-      working_leaf_width: 900,
-      opening: 'outer',
-      opening_side: 'right',
-      box_metal_thickness: 1.2,
-      leaf_metal_thickness: 1.2,
-      color_ral: '7035',
-      paint_type: 'шагрень',
-      lock: 'standart',
-      handle: 'black_planka',
-      closer: 'prep',
-      glazing_type: '300x600',
-      glass_width: 300,
-      glass_height: 600,
-      frame_type: 'simple_no_zinc',
-      with_nalichnik: true,
-    },
-  },
-  {
-    id: 'dtm_single_tech',
-    title: '🏢 ДТМ Техническая (2100×900)',
-    params: {
-      pp_variant: 'tech_insulated',
-      panels: 1,
-      door_type: 'tech_insulated',
-      width: 900,
-      height: 2100,
-      opening: 'outer',
-      opening_side: 'right',
-      box_metal_thickness: 1.0,
-      leaf_metal_thickness: 1.0,
-      color_ral: '7035',
-      paint_type: 'шагрень',
-      lock: 'standart',
-      handle: 'black_planka',
-      closer: 'none',
-      glazing_type: 'none',
-      with_nalichnik: true,
-    },
-  },
-  {
-    id: 'dpm_antipanic',
-    title: '🚨 ДПМ-01 с Антипаникой (2100×1000)',
-    params: {
-      pp_variant: 'ei60_single',
-      panels: 1,
-      door_type: 'ei60',
-      width: 1000,
-      height: 2100,
-      opening: 'outer',
-      opening_side: 'right',
-      box_metal_thickness: 1.2,
-      leaf_metal_thickness: 1.2,
-      color_ral: '7035',
-      paint_type: 'шагрень',
-      lock: 'standart',
-      handle: 'antipanic_in',
-      closer: 'apecs',
-      glazing_type: 'none',
-      with_nalichnik: true,
-    },
-  },
-]
 
 // Элементы базовой комплектации полотна/коробки двери, которые физически отсутствуют во фрамуге
 const FRAMUGA_EXCLUDED_BASE_KEYS = new Set([
@@ -1005,14 +860,6 @@ export default function PPCalculatorPage() {
   const [doorCustomPrice, setDoorCustomPrice] = useState<number | undefined>(undefined)
 
   const [doorItemNotes, setDoorItemNotes] = useState('')
-
-  const applyPreset = (preset: typeof DOOR_PRESETS[0]) => {
-    setParams((prev: any) => ({
-      ...prev,
-      ...preset.params,
-    }))
-    message.success(`Применён типовой шаблон: «${preset.title}»`)
-  }
   const [doorClientMarking, setDoorClientMarking] = useState('')
 
   const [addingToOrder, setAddingToOrder] = useState(false)
@@ -2588,34 +2435,6 @@ const [activeTab, setActiveTab] = useState('dimensions')
       </div>
 
 
-
-      {/* 2. ПАНЕЛЬ БЫСТРЫХ ШАБЛОНОВ ТИПОВЫХ ДВЕРЕЙ В 1 КЛИК */}
-      <div style={{
-        background: '#f8fafc',
-        borderBottom: '1px solid #e2e8f0',
-        padding: '5px 16px',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 8,
-        overflowX: 'auto',
-        flexShrink: 0,
-      }}>
-        <span style={{ fontSize: 12, fontWeight: 600, color: '#475569', whiteSpace: 'nowrap' }}>
-          ⚡ Шаблоны в 1 клик:
-        </span>
-        <Space size={6} wrap={false}>
-          {DOOR_PRESETS.map((preset) => (
-            <Button
-              key={preset.id}
-              size="small"
-              onClick={() => applyPreset(preset)}
-              style={{ fontSize: 12, borderRadius: 4 }}
-            >
-              {preset.title}
-            </Button>
-          ))}
-        </Space>
-      </div>
 
       {/* 2. ДВУХКОЛОНОЧНЫЙ РАБОЧИЙ ЭКРАН */}
 

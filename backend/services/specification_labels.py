@@ -61,7 +61,8 @@ def _header_map(ws) -> tuple[int, dict[str, int], int] | None:
     columns["description"] = next((col for text, col in all_headers
                                     if "наименование" in text and "номенклатура заказчика" not in text), 0)
     columns["customer_name"] = next((col for text, col in all_headers if "номенклатура заказчика" in text), 0)
-    columns["marking"] = next((col for text, col in all_headers if "маркировка изделий" in text or "маркировка клиента" in text), 0)
+    columns["marking"] = next((col for text, col in all_headers if "маркировка" in text), 0)
+    columns["item_type"] = next((col for text, col in all_headers if re.search(r"\bтип\b", text) and "покрыти" not in text and "двер" not in text), 0)
     columns["height"] = next((col for text, col in all_headers if re.search(r"\bвысота\b", text)), 0)
     columns["width"] = next((col for text, col in all_headers
                              if re.search(r"\bширина\b", text) and "рабоч" not in text), 0)
@@ -156,16 +157,16 @@ def _invoice_number(workbook, preferred_sheet=None) -> str:
     # The source specifications put the invoice/request identifier in B2 (R2C2).
     preferred = _cell_text(preferred_sheet.cell(2, 2).value) if preferred_sheet else ""
     if preferred:
-        match = re.search(r"(?i)(?:счет|сч[её]т)\s*(?:№|N)?\s*([A-Za-zА-Яа-я0-9._/-]+)", preferred)
+        match = re.search(r"(?i)(?:счет[а-я]*|invoice)\s*(?:№|N|#)?\s*([0-9A-Za-z._/-]+)", preferred)
         if match:
             return match.group(1).strip("./-")
-        if re.fullmatch(r"[A-Za-zА-Яа-я0-9._/-]+", preferred):
+        if re.fullmatch(r"[0-9A-Za-z._/-]+", preferred):
             return preferred.strip("./-")
     for ws in workbook.worksheets:
         for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 8), max_col=min(ws.max_column, 8)):
             for cell in row:
                 text = _cell_text(cell.value)
-                match = re.search(r"(?i)(?:счет|сч[её]т)\s*(?:№|N)?\s*([A-Za-zА-Яа-я0-9._/-]+)", text)
+                match = re.search(r"(?i)(?:счет[а-я]*|invoice)\s*(?:№|N|#)?\s*([0-9A-Za-z._/-]+)", text)
                 if match:
                     return match.group(1).strip("./-")
     return ""
@@ -180,7 +181,117 @@ def _uncompressed_size_ok(content: bytes) -> bool:
         return False
 
 
-def parse_specification(content: bytes, filename: str) -> dict[str, Any]:
+AVAILABLE_COLUMN_ROLES = [
+    {"key": "quantity", "label": "Количество дверей (обязательно)", "required": True},
+    {"key": "description", "label": "Наименование / Модель (заводское)"},
+    {"key": "customer_name", "label": "Номенклатура заказчика (полное имя)"},
+    {"key": "marking", "label": "Маркировка изделий"},
+    {"key": "item_type", "label": "Тип изделия / Доп. инфо"},
+    {"key": "height", "label": "Высота по коробке, мм"},
+    {"key": "width", "label": "Ширина по коробке, мм"},
+    {"key": "working_width", "label": "Ширина рабочей створки, мм"},
+    {"key": "side", "label": "Сторона открывания"},
+    {"key": "color", "label": "Цвет / RAL"},
+    {"key": "item", "label": "№ п/п (номер позиции)"},
+    {"key": "ignore", "label": "— Пропустить (не использовать) —"},
+]
+
+
+def preview_specification(content: bytes, filename: str) -> dict[str, Any]:
+    """Генерирует предпросмотр структуры файла спецификации для ручной настройки колонок."""
+    if not filename.lower().endswith(".xlsx"):
+        raise ValueError("Загрузите спецификацию в формате .xlsx")
+    if not content or len(content) > MAX_UPLOAD_BYTES:
+        raise ValueError("Файл пустой или превышает допустимый размер 15 МБ")
+    if not _uncompressed_size_ok(content):
+        raise ValueError("Файл повреждён или содержит слишком много данных")
+    try:
+        workbook = load_workbook(io.BytesIO(content), data_only=True, read_only=False)
+    except Exception as exc:
+        raise ValueError("Не удалось прочитать XLSX. Проверьте, что файл не защищён паролем.") from exc
+
+    try:
+        spec = _find_spec_sheet(workbook)
+        if not spec:
+            raise ValueError("Не нашёл таблицу спецификации. Нужны столбцы «Наименование», «Размеры» и «Кол-во».")
+        _, ws, header_row, detected_columns = spec
+        invoice = _invoice_number(workbook, ws)
+
+        from openpyxl.utils import get_column_letter
+
+        columns_info = []
+        for col_idx in range(1, ws.max_column + 1):
+            col_letter = get_column_letter(col_idx)
+            header_parts = [_cell_text(ws.cell(r, col_idx).value)
+                            for r in range(max(1, header_row), min(header_row + 4, ws.max_row) + 1)]
+            header_text = " / ".join(p for p in header_parts if p)
+
+            samples = []
+            for r in range(header_row + 1, min(header_row + 30, ws.max_row + 1)):
+                val = _cell_text(ws.cell(r, col_idx).value)
+                if val and val not in samples and "итого" not in val.lower() and "всего" not in val.lower():
+                    samples.append(val)
+                if len(samples) >= 3:
+                    break
+
+            if not header_text and not samples:
+                continue
+
+            detected_role = "ignore"
+            for role_name, assigned_col in detected_columns.items():
+                if assigned_col == col_idx:
+                    detected_role = role_name
+                    break
+
+            columns_info.append({
+                "col_index": col_idx,
+                "col_letter": col_letter,
+                "header_text": header_text or f"Столбец {col_letter}",
+                "detected_role": detected_role,
+                "sample_values": samples,
+            })
+
+        sample_rows = []
+        for r in range(max(1, header_row), min(header_row + 7, ws.max_row + 1)):
+            row_vals = {}
+            has_data = False
+            for col_idx in range(1, ws.max_column + 1):
+                val = _cell_text(ws.cell(r, col_idx).value)
+                if val:
+                    row_vals[str(col_idx)] = val
+                    has_data = True
+            if has_data:
+                sample_rows.append({
+                    "row_num": r,
+                    "is_header": r <= header_row + 2,
+                    "cells": row_vals,
+                })
+
+        sheet_names = [s.title for s in workbook.worksheets]
+
+        return {
+            "filename": filename,
+            "invoice_num": invoice,
+            "sheet_name": ws.title,
+            "sheets": sheet_names,
+            "header_row": header_row,
+            "detected_columns": detected_columns,
+            "columns_info": columns_info,
+            "sample_rows": sample_rows,
+            "available_roles": AVAILABLE_COLUMN_ROLES,
+        }
+    finally:
+        workbook.close()
+
+
+def parse_specification(
+    content: bytes,
+    filename: str,
+    custom_columns: dict[str, int] | None = None,
+    header_row_override: int | None = None,
+    sheet_name_override: str | None = None,
+    custom_invoice: str | None = None,
+) -> dict[str, Any]:
     if not filename.lower().endswith(".xlsx"):
         raise ValueError("Загрузите спецификацию в формате .xlsx")
     if not content or len(content) > MAX_UPLOAD_BYTES:
@@ -197,11 +308,25 @@ def parse_specification(content: bytes, filename: str) -> dict[str, Any]:
         if not spec:
             raise ValueError("Не нашёл таблицу спецификации. Нужны столбцы «Наименование», «Размеры» и «Кол-во».")
         _, ws, header_row, columns = spec
+        if sheet_name_override and sheet_name_override in workbook.sheetnames:
+            ws = workbook[sheet_name_override]
+        if header_row_override and header_row_override > 0:
+            header_row = header_row_override
+
+        if custom_columns is not None:
+            # Сбрасываем и применяем пользовательское назначение колонок
+            known_roles = ["quantity", "item", "description", "customer_name", "marking", "item_type", "height", "width", "working_width", "side", "color", "positioning"]
+            for r in known_roles:
+                columns[r] = 0
+            for role, col_idx in custom_columns.items():
+                if role != "ignore" and isinstance(col_idx, int) and col_idx > 0:
+                    columns[role] = col_idx
+
         job_sheet = _find_job_sheet(workbook)
         job_ws = job_sheet[0] if job_sheet else None
         job_col = job_sheet[2] if job_sheet else 0
 
-        invoice = _invoice_number(workbook, ws)
+        invoice = (custom_invoice.strip() if custom_invoice else "") or _invoice_number(workbook, ws)
         labels: list[dict[str, Any]] = []
         groups: list[dict[str, Any]] = []
         issues: list[dict[str, Any]] = []
@@ -209,7 +334,7 @@ def parse_specification(content: bytes, filename: str) -> dict[str, Any]:
         footer_total = None
 
         for row_num in range(header_row + 1, ws.max_row + 1):
-            qty_value = ws.cell(row_num, columns["quantity"]).value
+            qty_value = ws.cell(row_num, columns["quantity"]).value if columns.get("quantity") else None
             item_value = ws.cell(row_num, columns["item"]).value if columns.get("item") else None
             description = _cell_text(ws.cell(row_num, columns["description"]).value) if columns.get("description") else ""
             customer_text = _cell_text(ws.cell(row_num, columns["customer_name"]).value) if columns.get("customer_name") else ""
@@ -230,9 +355,15 @@ def parse_specification(content: bytes, filename: str) -> dict[str, Any]:
 
             explicit_mark = ws.cell(row_num, columns["marking"]).value if columns.get("marking") else None
             client_marking = _customer_marking(explicit_mark, customer_text or description)
-            # Customer nomenclature is the full human-readable name on sheets that provide it;
-            # the shorter manufacturer model is only a fallback. Keep marking separately so
-            # it can be edited and printed after the full name without an extra label.
+            item_type_val = _cell_text(ws.cell(row_num, columns["item_type"]).value) if columns.get("item_type") else ""
+
+            # Если указан столбец «тип» и содержит дополнительную информацию, добавляем её к маркировке/наименованию
+            if item_type_val and item_type_val.lower() not in client_marking.lower() and item_type_val.lower() not in (customer_text or description).lower():
+                if client_marking:
+                    client_marking = f"{client_marking} ({item_type_val})"
+                else:
+                    client_marking = item_type_val
+
             door_title = _full_door_title(description, customer_text, client_marking)
             height = _dimension(ws.cell(row_num, columns["height"]).value) if columns.get("height") else ""
             width = _dimension(ws.cell(row_num, columns["width"]).value) if columns.get("width") else ""
