@@ -336,7 +336,19 @@ def _glass_per_sheet(w_mm, h_mm):
     return max(_n(w_mm, h_mm), _n(h_mm, w_mm))
 
 # --- уголок под рамку: цена зависит от ширины дистанции, 4 шт на 1 рамку -----
-CORNER_PRICE_BY_WIDTH = {10: 2.5}           # уголок 9.5 мм под Warmex PRO
+CORNER_PRICE_BY_WIDTH = {
+    6: 0.4,
+    8: 0.5,
+    9: 0.55,
+    10: 0.55,
+    12: 0.65,
+    14: 0.75,
+    16: 0.8,
+    18: 0.95,
+    20: 1.0,
+    22: 1.05,
+    24: 1.15,
+}
 CORNER_PER_SPACER = 4
 
 # --- сито молекулярное МУЛТИМОЛ: расход зависит от ширины дистанции ----------
@@ -398,7 +410,7 @@ POLYSULFIDE_BEAD_MM = 5.0
 #   unit         — rate штук на изделие
 # расходники ТОЛЬКО простого стеклопакета (basis обрабатывается в cost_breakdown)
 _SIMPLE_CONSUMABLES = [
-    ("Уголок 9.5 мм под рамку PRO (RAL7011/9005), шт", CORNER_PER_SPACER, "шт", None, "corner"),
+    ("Уголок под рамку, шт", CORNER_PER_SPACER, "шт", None, "corner"),
     ("Герметик полисульфидный Katplast 400 (А+B), л", 0.0, "л", POLYSULFIDE_PRICE, "polysulfide"),
     ("Герметик бутиловый RT-135 (чёрный), кг", 0.0, "кг", BUTYL_PRICE, "butyl"),
     ("Сито молекулярное МУЛТИМОЛ (1.0-2.0 мм), кг", 0.0, "кг", SIEVE_PRICE, "sieve"),
@@ -820,6 +832,9 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
                     miss_w.append(w)
                 else:
                     csum += CORNER_PER_SPACER * cp
+            if spacer_w:
+                widths_str = "/".join(str(w) for w in spacer_w)
+                name = f"Уголок под рамку {widths_str} мм, шт"
             formula = f"{CORNER_PER_SPACER} шт/рамку · {n_sp} рамк × цена(ширина)"
             if miss_w:
                 note = ("цена уголка для дистанции "
