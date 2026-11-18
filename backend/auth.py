@@ -311,6 +311,7 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/orders/{order_id}/items/{item_id}/pasport-word", {"GET"}, "documents.export"),
         # Labels, Bitrix, glass workflow, and analytics
         ("/api/labels/preview", {"POST"}, "calculator.pp.view"),
+        ("/api/labels/specification/preview", {"POST"}, "calculator.pp.view"),
         ("/api/labels/specification/parse", {"POST"}, "calculator.pp.view"),
         ("/api/labels/specification/pdf", {"POST"}, "documents.export"),
         ("/api/labels/download-pdf", {"POST"}, "documents.export"),
