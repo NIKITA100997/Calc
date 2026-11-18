@@ -154,48 +154,117 @@ def render_label_image(
     for x in xs:
         draw.line([(x, line_y), (x, bottom_y)], fill="black", width=3)
 
-    def draw_rot(text: str, font, col_idx: int, start_y: int, max_text_width: int | None = None):
+    def wrap_text_to_lines(txt: str, f, max_px: int) -> list[str]:
+        words = txt.strip().split(" ")
+        lines = []
+        curr = []
+        dummy = Image.new("RGB", (1, 1))
+        d = ImageDraw.Draw(dummy)
+        for w in words:
+            if not w:
+                continue
+            cand = " ".join(curr + [w]) if curr else w
+            bbox = d.textbbox((0, 0), cand, font=f)
+            if (bbox[2] - bbox[0]) <= max_px or not curr:
+                curr.append(w)
+            else:
+                lines.append(" ".join(curr))
+                curr = [w]
+        if curr:
+            lines.append(" ".join(curr))
+        return lines or [txt]
+
+    def draw_rot(
+        text: str,
+        font,
+        col_idx: int,
+        start_y: int,
+        max_text_width: int | None = None,
+        allow_multiline: bool = True,
+    ):
         cx = xs[col_idx]
         cw = col_widths[col_idx]
-        fitted_font = font
-        bbox = draw.textbbox((0, 0), text, font=fitted_font)
-        while max_text_width and bbox[2] - bbox[0] + 16 > max_text_width and getattr(fitted_font, "size", 12) > 12:
-            fitted_font = _get_font(bold=True, size=max(12, fitted_font.size - 2))
-            bbox = draw.textbbox((0, 0), text, font=fitted_font)
-        tw = bbox[2] - bbox[0]
-        th = bbox[3] - bbox[1]
+        avail_len = max_text_width if max_text_width else (bottom_y - start_y - 20)
+        avail_thickness = cw - 8
 
-        txt_im = Image.new("RGBA", (tw + 16, th + 16), (255, 255, 255, 0))
+        bbox_single = draw.textbbox((0, 0), text, font=font)
+        single_w = bbox_single[2] - bbox_single[0]
+        single_h = bbox_single[3] - bbox_single[1]
+
+        chosen_font = font
+        lines = [text]
+        line_h = single_h
+        spacing = 4
+        max_w = single_w
+        total_th = single_h
+
+        if single_w > avail_len or single_h > avail_thickness:
+            start_size = getattr(font, "size", 26)
+            min_size = 14 if allow_multiline else 12
+            fitted = False
+            for size in range(start_size, min_size - 1, -2):
+                f = _get_font(bold=True, size=size)
+                cur_lines = wrap_text_to_lines(text, f, avail_len) if allow_multiline else [text]
+                line_bboxes = [draw.textbbox((0, 0), l, font=f) for l in cur_lines]
+                cur_max_w = max((b[2] - b[0]) for b in line_bboxes) if line_bboxes else 0
+                cur_lh = max((b[3] - b[1]) for b in line_bboxes) if line_bboxes else size
+                cur_sp = 4
+                cur_th = len(cur_lines) * cur_lh + (len(cur_lines) - 1) * cur_sp
+                if cur_max_w <= avail_len and cur_th <= avail_thickness:
+                    chosen_font = f
+                    lines = cur_lines
+                    line_h = cur_lh
+                    spacing = cur_sp
+                    max_w = cur_max_w
+                    total_th = cur_th
+                    fitted = True
+                    break
+
+            if not fitted:
+                chosen_font = _get_font(bold=True, size=min_size)
+                lines = wrap_text_to_lines(text, chosen_font, avail_len) if allow_multiline else [text]
+                line_bboxes = [draw.textbbox((0, 0), l, font=chosen_font) for l in lines]
+                max_w = max((b[2] - b[0]) for b in line_bboxes) if line_bboxes else avail_len
+                line_h = max((b[3] - b[1]) for b in line_bboxes) if line_bboxes else min_size
+                spacing = 4
+                total_th = len(lines) * line_h + (len(lines) - 1) * spacing
+
+        txt_im = Image.new("RGBA", (max_w + 16, total_th + 16), (255, 255, 255, 0))
         d = ImageDraw.Draw(txt_im)
-        d.text((8, 8), text, fill="black", font=fitted_font)
-        rot_im = txt_im.rotate(270, expand=True)
+        curr_y = 8
+        for l in lines:
+            d.text((8, curr_y), l, fill="black", font=chosen_font)
+            curr_y += line_h + spacing
 
+        rot_im = txt_im.rotate(270, expand=True)
         px = cx + (cw - rot_im.width) // 2
         im.paste(rot_im, (px, start_y), rot_im)
 
     # Колонка 0: Заявка: {номер} + линия + крупный номер двери
     order_val = fields.get("order_num", "1")
-    draw_rot(f"Заявка: {order_val}", font_order, 0, line_y + 20)
+    draw_rot(f"Заявка: {order_val}", font_order, 0, line_y + 20, allow_multiline=False)
     short_line_y = line_y + 260
     draw.line([(xs[0], short_line_y), (xs[1], short_line_y)], fill="black", width=3)
-    draw_rot(str(fields.get("door_num", "1")), font_num, 0, short_line_y + 30)
+    draw_rot(str(fields.get("door_num", "1")), font_num, 0, short_line_y + 30, allow_multiline=False)
 
     if has_client_mark:
         # Колонка 1: Маркировка клиента
-        draw_rot(f"МАРКИРОВКА: {client_mark}", font_col, 1, line_y + 30)
+        draw_rot(f"МАРКИРОВКА: {client_mark}", font_col, 1, line_y + 30, allow_multiline=True)
         # Колонка 2: Цвет
-        draw_rot(f"ЦВЕТ: {fields.get('color', '')}", font_col, 2, line_y + 40)
+        color_val = fields.get("color", "")
+        draw_rot(f"ЦВЕТ: {color_val}", font_col, 2, line_y + 40, allow_multiline=False)
         # Колонка 3: Размеры
-        draw_rot(fields.get("dims_and_side", ""), font_col, 3, line_y + 30)
+        draw_rot(fields.get("dims_and_side", ""), font_col, 3, line_y + 30, allow_multiline=False)
         # Колонка 4: Название двери
-        draw_rot(fields.get("door_title", ""), font_col, 4, line_y + 20)
+        draw_rot(fields.get("door_title", ""), font_col, 4, line_y + 20, allow_multiline=True)
     else:
         # Колонка 1: Цвет
-        draw_rot(f"ЦВЕТ: {fields.get('color', '')}", font_col, 1, line_y + 40)
+        color_val = fields.get("color", "")
+        draw_rot(f"ЦВЕТ: {color_val}", font_col, 1, line_y + 40, allow_multiline=False)
         # Колонка 2: Размеры
-        draw_rot(fields.get("dims_and_side", ""), font_col, 2, line_y + 30)
+        draw_rot(fields.get("dims_and_side", ""), font_col, 2, line_y + 30, allow_multiline=False)
         # Колонка 3: Название двери
-        draw_rot(fields.get("door_title", ""), font_col, 3, line_y + 20, max_text_width=bottom_y - line_y - 40)
+        draw_rot(fields.get("door_title", ""), font_col, 3, line_y + 20, max_text_width=bottom_y - line_y - 40, allow_multiline=True)
 
     if orientation == "horizontal":
         # 100 мм ширина x 80 мм высота
