@@ -219,6 +219,7 @@ export interface StekloCatalog {
   glass_sheet_mm: [number, number]
   triplex_table_mm: [number, number]
   triplex_roll_mm: number
+  facet_eligible_glasses?: string[]
 }
 
 export interface StekloRowItem {
@@ -232,6 +233,7 @@ export interface StekloRowItem {
   glasses?: string[]
   spacers?: string[]
   tempers?: string[]
+  facets?: boolean[]
   temper_prices?: (number | null)[]
   temper_prices2?: (number | null)[]
   film_types?: string[]
@@ -298,7 +300,7 @@ export const stekloApi = {
     const { data } = await api.get<StekloCatalog>('/api/steklo/catalog')
     return data
   },
-  buildFilling: async (payload: { packet_type: string; glasses: string[]; spacers: string[]; tempers?: string[] }) => {
+  buildFilling: async (payload: { packet_type: string; glasses: string[]; spacers: string[]; tempers?: string[]; facets?: boolean[] }) => {
     const { data } = await api.post('/api/steklo/build-filling', payload)
     return data
   },

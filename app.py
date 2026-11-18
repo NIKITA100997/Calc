@@ -43,6 +43,7 @@ from steklo_order_generator import (
     TEMPER_PRICE_OPTIONS as _STEKLO_TEMPER_PRICE_OPTIONS,
     TEMPER_PRICE_MANUAL_LABEL as _STEKLO_TEMPER_PRICE_MANUAL_LABEL,
     temper_kind as _steklo_temper_kind,
+    is_facet_eligible as _steklo_is_facet_eligible,
     cost_breakdown as _steklo_cost_breakdown,
     generate_materials_summary_excel as _steklo_materials_summary_xlsx,
     TRIPLEX_FILM_TYPES as _STEKLO_FILM_TYPES,
@@ -9028,6 +9029,7 @@ def _steklo_add_row_cb():
         "glasses": list(b.get("glasses") or []),
         "spacers": list(b.get("spacers") or []),
         "tempers": list(b.get("tempers") or []),
+        "facets": list(b.get("facets") or []),
         "temper_prices": list(b.get("temper_prices") or []),
         "temper_prices2": list(b.get("temper_prices2") or []),
         "film_types": list(b.get("film_types") or []),
@@ -9170,13 +9172,14 @@ def steklo_order_page():
         # уронило бы selectbox)
         if st.session_state.get("_steklo_prev_type") != ptype:
             for k in [k for k in st.session_state
-                      if k.startswith(("steklo_cg_", "steklo_cs_", "steklo_ct_", "steklo_ctp_",
+                      if k.startswith(("steklo_cg_", "steklo_cs_", "steklo_ct_", "steklo_cf_", "steklo_ctp_",
                                        "steklo_ctp2_", "steklo_cft_"))]:
                 del st.session_state[k]
             if _no_spacer:
                 st.session_state["steklo_c_glasses"] = [g_opts[0]]
                 st.session_state["steklo_c_spacers"] = []
                 st.session_state["steklo_c_tempers"] = [""]
+                st.session_state["steklo_c_facets"] = [False]
                 st.session_state["steklo_c_temper_prices"] = [None]
                 st.session_state["steklo_c_temper_prices2"] = [None]
                 st.session_state["steklo_c_film_types"] = [_STEKLO_FILM_TYPE_DEFAULT]
@@ -9184,6 +9187,7 @@ def steklo_order_page():
                 st.session_state["steklo_c_glasses"] = [g_opts[0], g_opts[0]]
                 st.session_state["steklo_c_spacers"] = [s_opts[0]]
                 st.session_state["steklo_c_tempers"] = ["", ""]
+                st.session_state["steklo_c_facets"] = [False, False]
                 st.session_state["steklo_c_temper_prices"] = [None, None]
                 st.session_state["steklo_c_temper_prices2"] = [None, None]
                 st.session_state["steklo_c_film_types"] = [_STEKLO_FILM_TYPE_DEFAULT] * 2
@@ -9193,12 +9197,14 @@ def steklo_order_page():
         glasses = st.session_state.get("steklo_c_glasses") or _g_def
         spacers = [] if _no_spacer else (st.session_state.get("steklo_c_spacers") or [s_opts[0]])
         tempers = st.session_state.get("steklo_c_tempers") or [""] * len(glasses)
+        facets = st.session_state.get("steklo_c_facets") or [False] * len(glasses)
         temper_prices = st.session_state.get("steklo_c_temper_prices") or [None] * len(glasses)
         temper_prices2 = st.session_state.get("steklo_c_temper_prices2") or [None] * len(glasses)
         film_types = st.session_state.get("steklo_c_film_types") or [_STEKLO_FILM_TYPE_DEFAULT] * len(glasses)
         glasses = [g if g in g_opts else g_opts[0] for g in glasses]
         spacers = [s if s in s_opts else s_opts[0] for s in spacers]
         tempers = (list(tempers) + [""] * len(glasses))[:len(glasses)]
+        facets = (list(facets) + [False] * len(glasses))[:len(glasses)]
         temper_prices = (list(temper_prices) + [None] * len(glasses))[:len(glasses)]
         temper_prices2 = (list(temper_prices2) + [None] * len(glasses))[:len(glasses)]
         film_types = (list(film_types) + [_STEKLO_FILM_TYPE_DEFAULT] * len(glasses))[:len(glasses)]
@@ -9208,12 +9214,13 @@ def steklo_order_page():
                    ("Стекло отдельно — один лист стекла в размер (4М1 / 5М1 / с покрытием / зеркало), без рамки."
                     if _glass_only else
                     "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
-                    "закалки (в формуле «(зак)»/«(энергозак)»); цену закалки, если она "
+                    "закалки (в формуле «(зак)»/«(энергозак)») и фацет (отдельной галочкой, "
+                    "доступен для 6 comfort grey и 5М1); цену закалки, если она "
                     "есть, впишите вручную — она у поставщиков часто меняется. Кнопка "
                     "ниже добавляет ещё одну камеру."))
-        new_g, new_s, new_t, new_tp, new_tp2, new_ft = [], [], [], [], [], []
+        new_g, new_s, new_t, new_f, new_tp, new_tp2, new_ft = [], [], [], [], [], [], []
         for i in range(len(glasses)):
-            gc1, gc2, gc3 = st.columns([3, 2, 2])
+            gc1, gc2, gc_facet, gc3 = st.columns([3, 2, 1.2, 2])
             with gc1:
                 g_i = st.selectbox(f"Стекло {i + 1}", g_opts,
                                    index=_idx(g_opts, glasses[i], 0), key=f"steklo_cg_{i}")
@@ -9223,6 +9230,16 @@ def steklo_order_page():
                     "Закалка", _STEKLO_TEMPER_KINDS, format_func=lambda k: _STEKLO_TEMPER_LABELS[k],
                     index=_idx(_STEKLO_TEMPER_KINDS, tempers[i], 0), key=f"steklo_ct_{i}")
                 new_t.append(kind_i)
+            with gc_facet:
+                can_facet = _steklo_is_facet_eligible(g_i)
+                f_val = facets[i] if i < len(facets) else False
+                if can_facet:
+                    f_i = st.checkbox("Фацет", value=f_val, key=f"steklo_cf_{i}")
+                else:
+                    st.checkbox("Фацет", value=False, disabled=True, key=f"steklo_cf_{i}",
+                                help="Фацет доступен только для 6 comfort grey и 5М1")
+                    f_i = False
+                new_f.append(f_i)
             _tri_i = _steklo_is_assembled_triplex(g_i)
             with gc3:
                 if kind_i:
@@ -9284,6 +9301,7 @@ def steklo_order_page():
         st.session_state["steklo_c_glasses"] = new_g
         st.session_state["steklo_c_spacers"] = new_s
         st.session_state["steklo_c_tempers"] = new_t
+        st.session_state["steklo_c_facets"] = new_f
         st.session_state["steklo_c_temper_prices"] = new_tp
         st.session_state["steklo_c_temper_prices2"] = new_tp2
         st.session_state["steklo_c_film_types"] = new_ft
@@ -9295,6 +9313,7 @@ def steklo_order_page():
                 st.session_state["steklo_c_glasses"] = new_g + [g_opts[0]]
                 st.session_state["steklo_c_spacers"] = new_s + [s_opts[0]]
                 st.session_state["steklo_c_tempers"] = new_t + [""]
+                st.session_state["steklo_c_facets"] = new_f + [False]
                 st.session_state["steklo_c_temper_prices"] = new_tp + [None]
                 st.session_state["steklo_c_temper_prices2"] = new_tp2 + [None]
                 st.session_state["steklo_c_film_types"] = new_ft + [_STEKLO_FILM_TYPE_DEFAULT]
@@ -9306,6 +9325,7 @@ def steklo_order_page():
                 st.session_state.pop(f"steklo_cg_{len(new_g) - 1}", None)
                 st.session_state.pop(f"steklo_cs_{len(new_s) - 1}", None)
                 st.session_state.pop(f"steklo_ct_{len(new_g) - 1}", None)
+                st.session_state.pop(f"steklo_cf_{len(new_g) - 1}", None)
                 st.session_state.pop(f"steklo_ctp_{len(new_g) - 1}_sel", None)
                 st.session_state.pop(f"steklo_ctp_{len(new_g) - 1}_manual", None)
                 st.session_state.pop(f"steklo_ctp2_{len(new_g) - 1}_sel", None)
@@ -9314,12 +9334,14 @@ def steklo_order_page():
                 st.session_state["steklo_c_glasses"] = new_g[:-1]
                 st.session_state["steklo_c_spacers"] = new_s[:-1]
                 st.session_state["steklo_c_tempers"] = new_t[:-1]
+                st.session_state["steklo_c_facets"] = new_f[:-1]
                 st.session_state["steklo_c_temper_prices"] = new_tp[:-1]
                 st.session_state["steklo_c_temper_prices2"] = new_tp2[:-1]
                 st.session_state["steklo_c_film_types"] = new_ft[:-1]
                 st.rerun()
 
-        built = _steklo_build_filling(ptype, new_g, new_s, new_t)
+        built = _steklo_build_filling(ptype, new_g, new_s, new_t, facets=new_f)
+        built["facets"] = list(new_f)
         built["temper_prices"] = list(new_tp)
         built["temper_prices2"] = list(new_tp2)
         built["film_types"] = list(new_ft)
@@ -9786,6 +9808,7 @@ def _steklo_sales_add_row_cb():
         "glasses": list(b.get("glasses") or []),
         "spacers": list(b.get("spacers") or []),
         "tempers": list(b.get("tempers") or []),
+        "facets": list(b.get("facets") or []),
         "film_types": list(b.get("film_types") or []),
         "markup_pct": 0.0})
     for kk in ("steklo_sf_h", "steklo_sf_w", "steklo_sf_q"):
@@ -9921,17 +9944,19 @@ def steklo_sales_order_page():
 
         if st.session_state.get("_steklo_s_prev_type") != ptype:
             for k in [k for k in st.session_state
-                      if k.startswith(("steklo_scg_", "steklo_scs_", "steklo_sct_", "steklo_scft_"))]:
+                      if k.startswith(("steklo_scg_", "steklo_scs_", "steklo_sct_", "steklo_scf_", "steklo_scft_"))]:
                 del st.session_state[k]
             if _no_spacer:
                 st.session_state["steklo_sc_glasses"] = [g_opts[0]]
                 st.session_state["steklo_sc_spacers"] = []
                 st.session_state["steklo_sc_tempers"] = [""]
+                st.session_state["steklo_sc_facets"] = [False]
                 st.session_state["steklo_sc_film_types"] = [_STEKLO_FILM_TYPE_DEFAULT]
             else:
                 st.session_state["steklo_sc_glasses"] = [g_opts[0], g_opts[0]]
                 st.session_state["steklo_sc_spacers"] = [s_opts[0]]
                 st.session_state["steklo_sc_tempers"] = ["", ""]
+                st.session_state["steklo_sc_facets"] = [False, False]
                 st.session_state["steklo_sc_film_types"] = [_STEKLO_FILM_TYPE_DEFAULT] * 2
             st.session_state["_steklo_s_prev_type"] = ptype
 
@@ -9939,10 +9964,12 @@ def steklo_sales_order_page():
         glasses = st.session_state.get("steklo_sc_glasses") or _g_def
         spacers = [] if _no_spacer else (st.session_state.get("steklo_sc_spacers") or [s_opts[0]])
         tempers = st.session_state.get("steklo_sc_tempers") or [""] * len(glasses)
+        facets = st.session_state.get("steklo_sc_facets") or [False] * len(glasses)
         film_types = st.session_state.get("steklo_sc_film_types") or [_STEKLO_FILM_TYPE_DEFAULT] * len(glasses)
         glasses = [g if g in g_opts else g_opts[0] for g in glasses]
         spacers = [s if s in s_opts else s_opts[0] for s in spacers]
         tempers = (list(tempers) + [""] * len(glasses))[:len(glasses)]
+        facets = (list(facets) + [False] * len(glasses))[:len(glasses)]
         film_types = (list(film_types) + [_STEKLO_FILM_TYPE_DEFAULT] * len(glasses))[:len(glasses)]
 
         st.caption("Триплекс отдельно — одно стекло (3.1.3 / 4.1.4), без рамки."
@@ -9952,9 +9979,9 @@ def steklo_sales_order_page():
                     "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
                     "закалки (в формуле «(зак)»/«(энергозак)»). Кнопка ниже добавляет "
                     "ещё одну камеру."))
-        new_g, new_s, new_t, new_ft = [], [], [], []
+        new_g, new_s, new_t, new_f, new_ft = [], [], [], [], []
         for i in range(len(glasses)):
-            gc1, gc2 = st.columns([5, 3])
+            gc1, gc2, gc_facet = st.columns([4, 2.5, 1.5])
             with gc1:
                 g_i = st.selectbox(f"Стекло {i + 1}", g_opts,
                                    index=_idx(g_opts, glasses[i], 0), key=f"steklo_scg_{i}")
@@ -9964,6 +9991,16 @@ def steklo_sales_order_page():
                     "Закалка", _STEKLO_TEMPER_KINDS, format_func=lambda k: _STEKLO_TEMPER_LABELS[k],
                     index=_idx(_STEKLO_TEMPER_KINDS, tempers[i], 0), key=f"steklo_sct_{i}")
                 new_t.append(kind_i)
+            with gc_facet:
+                can_facet = _steklo_is_facet_eligible(g_i)
+                f_val = facets[i] if i < len(facets) else False
+                if can_facet:
+                    f_i = st.checkbox("Фацет", value=f_val, key=f"steklo_scf_{i}")
+                else:
+                    st.checkbox("Фацет", value=False, disabled=True, key=f"steklo_scf_{i}",
+                                help="Фацет доступен только для 6 comfort grey и 5М1")
+                    f_i = False
+                new_f.append(f_i)
             # Закалённый сборный триплекс — плёнка ВСЕГДА глянцевая 0.76мм
             # (решение пользователя 2026-10-06: «0,76 плёнка используется в
             # закалке, в обычном триплексе может быть выбран как доп опция») —
@@ -9989,6 +10026,7 @@ def steklo_sales_order_page():
         st.session_state["steklo_sc_glasses"] = new_g
         st.session_state["steklo_sc_spacers"] = new_s
         st.session_state["steklo_sc_tempers"] = new_t
+        st.session_state["steklo_sc_facets"] = new_f
         st.session_state["steklo_sc_film_types"] = new_ft
 
         bc1, bc2 = st.columns(2)
@@ -9998,6 +10036,7 @@ def steklo_sales_order_page():
                 st.session_state["steklo_sc_glasses"] = new_g + [g_opts[0]]
                 st.session_state["steklo_sc_spacers"] = new_s + [s_opts[0]]
                 st.session_state["steklo_sc_tempers"] = new_t + [""]
+                st.session_state["steklo_sc_facets"] = new_f + [False]
                 st.session_state["steklo_sc_film_types"] = new_ft + [_STEKLO_FILM_TYPE_DEFAULT]
                 st.rerun()
         with bc2:
@@ -10007,14 +10046,17 @@ def steklo_sales_order_page():
                 st.session_state.pop(f"steklo_scg_{len(new_g) - 1}", None)
                 st.session_state.pop(f"steklo_scs_{len(new_s) - 1}", None)
                 st.session_state.pop(f"steklo_sct_{len(new_g) - 1}", None)
+                st.session_state.pop(f"steklo_scf_{len(new_g) - 1}", None)
                 st.session_state.pop(f"steklo_scft_{len(new_g) - 1}", None)
                 st.session_state["steklo_sc_glasses"] = new_g[:-1]
                 st.session_state["steklo_sc_spacers"] = new_s[:-1]
                 st.session_state["steklo_sc_tempers"] = new_t[:-1]
+                st.session_state["steklo_sc_facets"] = new_f[:-1]
                 st.session_state["steklo_sc_film_types"] = new_ft[:-1]
                 st.rerun()
 
-        built = _steklo_build_filling(ptype, new_g, new_s, new_t)
+        built = _steklo_build_filling(ptype, new_g, new_s, new_t, facets=new_f)
+        built["facets"] = list(new_f)
         built["film_types"] = list(new_ft)
         st.session_state["_steklo_s_built"] = built
         st.markdown(f"**Формула:** `{built['formula']}`  ·  толщина **{built['thickness_mm']} мм**  ·  "

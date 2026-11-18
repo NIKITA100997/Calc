@@ -123,11 +123,20 @@ def temper_kind(t):
     return t if t in TEMPER_KINDS else ""
 
 
-def _glass_token(g, temper=""):
+def _glass_token(g, temper="", facet=False):
     t = _GLASS_TOKEN.get(g, g)
     kind = temper_kind(temper)
-    if not kind:
+    has_facet = bool(facet and is_facet_eligible(g))
+
+    suffixes = []
+    if kind:
+        suffixes.append(_TEMPER_SUFFIX[kind])
+    if has_facet:
+        suffixes.append("фацет")
+
+    if not suffixes:
         return t
+
     # триплекс X.Y.Z + закалка -> X.(зак).Y.Z(зак) (метка на обоих внешних стёклах)
     m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", t)
     if m:
@@ -142,10 +151,12 @@ def _glass_token(g, temper=""):
         # одинаковый, как и раньше (см. cost_breakdown — там для обеих сторон
         # добавлена цена ×2, здесь в формуле разницы не видно, т.к. вид один).
         if kind == "energy" and g in TRIPLEX_GLASSES and g not in READY_TRIPLEX:
-            return f"{a}.({_TEMPER_SUFFIX['energy']}).{b}.{c}({_TEMPER_SUFFIX['regular']})"
-        tag = _TEMPER_SUFFIX[kind]
+            extra = ", фацет" if has_facet else ""
+            return f"{a}.({_TEMPER_SUFFIX['energy']}{extra}).{b}.{c}({_TEMPER_SUFFIX['regular']}{extra})"
+        tag = ", ".join(suffixes)
         return f"{a}.({tag}).{b}.{c}({tag})"
-    return f"{t}({_TEMPER_SUFFIX[kind]})"
+    tag = ", ".join(suffixes)
+    return f"{t}({tag})"
 
 
 def _spacer_token(s):
@@ -162,16 +173,21 @@ def _spacer_mm(s):
     return int(m.group()) if m else 0
 
 
-def build_filling(packet_type, glasses, spacers, tempers=None):
+def build_filling(packet_type, glasses, spacers, tempers=None, facets=None):
     """glasses — список марок (>=2); spacers — список рамок (len = len(glasses)-1);
     tempers — список '' | 'regular' | 'energy' на каждое стекло (в формуле
     «(зак)»/«(энергозак)»; для триплекса метка ставится на обоих внешних
     стёклах); также принимает старый формат bool (True = 'regular').
-    Возвращает {'formula', 'thickness_mm', 'nonstd'(bool), 'packet_type'}."""
+    facets — список bool (True = фацет на стекло, доступен только для 5М1 и 6 comfort gray).
+    Возвращает {'formula', 'thickness_mm', 'nonstd'(bool), 'packet_type', 'facets'}."""
     tempers = [temper_kind(t) for t in (list(tempers or []) + [""] * len(glasses))[:len(glasses)]]
+    facets = [(bool(f) and is_facet_eligible(g)) for f, g in zip(
+        (list(facets or []) + [False] * len(glasses))[:len(glasses)],
+        glasses
+    )]
     parts = []
     for i, g in enumerate(glasses):
-        parts.append(_glass_token(g, tempers[i]))
+        parts.append(_glass_token(g, tempers[i], facets[i]))
         if i < len(spacers):
             parts.append(_spacer_token(spacers[i]))
     formula = "-".join(parts)
@@ -179,11 +195,12 @@ def build_filling(packet_type, glasses, spacers, tempers=None):
     thickness = sum(_GLASS_MM.get(g, 4) for g in glasses) + sum(_spacer_mm(s) for s in spacers)
     nonstd = (packet_type == "Противопожарный"
               or any(g in _NONSTD_GLASSES for g in glasses)
-              or any(tempers))
+              or any(tempers)
+              or any(facets))
     return {"formula": formula, "thickness_mm": thickness,
             "nonstd": bool(nonstd), "packet_type": packet_type,
             "glasses": list(glasses), "spacers": list(spacers),
-            "tempers": tempers}
+            "tempers": tempers, "facets": facets}
 
 
 # --- Себестоимость: покомпонентный расчёт по фактическому размеру -----------
@@ -304,6 +321,25 @@ EDGE_M_PER_MIN = 3.0                        # м/мин
 EDGE_ZP_SHIFT = 4000.0                      # ₽/смену
 EDGE_KWT_H = 25.0                           # кВт станка кромки
 EDGE_WORK_H = 8.0                           # рабочих часов
+
+# --- фацет стекла (линейно по периметру выбранных стёкол: 6 comfort gray, 5М1) ---
+FACET_PROD_DAY_M = 80.0                     # пог.м в день
+FACET_ZP_DAY = 8000.0                       # ₽/день (1000 ₽/час при 8 ч)
+FACET_WORK_H = 8.0                          # рабочих часов
+FACET_KWT_H = 15.0                          # кВт станка фацета в час
+FACET_ELIGIBLE_GLASSES = {"5М1", "6 comfort gray"}
+
+
+def is_facet_eligible(g: str) -> bool:
+    """Проверяет, разрешён ли фацет для данной марки стекла.
+    Разрешён только для 6 comfort grey / 6 comfort gray и 5М1 / 5м1.
+    """
+    if not g:
+        return False
+    s = str(g).strip().lower().replace("grey", "gray")
+    if s in ("5m1", "5м1"):
+        return True
+    return s in ("6 comfort gray", "6cg")
 
 # --- ФОТ участка сборки: з/п ÷ производительность → ₽/м² --------------------
 SIMPLE_ZP_SHIFT = 8000.0     # ₽/смену (простой стеклопакет)
@@ -585,7 +621,7 @@ def _cost_model_key(packet_type, spacers, glasses=None):
 
 def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
                    tempers=None, temper_prices=None, temper_prices2=None, qty=1,
-                   film_types=None):
+                   film_types=None, facets=None):
     """Покомпонентная себестоимость для ФАКТИЧЕСКОГО размера.
     tempers — список '' | 'regular' | 'energy' «вид закалки» на каждый лист
     (отдельная статья; также принимает старый bool). temper_prices —
@@ -601,6 +637,8 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
     справочник (решение пользователя 2026-09-17: «почему цены на закалку не
     подставляются» — потому что справочник пуст, а поля для второго листа не
     было; добавлено).
+    facets — параллельный список bool: признак наличия фацета на стекле (доступен
+    только для 6 comfort gray / 6 comfort grey и 5М1 / 5м1).
     qty — число изделий в позиции: нужно для партионных статей триплекса
     (плёнка в пог.м с отходом + ФОТ/электро печи по числу закладок).
     film_types — список ключей TRIPLEX_FILM_TYPES ('standard'|'satin'|…), по
@@ -618,6 +656,10 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
     glasses = list(glasses or [])
     spacers = list(spacers or [])
     tempers = [temper_kind(t) for t in (list(tempers or []) + [""] * len(glasses))[:len(glasses)]]
+    facets = [(bool(f) and is_facet_eligible(g)) for f, g in zip(
+        (list(facets or []) + [False] * len(glasses))[:len(glasses)],
+        glasses
+    )]
     temper_prices = (list(temper_prices or []) + [None] * len(glasses))[:len(glasses)]
     temper_prices2 = (list(temper_prices2 or []) + [None] * len(glasses))[:len(glasses)]
     film_types = (list(film_types or []) + [TRIPLEX_FILM_TYPE_DEFAULT] * len(glasses))[:len(glasses)]
@@ -912,6 +954,26 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
                   f" = {e_rate:.3f}]"),
         "key": "krom", "label": "Кромкооблицовка", "per_unit": True})
 
+    # --- фацет стекла: по периметру каждого стекла с фацетом (только 6 comfort gray и 5М1), ₽/пог.м ---
+    facet_panes = sum(1 for f in facets if f)
+    if facet_panes > 0:
+        f_mday = _ovr("norm::Фацет::m_day", FACET_PROD_DAY_M)
+        f_zp = _ovr("norm::Фацет::zp_day", FACET_ZP_DAY)
+        f_wh = _ovr("norm::Фацет::work_h", FACET_WORK_H)
+        f_kwt = _ovr("norm::Фацет::kwt_h", FACET_KWT_H)
+        f_rate = ((f_zp + f_kwt * f_wh * tariff) / f_mday) if f_mday else 0.0
+        facet_m = facet_panes * pkt_perim_mm / 1000.0
+        facet_cost = _ceil_rub(f_rate * facet_m)
+        lines.append({
+            "name": f"Фацет стекла ({f_rate:.2f} ₽/пог.м)",
+            "qty": round(facet_m, 3), "unit": "пог.м", "price": round(f_rate, 4),
+            "sum": facet_cost, "priced": True,
+            "formula": "число стёкол с фацетом · периметр стекла × (з/п день + кВт·ч·часы·тариф) ÷ пог.м/день",
+            "subst": (f"{facet_panes} стек. · {_g(pkt_perim_mm)}/1000 = {facet_m:.2f} пог.м  ×  "
+                      f"[({_g(f_zp)}+{_g(f_kwt)}·{_g(f_wh)}·{_g(tariff)}) ÷ {_g(f_mday)}"
+                      f" = {f_rate:.3f}]"),
+            "key": "facet", "label": "Фацет стекла", "per_unit": True})
+
     piece_materials = sum(l["sum"] for l in lines if l["priced"])   # ₽ на 1 изделие
     piece_all_priced = all(l["priced"] for l in lines)
 
@@ -1179,6 +1241,14 @@ def cost_price_catalog():
         _row("", "Кромка · стоимость 1 пог.м (расчёт)", "₽/пог.м",
              round((_ez + _ek * _ew * _tar) / (_em * 60 * _ew), 2) if _em and _ew else None,
              "= (з/п + кВт·ч·часы·тариф) ÷ (м/мин·60·часы); наносится по периметру каждого стекла"),
+        _row("", "— Фацет стекла (только 6 comfort gray и 5М1) —", "", None),
+        _row("norm::Фацет::zp_day", "Фацет · з/п в день (1000 ₽/ч при 8ч)", "₽/день", FACET_ZP_DAY),
+        _row("norm::Фацет::m_day", "Фацет · производительность в день", "пог.м/день", FACET_PROD_DAY_M),
+        _row("norm::Фацет::kwt_h", "Фацет · мощность станка", "кВт", FACET_KWT_H),
+        _row("norm::Фацет::work_h", "Фацет · рабочих часов", "ч", FACET_WORK_H),
+        _row("", "Фацет · стоимость 1 пог.м (расчёт)", "₽/пог.м",
+             round((_ovr("norm::Фацет::zp_day", FACET_ZP_DAY) + _ovr("norm::Фацет::kwt_h", FACET_KWT_H) * _ovr("norm::Фацет::work_h", FACET_WORK_H) * _tar) / _ovr("norm::Фацет::m_day", FACET_PROD_DAY_M), 2) if _ovr("norm::Фацет::m_day", FACET_PROD_DAY_M) else None,
+             "= (з/п день + кВт·ч·часы·тариф) ÷ пог.м в день; наносится по периметру стекла"),
     ]
 
     return [
@@ -1190,7 +1260,7 @@ def cost_price_catalog():
         {"title": "5. Триплекс, закалка, печь", "rows": triplex_rows},
         {"title": "6. Расход по ширине дистанции (уголок / сито / бутил)",
          "rows": width_rows},
-        {"title": "7. Станки: раскрой стекла, кромкооблицовка", "rows": machine_rows},
+        {"title": "7. Станки: раскрой стекла, кромкооблицовка, фацет", "rows": machine_rows},
     ]
 
 
@@ -1342,7 +1412,8 @@ def compute_rows(raw_rows, nonstd_by_filling=None):
                             width_mm=w, height_mm=h, tempers=r.get("tempers"),
                             temper_prices=r.get("temper_prices"),
                             temper_prices2=r.get("temper_prices2"),
-                            film_types=r.get("film_types"), qty=qty)
+                            film_types=r.get("film_types"), qty=qty,
+                            facets=r.get("facets"))
         unit_cost = bd["unit_cost"]
         cost_m2 = bd["cost_m2"]
         cost_sum = bd["row_cost"]          # уже с учётом qty и партии триплекса
@@ -1363,7 +1434,11 @@ def compute_rows(raw_rows, nonstd_by_filling=None):
             "cost_unit_known": bd["unit_cost_known"], "cost_bd": bd,
             "markup_pct": markup_pct, "price_with_markup": price_with_markup,
             "order_no": (r.get("order_no") or "").strip(), "packet_type": ptype,
-            "glasses": list(r.get("glasses") or []), "film_types": list(r.get("film_types") or []),
+            "glasses": list(r.get("glasses") or []),
+            "spacers": list(r.get("spacers") or []),
+            "tempers": list(r.get("tempers") or []),
+            "facets": list(r.get("facets") or []),
+            "film_types": list(r.get("film_types") or []),
             "note": (r.get("note") or "").strip(),
         })
         by_filling[filling] = round(by_filling.get(filling, 0.0) + sum_area, 3)
@@ -2397,9 +2472,10 @@ def generate_cost_check_excel(raw_rows=None, order_no="—", output_filename=Non
                           int(r.get("width_mm") or 1000), int(r.get("height_mm") or 1000),
                           int(r.get("qty") or 1),
                           list(r.get("film_types") or [TRIPLEX_FILM_TYPE_DEFAULT] * len(gl)),
-                          (r.get("order_no") or "").strip()))
+                          (r.get("order_no") or "").strip(),
+                          list(r.get("facets") or [False] * len(gl))))
     else:
-        items = [t + ([TRIPLEX_FILM_TYPE_DEFAULT] * len(t[1]), "") for t in _CHECK_SAMPLES]
+        items = [t + ([TRIPLEX_FILM_TYPE_DEFAULT] * len(t[1]), "", [False] * len(t[1])) for t in _CHECK_SAMPLES]
 
     wb = Workbook()
     ws = wb.active
@@ -2414,9 +2490,9 @@ def generate_cost_check_excel(raw_rows=None, order_no="—", output_filename=Non
     ws["A2"].font = Font(size=9, italic=True)
 
     r = 4
-    for pt, gl, sp, tp, tpz, tpz2, w, h, q, ftl, item_order_no in items:
+    for pt, gl, sp, tp, tpz, tpz2, w, h, q, ftl, item_order_no, fct in items:
         bd = cost_breakdown(pt, gl, sp, w, h, tempers=tp, temper_prices=tpz, temper_prices2=tpz2,
-                            qty=q, film_types=ftl)
+                            qty=q, film_types=ftl, facets=fct)
         title = (f"{'-'.join(gl)}  |  дистанции {', '.join(sp) or '—'}  |  {w}×{h} мм  "
                  f"({bd.get('area_m2', 0):.3f} м²)  ×{q} шт  |  "
                  f"{bd.get('model_key') or '— тип не определён'}"

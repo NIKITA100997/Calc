@@ -80,11 +80,19 @@ export default function StekloPage() {
   const [extractedGlazingPreview, setExtractedGlazingPreview] = useState<any>(null)
   const [extractingGlazing, setExtractingGlazing] = useState(false)
 
+  const isFacetEligible = (g: string) => {
+    if (!g) return false
+    const s = g.trim().toLowerCase().replace('grey', 'gray')
+    if (s === '5m1' || s === '5м1') return true
+    return s === '6 comfort gray' || s === '6cg'
+  }
+
   // Конструктор новой позиции
   const [packetType, setPacketType] = useState('Противопожарный')
   const [cGlasses, setCGlasses] = useState<string[]>(['4М1', '4М1'])
   const [cSpacers, setCSpacers] = useState<string[]>(['16'])
   const [cTempers, setCTempers] = useState<string[]>(['', ''])
+  const [cFacets, setCFacets] = useState<boolean[]>([false, false])
   const [cWidth, setCWidth] = useState<number>(330)
   const [cHeight, setCHeight] = useState<number>(1430)
   const [cQty, setCQty] = useState<number>(1)
@@ -254,6 +262,7 @@ export default function StekloPage() {
           glasses: cGlasses,
           spacers: cSpacers,
           tempers: cTempers,
+          facets: cFacets,
         })
         setCurrentFormula(res.formula || '')
       } catch (e) {
@@ -261,7 +270,7 @@ export default function StekloPage() {
       }
     }
     updateFormula()
-  }, [packetType, cGlasses, cSpacers, cTempers])
+  }, [packetType, cGlasses, cSpacers, cTempers, cFacets])
 
   // Переключение типа стеклопакета в конструкторе
   const handlePacketTypeChange = (newType: string) => {
@@ -270,18 +279,22 @@ export default function StekloPage() {
       setCGlasses(['4М1', '4М1'])
       setCSpacers(['16'])
       setCTempers(['', ''])
+      setCFacets([false, false])
     } else if (newType === 'Триплекс (отдельно)') {
       setCGlasses(['3.1.3'])
       setCSpacers([])
       setCTempers([''])
+      setCFacets([false])
     } else if (newType === 'Стекло (отдельно)') {
       setCGlasses(['4М1'])
       setCSpacers([])
       setCTempers([''])
+      setCFacets([false])
     } else {
       setCGlasses(['4М1', '4М1'])
       setCSpacers(['16 алюм'])
       setCTempers(['', ''])
+      setCFacets([false, false])
     }
   }
 
@@ -292,6 +305,7 @@ export default function StekloPage() {
     setCGlasses([...cGlasses, defaultGlass])
     setCSpacers([...cSpacers, defaultSpacer])
     setCTempers([...cTempers, ''])
+    setCFacets([...cFacets, false])
   }
 
   // Добавление строки в список заказа продажника
@@ -312,7 +326,8 @@ export default function StekloPage() {
       glasses: [...cGlasses],
       spacers: [...cSpacers],
       tempers: [...cTempers],
-      nonstd: packetType === 'Противопожарный' || cTempers.some(Boolean),
+      facets: [...cFacets],
+      nonstd: packetType === 'Противопожарный' || cTempers.some(Boolean) || cFacets.some(Boolean),
       note: 'Вручную из конструктора',
     }
 
@@ -810,19 +825,24 @@ export default function StekloPage() {
               </Select>
             </Col>
 
-            <Col span={10}>
-              <Text strong>Слои стекла и рамок:</Text>
-              <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <Col span={13}>
+              <Text strong>Слои стекла, закалка, фацет и рамки:</Text>
+              <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 {cGlasses.map((g, idx) => (
-                  <Space key={idx} size={4}>
+                  <Space key={idx} size={4} align="center">
                     <Select
                       size="small"
                       value={g}
-                      style={{ width: 90 }}
+                      style={{ width: 95 }}
                       onChange={(val) => {
                         const copy = [...cGlasses]
                         copy[idx] = val
                         setCGlasses(copy)
+                        if (!isFacetEligible(val)) {
+                          const fCopy = [...cFacets]
+                          fCopy[idx] = false
+                          setCFacets(fCopy)
+                        }
                       }}
                     >
                       {(packetType === 'Противопожарный'
@@ -838,11 +858,37 @@ export default function StekloPage() {
                         </Select.Option>
                       ))}
                     </Select>
+                    <Select
+                      size="small"
+                      value={cTempers[idx] || ''}
+                      style={{ width: 85 }}
+                      onChange={(val) => {
+                        const copy = [...cTempers]
+                        copy[idx] = val
+                        setCTempers(copy)
+                      }}
+                    >
+                      <Select.Option value="">Сырое</Select.Option>
+                      <Select.Option value="regular">Закалка</Select.Option>
+                      <Select.Option value="energy">Энергозак</Select.Option>
+                    </Select>
+                    <Checkbox
+                      checked={cFacets[idx] || false}
+                      disabled={!isFacetEligible(g)}
+                      onChange={(e) => {
+                        const copy = [...cFacets]
+                        copy[idx] = e.target.checked
+                        setCFacets(copy)
+                      }}
+                      title={isFacetEligible(g) ? 'Фацет' : 'Фацет доступен только для 6 comfort grey и 5М1'}
+                    >
+                      Фацет
+                    </Checkbox>
                     {idx < cSpacers.length && (
                       <Select
                         size="small"
                         value={cSpacers[idx]}
-                        style={{ width: 90 }}
+                        style={{ width: 85 }}
                         onChange={(val) => {
                           const copy = [...cSpacers]
                           copy[idx] = val
@@ -869,7 +915,7 @@ export default function StekloPage() {
               </div>
             </Col>
 
-            <Col span={8}>
+            <Col span={5}>
               <Text strong>Текущая формула:</Text>
               <div style={{ marginTop: 4 }}>
                 <Tag color="geekblue" style={{ fontSize: 14, padding: '4px 10px' }}>

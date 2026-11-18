@@ -295,6 +295,7 @@ class BuildFillingIn(BaseModel):
     glasses: List[str]
     spacers: List[str]
     tempers: Optional[List[str]] = None
+    facets: Optional[List[bool]] = None
 
 
 class StekloRowItem(BaseModel):
@@ -308,6 +309,7 @@ class StekloRowItem(BaseModel):
     glasses: Optional[List[str]] = None
     spacers: Optional[List[str]] = None
     tempers: Optional[List[str]] = None
+    facets: Optional[List[bool]] = None
     temper_prices: Optional[List[Optional[float]]] = None
     temper_prices2: Optional[List[Optional[float]]] = None
     film_types: Optional[List[str]] = None
@@ -358,6 +360,7 @@ def get_catalog():
         "glass_sheet_mm": sog.GLASS_SHEET_MM,
         "triplex_table_mm": sog.TRIPLEX_TABLE_MM,
         "triplex_roll_mm": sog.TRIPLEX_FILM_ROLL_MM,
+        "facet_eligible_glasses": list(sog.FACET_ELIGIBLE_GLASSES),
     }
 
 
@@ -369,6 +372,7 @@ def build_filling_route(data: BuildFillingIn):
         data.glasses,
         data.spacers,
         tempers=data.tempers,
+        facets=data.facets,
     )
     return res
 
