@@ -20,11 +20,17 @@ import os
 from datetime import datetime, timedelta
 
 import requests
+from requests.adapters import HTTPAdapter
 
 import database as db
 
 AUTO_SYNC_THROTTLE_MINUTES = 3
-REQUEST_TIMEOUT_SECONDS = 15
+REQUEST_TIMEOUT_SECONDS = 35
+
+_session = requests.Session()
+_adapter = HTTPAdapter(max_retries=2, pool_connections=5, pool_maxsize=5)
+_session.mount("https://", _adapter)
+_session.mount("http://", _adapter)
 
 
 class BitrixSyncError(Exception):
@@ -43,7 +49,7 @@ def _call(method, params=None):
     """Один вызов метода Bitrix24 REST через входящий вебхук (POST, JSON-тело)."""
     url = f"{_webhook_url()}/{method}.json"
     try:
-        resp = requests.post(url, json=params or {}, timeout=REQUEST_TIMEOUT_SECONDS)
+        resp = _session.post(url, json=params or {}, timeout=REQUEST_TIMEOUT_SECONDS)
     except requests.RequestException as e:
         raise BitrixSyncError(f"Не удалось связаться с Bitrix24: {e}")
     if resp.status_code == 503:
@@ -317,20 +323,50 @@ def push_steklo_sales_order_to_spa(order_no, items, note=None, author_name=None,
     fields = {'title': f"Заказ стеклопакетов №{order_no or '—'}"}
     if 'comments' in available_fields:
         fields['comments'] = body
+    if 'sourceDescription' in available_fields:
+        fields['sourceDescription'] = body
 
     result = _call('crm.item.add', {'entityTypeId': entity_type_id, 'fields': fields}) or {}
     item = result.get('item') or {}
     item_id = item.get('id')
 
+    # Заполняем вкладку «Товары» (productRows) в смарт-процессе Bitrix24
+    if item_id and items:
+        product_rows = []
+        for it in items:
+            h, w, qty = it.get("height_mm", 0), it.get("width_mm", 0), it.get("qty", 0)
+            mark = " (нестанд.)" if it.get("nonstd") else ""
+            p_name = f"{it.get('filling', 'Стеклопакет')}{mark} ({h}×{w} мм)"
+            product_rows.append({
+                'productName': p_name,
+                'quantity': qty or 1,
+                'measureCode': 796,  # шт
+            })
+        owner_type = f"T{hex(entity_type_id)[2:]}"
+        try:
+            _call('crm.item.productrow.set', {
+                'ownerType': owner_type,
+                'ownerId': item_id,
+                'productRows': product_rows,
+            })
+        except BitrixSyncError:
+            pass
+
     file_attached = False
     file_error = None
-    if item_id and (file_path or 'comments' not in available_fields):
-        comment_text = body if 'comments' not in available_fields else \
-            f"Файл заказа №{order_no or '—'} для восстановления (см. вложение) — если " \
-            "заказ пропадёт из очереди на импорт, загрузите его на странице «Калькулятор " \
+    if item_id:
+        comment_text = (
+            f"{body}\n\n"
+            f"Файл заказа №{order_no or '—'} для восстановления (см. вложение) — если "
+            "заказ пропадёт из очереди на импорт, загрузите его на странице «Калькулятор "
             "стеклопакета» → «Восстановить заказ из файла»."
-        timeline_fields = {'ENTITY_ID': item_id, 'ENTITY_TYPE_ID': entity_type_id,
-                           'COMMENT': comment_text}
+        )
+        timeline_fields = {
+            'ENTITY_ID': item_id,
+            'ENTITY_TYPE_ID': entity_type_id,
+            'ENTITY_TYPE': f"DYNAMIC_{entity_type_id}",
+            'COMMENT': comment_text
+        }
         if file_path and os.path.exists(file_path):
             try:
                 with open(file_path, 'rb') as f:
