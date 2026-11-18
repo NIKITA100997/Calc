@@ -105,8 +105,9 @@ def main():
     print("\n[4/6] Отправка архива и скрипта на сервер по SCP...")
     scp_cmd = [
         "scp",
+        "-O",
         "-i", SSH_KEY,
-        "-o", "ConnectTimeout=15",
+        "-o", "ConnectTimeout=30",
         "-o", "StrictHostKeyChecking=no",
         LOCAL_ZIP,
         "server_setup.bat",
