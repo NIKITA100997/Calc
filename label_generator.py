@@ -132,8 +132,8 @@ def render_label_image(
     font_company = _get_font(bold=True, size=max(16, int(46 * scale)))
     font_email = _get_font(bold=True, size=max(12, int(30 * scale)))
     font_col = _get_font(bold=True, size=max(14, int((46 if has_client_mark else 50) * scale)))
-    font_order = _get_font(bold=True, size=max(14, int(38 * scale)))
-    font_num = _get_font(bold=True, size=max(20, int(74 * scale)))
+    font_order = _get_font(bold=True, size=max(16, int(52 * scale)))
+    font_num = _get_font(bold=True, size=max(20, int(78 * scale)))
 
     # 1. Шапка: Название компании и Email (крупно и по центру)
     comp = fields.get("company", DEFAULT_COMPANY)
@@ -263,8 +263,15 @@ def render_label_image(
 
     # Колонка 0: Заявка: {номер} + линия + крупный номер двери
     order_val = fields.get("order_num", "1")
-    draw_rot(f"Заявка: {order_val}", font_order, 0, line_y + int(24 * scale), allow_multiline=False)
-    short_line_y = line_y + int(360 * scale)
+    short_line_y = line_y + int(450 * scale)
+    draw_rot(
+        f"Заявка: {order_val}",
+        font_order,
+        0,
+        line_y + int(24 * scale),
+        max_text_width=short_line_y - line_y - int(36 * scale),
+        allow_multiline=True,
+    )
     draw.line([(xs[0], short_line_y), (xs[1], short_line_y)], fill="black", width=line_width)
     draw_rot(str(fields.get("door_num", "1")), font_num, 0, short_line_y + int(30 * scale), allow_multiline=False)
 
