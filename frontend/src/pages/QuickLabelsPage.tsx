@@ -21,6 +21,7 @@ import {
   Upload,
   message,
   Modal,
+  Tooltip,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { RcFile } from 'antd/es/upload'
@@ -35,6 +36,7 @@ import {
   ThunderboltOutlined,
   UndoOutlined,
   UploadOutlined,
+  SearchOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 
@@ -156,6 +158,7 @@ export default function QuickLabelsPage() {
   const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [filterMode, setFilterMode] = useState<'all' | 'errors' | 'valid'>('all')
   const [messageApi, messageContext] = message.useMessage()
 
   const canExport = (() => {
@@ -305,13 +308,77 @@ export default function QuickLabelsPage() {
     })
   }
 
+  const orderProblems = useMemo(() => {
+    if (!parsed) return { duplicates: new Set<string>(), missing: [] as string[] }
+    return getOrderNumberProblems(parsed.labels)
+  }, [parsed])
+
+  const labelIssuesMap = useMemo(() => {
+    if (!parsed) return new Map<string, { errors: string[]; warnings: string[] }>()
+    const map = new Map<string, { errors: string[]; warnings: string[] }>()
+    const missingSet = new Set(orderProblems.missing)
+
+    parsed.labels.forEach((label) => {
+      const errors: string[] = []
+      const warnings: string[] = []
+
+      const doorNum = (label.fields.door_num || '').trim()
+      if (!doorNum || missingSet.has(label.id)) {
+        errors.push('Не указан порядковый номер двери в заказе')
+      } else if (orderProblems.duplicates.has(doorNum)) {
+        errors.push(`Повторяется порядковый номер двери: "${doorNum}"`)
+      }
+
+      if (!label.fields.door_title?.trim()) {
+        errors.push('Не заполнено наименование двери')
+      }
+
+      const dims = (label.fields.dims_and_side || '').trim()
+      if (!dims) {
+        errors.push('Не указаны габариты и сторона открывания')
+      } else {
+        if (!/\d[\d ]*\s*[xх×]\s*\d/.test(dims)) {
+          errors.push('В поле размера нет формата (например: 1 070х2 070)')
+        }
+        if (!/(правая|левая)/i.test(dims)) {
+          errors.push('Не указана сторона открывания (Левая или Правая)')
+        }
+      }
+
+      if (!label.fields.color?.trim()) {
+        errors.push('Не указан цвет / RAL')
+      }
+
+      parsed.issues
+        .filter((iss) => iss.row === label.source_row)
+        .forEach((iss) => {
+          if (!errors.includes(iss.message)) {
+            errors.push(iss.message)
+          }
+        })
+
+      map.set(label.id, { errors, warnings })
+    })
+
+    return map
+  }, [parsed, orderProblems])
+
+  const labelsWithErrors = useMemo(() => {
+    if (!parsed) return []
+    return parsed.labels.filter((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) > 0)
+  }, [parsed, labelIssuesMap])
+
+  const selectedErrors = useMemo(() => {
+    if (!selected) return []
+    return labelIssuesMap.get(selected.id)?.errors ?? []
+  }, [selected, labelIssuesMap])
+
   const validation = useMemo(() => {
     if (!parsed) return { errors: [] as string[], warnings: [] as string[] }
     const errors: string[] = []
     const warnings: string[] = []
-    const { duplicates, missing } = getOrderNumberProblems(parsed.labels)
-    if (missing.length) errors.push(`${missing.length} дверям нужно указать порядковый номер в заказе.`)
-    if (duplicates.size) errors.push(`Повторяются порядковые номера в заказе: ${[...duplicates].join(', ')}.`)
+    if (orderProblems.missing.length) errors.push(`${orderProblems.missing.length} дверям нужно указать порядковый номер в заказе.`)
+    if (orderProblems.duplicates.size) errors.push(`Повторяются порядковые номера в заказе: ${[...orderProblems.duplicates].join(', ')}.`)
     if (!parsed.invoice_num.trim()) errors.push('Укажите общий номер счёта / заявки из ячейки B2 или отредактируйте его в поле «Счёт».')
     const missingFields = new Set<string>()
     parsed.labels.forEach((label) => {
@@ -328,7 +395,27 @@ export default function QuickLabelsPage() {
       errors.push(`В спецификации заявлено ${parsed.expected_total} дверей, сформировано ${parsed.labels.length} этикеток.`)
     }
     return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] }
-  }, [parsed])
+  }, [parsed, orderProblems])
+
+  const filteredLabels = useMemo(() => {
+    if (!parsed) return []
+    if (filterMode === 'errors') {
+      return parsed.labels.filter((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) > 0)
+    }
+    if (filterMode === 'valid') {
+      return parsed.labels.filter((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) === 0)
+    }
+    return parsed.labels
+  }, [parsed, filterMode, labelIssuesMap])
+
+  const jumpToFirstError = useCallback(() => {
+    if (!parsed) return
+    const firstErr = parsed.labels.find((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) > 0)
+    if (firstErr) {
+      setSelectedId(firstErr.id)
+      messageApi.info(`Выбрана этикетка с ошибкой: поз. ${firstErr.item_number}, № ${firstErr.fields.door_num || '?'}`)
+    }
+  }, [parsed, labelIssuesMap, messageApi])
 
   const updateOrderNumberForAll = (value: string) => {
     setParsed((current) => current ? {
@@ -371,13 +458,110 @@ export default function QuickLabelsPage() {
   }
 
   const columns: ColumnsType<DoorLabel> = [
-    { title: 'Поз.', dataIndex: 'item_number', width: 70, render: (value) => value || '—' },
-    { title: 'Дверь', dataIndex: 'unit_index', width: 75, render: (_, label) => `${label.unit_index} / ${parsed?.groups.find((group) => group.source_row === label.source_row)?.quantity ?? '?'}` },
-    { title: '№ в заказе', dataIndex: ['fields', 'door_num'], width: 100 },
-    { title: 'Наименование', width: 280, ellipsis: true, render: (_, label) => [label.fields.door_title, label.fields.client_marking].filter(Boolean).join(' ') },
-    { title: 'Размер / сторона', dataIndex: ['fields', 'dims_and_side'], ellipsis: true },
-    { title: 'Цвет', dataIndex: ['fields', 'color'], width: 130, ellipsis: true },
-    { title: 'Строка', dataIndex: 'source_row', width: 72 },
+    {
+      title: 'Статус',
+      key: 'status',
+      width: 95,
+      render: (_, label) => {
+        const issues = labelIssuesMap.get(label.id)
+        const errCount = issues?.errors.length ?? 0
+        if (errCount > 0) {
+          return (
+            <Tooltip
+              title={
+                <div>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>Ошибки ({errCount}):</div>
+                  <ul style={{ margin: 0, paddingLeft: 16 }}>
+                    {issues!.errors.map((e, idx) => (
+                      <li key={idx}>{e}</li>
+                    ))}
+                  </ul>
+                </div>
+              }
+              color="#cf1322"
+            >
+              <Tag color="error" style={{ cursor: 'pointer', margin: 0, fontWeight: 600 }}>
+                {errCount} {errCount === 1 ? 'ошибка' : 'ошибки'}
+              </Tag>
+            </Tooltip>
+          )
+        }
+        return (
+          <Tag color="success" style={{ margin: 0 }}>
+            OK
+          </Tag>
+        )
+      },
+    },
+    { title: 'Поз.', dataIndex: 'item_number', width: 65, render: (value) => value || '—' },
+    {
+      title: 'Дверь',
+      dataIndex: 'unit_index',
+      width: 75,
+      render: (_, label) => `${label.unit_index} / ${parsed?.groups.find((group) => group.source_row === label.source_row)?.quantity ?? '?'}`,
+    },
+    {
+      title: '№ в заказе',
+      dataIndex: ['fields', 'door_num'],
+      width: 105,
+      render: (val, label) => {
+        const isMissing = !val || orderProblems.missing.includes(label.id)
+        const isDup = val && orderProblems.duplicates.has(val)
+        if (isMissing || isDup) {
+          return (
+            <Tooltip title={isMissing ? 'Не указан номер' : `Дубликат номера "${val}"`}>
+              <Tag color="error" style={{ fontWeight: 700, margin: 0 }}>
+                {val || '— пусто —'}
+              </Tag>
+            </Tooltip>
+          )
+        }
+        return <span style={{ fontWeight: 600 }}>{val}</span>
+      },
+    },
+    {
+      title: 'Наименование',
+      width: 270,
+      ellipsis: true,
+      render: (_, label) => {
+        const title = [label.fields.door_title, label.fields.client_marking].filter(Boolean).join(' ')
+        if (!label.fields.door_title?.trim()) {
+          return <Tag color="error">Не заполнено имя</Tag>
+        }
+        return title
+      },
+    },
+    {
+      title: 'Размер / сторона',
+      dataIndex: ['fields', 'dims_and_side'],
+      ellipsis: true,
+      render: (val) => {
+        const str = String(val || '').trim()
+        const missingSide = !str || !/(правая|левая)/i.test(str)
+        const missingDims = !str || !/\d[\d ]*\s*[xх×]\s*\d/.test(str)
+        if (missingSide || missingDims) {
+          return (
+            <Space size={4} wrap>
+              <span style={{ color: '#cf1322', fontWeight: 600 }}>{str || '—'}</span>
+              {missingDims && <Tag color="error" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>нет размера</Tag>}
+              {missingSide && <Tag color="error" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>нет стороны</Tag>}
+            </Space>
+          )
+        }
+        return str
+      },
+    },
+    {
+      title: 'Цвет',
+      dataIndex: ['fields', 'color'],
+      width: 130,
+      ellipsis: true,
+      render: (val) => {
+        const str = String(val || '').trim()
+        return str ? str : <Tag color="error">Не указан цвет</Tag>
+      },
+    },
+    { title: 'Строка', dataIndex: 'source_row', width: 70 },
   ]
 
   // Единая интерактивная таблица Excel-предпросмотра с селектором роли прямо в шапке каждого столбца
@@ -715,23 +899,125 @@ export default function QuickLabelsPage() {
             </Row>
           </Card>
 
-          {validation.errors.length > 0 && <Alert type="error" showIcon message="Нужно исправить перед печатью" description={<ul style={{ margin: 0, paddingLeft: 20 }}>{validation.errors.map((error) => <li key={error}>{error}</li>)}</ul>} style={{ marginBottom: 10 }} />}
+          <style>{`
+            .label-row-error {
+              background-color: #fff1f0 !important;
+            }
+            .label-row-error:hover > td {
+              background-color: #ffe8e6 !important;
+            }
+            .label-row-selected td {
+              background-color: #e6f4ff !important;
+            }
+          `}</style>
+
+          {validation.errors.length > 0 && (
+            <Alert
+              type="error"
+              showIcon
+              message={
+                <div style={{ fontWeight: 700, fontSize: 14 }}>
+                  Обнаружены ошибки перед печатью ({validation.errors.length} общих замечаний, {labelsWithErrors.length} проблемных этикеток)
+                </div>
+              }
+              description={
+                <div style={{ marginTop: 6 }}>
+                  <ul style={{ margin: '0 0 10px 0', paddingLeft: 20 }}>
+                    {validation.errors.map((error) => (
+                      <li key={error}>{error}</li>
+                    ))}
+                  </ul>
+
+                  {labelsWithErrors.length > 0 && (
+                    <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #ffccc7' }}>
+                      <div style={{ fontWeight: 600, marginBottom: 6, color: '#a8071a' }}>
+                        Конкретные этикетки с ошибками (нажмите для мгновенного перехода):
+                      </div>
+                      <Space wrap size={[6, 6]}>
+                        {labelsWithErrors.slice(0, 30).map((l) => {
+                          const lErrs = labelIssuesMap.get(l.id)?.errors || []
+                          const isCur = selected?.id === l.id
+                          return (
+                            <Button
+                              key={l.id}
+                              size="small"
+                              danger
+                              type={isCur ? 'primary' : 'dashed'}
+                              onClick={() => setSelectedId(l.id)}
+                              style={{ fontSize: 12, borderRadius: 4 }}
+                            >
+                              Поз. {l.item_number || '—'} · № {l.fields.door_num || '?'} (стр. {l.source_row}): {lErrs[0] || 'ошибка'}
+                            </Button>
+                          )
+                        })}
+                        {labelsWithErrors.length > 30 && (
+                          <Tag color="error">...и ещё {labelsWithErrors.length - 30} этикеток</Tag>
+                        )}
+                      </Space>
+                    </div>
+                  )}
+                </div>
+              }
+              style={{ marginBottom: 12 }}
+            />
+          )}
           {validation.warnings.map((warning) => <Alert key={warning} type="warning" showIcon message={warning} style={{ marginBottom: 8 }} />)}
           {parsed.expected_total !== null && parsed.expected_total === labels.length && <Alert type="success" showIcon message={`Итог проверен: ${labels.length} этикеток, как в спецификации.`} style={{ marginBottom: 10 }} />}
 
           <Row gutter={[14, 14]} align="top">
             <Col xs={24} xl={15}>
-              <Card size="small" title="Поштучный список этикеток" extra={<Tag color={validation.errors.length ? 'red' : 'green'}>{validation.errors.length ? 'Есть ошибки' : 'Можно печатать'}</Tag>}>
+              <Card
+                size="small"
+                title="Поштучный список этикеток"
+                extra={
+                  <Space wrap size={8}>
+                    <Radio.Group
+                      size="small"
+                      value={filterMode}
+                      onChange={(e) => setFilterMode(e.target.value)}
+                    >
+                      <Radio.Button value="all">Все ({labels.length})</Radio.Button>
+                      <Radio.Button value="errors">
+                        <Badge count={labelsWithErrors.length} size="small" offset={[6, -2]}>
+                          <span>С ошибками</span>
+                        </Badge>
+                      </Radio.Button>
+                      <Radio.Button value="valid">Без ошибок ({labels.length - labelsWithErrors.length})</Radio.Button>
+                    </Radio.Group>
+                    {labelsWithErrors.length > 0 && (
+                      <Button
+                        size="small"
+                        danger
+                        icon={<SearchOutlined />}
+                        onClick={jumpToFirstError}
+                      >
+                        К ошибке
+                      </Button>
+                    )}
+                    <Tag color={validation.errors.length ? 'red' : 'green'}>
+                      {validation.errors.length ? 'Есть ошибки' : 'Можно печатать'}
+                    </Tag>
+                  </Space>
+                }
+              >
                 <Table<DoorLabel>
                   rowKey="id"
                   size="small"
                   columns={columns}
-                  dataSource={labels}
+                  dataSource={filteredLabels}
                   pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100], showTotal: (total) => `${total} дверей` }}
-                  scroll={{ x: 900, y: 560 }}
+                  scroll={{ x: 920, y: 560 }}
+                  rowClassName={(record) => {
+                    const hasErr = (labelIssuesMap.get(record.id)?.errors.length ?? 0) > 0
+                    const isSel = selected?.id === record.id
+                    return [
+                      hasErr ? 'label-row-error' : '',
+                      isSel ? 'label-row-selected' : '',
+                    ].filter(Boolean).join(' ')
+                  }}
                   rowSelection={{ type: 'radio', selectedRowKeys: selected ? [selected.id] : [], onChange: (keys) => setSelectedId(String(keys[0] ?? '')) }}
                   onRow={(record) => ({ onClick: () => setSelectedId(record.id) })}
-                  locale={{ emptyText: <Empty description="После разбора здесь появятся двери" /> }}
+                  locale={{ emptyText: <Empty description="Нет этикеток, удовлетворяющих фильтру" /> }}
                 />
               </Card>
             </Col>
@@ -740,6 +1026,21 @@ export default function QuickLabelsPage() {
               {selected ? (
                 <Card size="small" title={`Этикетка · поз. ${selected.item_number || '—'} · № в заказе ${selected.fields.door_num}`}>
                   <Typography.Text type="secondary">Исходная строка {selected.source_row}. Изменения применяются только к выбранной двери.</Typography.Text>
+                  {selectedErrors.length > 0 && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      style={{ marginTop: 8, marginBottom: 8 }}
+                      message={`Ошибки в этой этикетке (${selectedErrors.length}):`}
+                      description={
+                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+                          {selectedErrors.map((err, i) => (
+                            <li key={i}>{err}</li>
+                          ))}
+                        </ul>
+                      }
+                    />
+                  )}
                   <Divider style={{ margin: '10px 0' }} />
                   <Row gutter={[10, 8]}>
                     {EDITABLE_FIELDS.map((field) => (
@@ -748,7 +1049,18 @@ export default function QuickLabelsPage() {
                         <Input
                           value={selected.fields[field.key]}
                           onChange={(event) => updateField(field.key, event.target.value)}
-                          status={field.required && !selected.fields[field.key].trim() ? 'error' : undefined}
+                          status={(() => {
+                            if (field.required && !selected.fields[field.key].trim()) return 'error'
+                            if (field.key === 'dims_and_side') {
+                              const v = selected.fields.dims_and_side || ''
+                              if (!/\d[\d ]*\s*[xх×]\s*\d/.test(v) || !/(правая|левая)/i.test(v)) return 'error'
+                            }
+                            if (field.key === 'door_num') {
+                              const v = selected.fields.door_num?.trim() || ''
+                              if (!v || orderProblems.duplicates.has(v)) return 'error'
+                            }
+                            return undefined
+                          })()}
                           aria-label={field.label}
                         />
                       </Col>
