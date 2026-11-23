@@ -35,7 +35,7 @@ FIRE_SPACERS = ["14", "16"]
 
 # Простой: обычные / с покрытием / триплекс; дистанция алюминиевая 6..18 и ПВХ 10/16.
 SIMPLE_GLASS_GROUPS = {
-    "Обычные": ["4М1", "5М1"],
+    "Обычные": ["4М1", "5М1", "6мм закалённое"],
     "С покрытием": ["4 comfort gray", "6 comfort gray"],
     "Зеркало": ["Зеркало 4мм"],
     "Триплекс": ["3.1.3", "4.1.4", "4.1.4-зерк"],
@@ -49,18 +49,23 @@ SIMPLE_SPACERS = [f"{s} алюм" for s in SIMPLE_SPACERS_ALU] + [f"{s} ПВХ" 
 
 _GLASS_TOKEN = {
     "4М1": "4М1", "5М1": "5М1",
+    "6мм закалённое": "6мм закалённое",
     "4 comfort gray": "4cg", "6 comfort gray": "6cg",
     "Зеркало 4мм": "4зерк",
     "3.1.3": "3.1.3", "4.1.4": "4.1.4", "4.1.4-зерк": "4.1.4-зерк",
 }
 _GLASS_MM = {
     "4М1": 4, "5М1": 5, "4 comfort gray": 4, "6 comfort gray": 6,
+    "6мм закалённое": 6,
     "Зеркало 4мм": 4,
     "3.1.3": 7, "4.1.4": 9, "4.1.4-зерк": 9,
 }
 # нестандартные заполнения (в колонку «Нестанд.» → X)
 _NONSTD_GLASSES = {"4 comfort gray", "6 comfort gray", "Зеркало 4мм",
-                   "3.1.3", "4.1.4", "4.1.4-зерк"}
+                   "3.1.3", "4.1.4", "4.1.4-зерк", "6мм закалённое"}
+# Готовый лист поставляется уже закалённым, поэтому для него нельзя выбирать
+# отдельную услугу закалки и начислять её повторно.
+PRETEMPERED_GLASSES = {"6мм закалённое"}
 
 
 def glass_options(packet_type):
@@ -181,6 +186,7 @@ def build_filling(packet_type, glasses, spacers, tempers=None, facets=None):
     facets — список bool (True = фацет на стекло, доступен только для 5М1 и 6 comfort gray).
     Возвращает {'formula', 'thickness_mm', 'nonstd'(bool), 'packet_type', 'facets'}."""
     tempers = [temper_kind(t) for t in (list(tempers or []) + [""] * len(glasses))[:len(glasses)]]
+    tempers = ["" if g in PRETEMPERED_GLASSES else t for g, t in zip(glasses, tempers)]
     facets = [(bool(f) and is_facet_eligible(g)) for f, g in zip(
         (list(facets or []) + [False] * len(glasses))[:len(glasses)],
         glasses
@@ -217,6 +223,7 @@ def build_filling(packet_type, glasses, spacers, tempers=None, facets=None):
 GLASS_PRICE_M2 = {
     "4М1": 395.0,             # бесцветное 4 мм 3210×2250
     "5М1": 850.0,             # лист «Стекло EIW60» (сырое)
+    "6мм закалённое": 3206.0, # готовое закалённое стекло, цена пользователя ₽/м²
     "4 comfort gray": 1220.0, # Термолюкс Комфорт Грей 20, 4 мм
     "6 comfort gray": 1550.0, # Термолюкс Комфорт Грей 20, 6 мм
     "Зеркало 4мм": 780.0,     # добавлено 2026-09-23, цена пользователя
@@ -656,6 +663,7 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
     glasses = list(glasses or [])
     spacers = list(spacers or [])
     tempers = [temper_kind(t) for t in (list(tempers or []) + [""] * len(glasses))[:len(glasses)]]
+    tempers = ["" if g in PRETEMPERED_GLASSES else t for g, t in zip(glasses, tempers)]
     facets = [(bool(f) and is_facet_eligible(g)) for f, g in zip(
         (list(facets or []) + [False] * len(glasses))[:len(glasses)],
         glasses
@@ -981,11 +989,13 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
     zak = 0
 
     # --- раскрой стекла: по числу израсходованных листов 3210×2250 ---
-    # Закалённые листы (любые — заказные, см. выше) НЕ режутся у нас — не
-    # включаются в счётчик заготовок на раскрой (решение пользователя
-    # 2026-09-19: за закалённое стекло не платим ни за само стекло, ни за
-    # своё станочное время на его раскрой — оно приходит уже нарезанным).
-    panes = sum(_panes_to_cut(g) for i, g in enumerate(glasses) if not tempers[i]) * qty
+    # Закалённые листы (выбрана услуга или готовая марка из
+    # PRETEMPERED_GLASSES) приходят от поставщика нарезанными: не включаем их
+    # в счётчик собственного раскроя.
+    panes = sum(
+        _panes_to_cut(g) for i, g in enumerate(glasses)
+        if not tempers[i] and g not in PRETEMPERED_GLASSES
+    ) * qty
     if panes:
         gps = _glass_per_sheet(width_mm, height_mm)
         sheets = math.ceil(panes / gps) if gps else panes
@@ -1475,9 +1485,11 @@ def compute_combined_batch_savings(raw_rows):
     раскладка ОДНОГО размера — тоже не настоящий nesting, там просто одна и
     та же деталь).
 
-    Закалённое стекло в материал/раскрой НЕ попадает (заказное, см.
-    cost_breakdown — «закалка = заказное стекло», своего листа под него не
-    покупаем) — та же фильтрация по tempers[i], что уже была для раскроя.
+    Готовое закалённое стекло не попадает в собственный раскрой и закупку
+    целыми листами: оно приходит уже нарезанным от поставщика. Для обычной/
+    энергозакалки стоимость заказного листа остаётся внутри цены закалки;
+    для марки из PRETEMPERED_GLASSES материал по-прежнему считается по
+    фактической площади и цене glass::, без повторной покупки листа.
     Цена марки — через _ovr(), с учётом пользовательских правок справочника
     цен (та же цена, что видит построчный расчёт — иначе партионная оценка
     разошлась бы с обычной при изменении цены в справочнике).
@@ -1539,8 +1551,13 @@ def compute_combined_batch_savings(raw_rows):
         poz += 1
         n_positions += 1
         glasses = list(r.get("glasses") or [])
-        tempers = [temper_kind(t) for t in
-                  (list(r.get("tempers") or []) + [""] * len(glasses))[:len(glasses)]]
+        tempers = [
+            "" if g in PRETEMPERED_GLASSES else temper_kind(t)
+            for g, t in zip(
+                glasses,
+                (list(r.get("tempers") or []) + [""] * len(glasses))[:len(glasses)],
+            )
+        ]
         area_m2 = (w / 1000.0) * (h / 1000.0)
         row_area_by_mark = {}
 
@@ -1551,6 +1568,15 @@ def compute_combined_batch_savings(raw_rows):
         for i, g in enumerate(glasses):
             if tempers[i]:
                 continue   # закалённое — заказное, свой раскрой/материал не берём (см. cost_breakdown)
+            if g in PRETEMPERED_GLASSES:
+                # Готовое 6 мм закалённое покупается у поставщика по площади:
+                # сохраняем его цену как материал, но не считаем своим листом
+                # и не прибавляем к объёму собственного раскроя.
+                contrib = qty * area_m2
+                area_by_mark[g] = area_by_mark.get(g, 0.0) + contrib
+                row_area_by_mark[g] = row_area_by_mark.get(g, 0.0) + contrib
+                per_row_material += contrib * (_mark_price(g) or 0)
+                continue
             if g in TRIPLEX_GLASSES and g not in READY_TRIPLEX:
                 # сборный триплекс — раскрой/материал считаем ПО РЕАЛЬНЫМ 2
                 # маркам (см. TRIPLEX_COMPOSITION/_triplex_panes), не как
@@ -1595,10 +1621,21 @@ def compute_combined_batch_savings(raw_rows):
     combined_raskroy = 0
     combined_material = 0
     for mark, area in area_by_mark.items():
-        sheets = math.ceil(area / sheet_area_m2) if sheet_area_m2 else 0
-        raskroy_cost = _ceil_rub(sheets * cut_per_sheet) or 0
         price = _ovr(f"glass::{mark}", GLASS_PRICE_M2.get(mark))
-        material_cost = _ceil_rub(sheets * sheet_area_m2 * price) if price is not None else 0
+        if mark in PRETEMPERED_GLASSES:
+            # Поставщик уже режет и закаливает этот материал; округляем только
+            # сумму за фактическую площадь, без целых исходных листов/раскроя.
+            sheets = 0
+            raskroy_cost = 0
+            material_cost = _ceil_rub(area * price) if price is not None else 0
+        else:
+            sheets = math.ceil(area / sheet_area_m2) if sheet_area_m2 else 0
+            raskroy_cost = _ceil_rub(sheets * cut_per_sheet) or 0
+            # Вариант А: стоимость самого стекла (материала) считается по полезной площади
+            # изделий (чистая квадратура), так как деловой остаток целых листов остаётся на складе
+            # производства для следующих заказов, а не списывается в себестоимость одного заказа.
+            # Целые листы используются только для расчёта технологического раскроя.
+            material_cost = _ceil_rub(area * price) if price is not None else 0
         by_mark[mark] = {"area_m2": round(area, 3), "sheets": sheets,
                          "raskroy_cost": raskroy_cost, "material_cost": material_cost,
                          "price": price}
@@ -1634,16 +1671,9 @@ def compute_combined_batch_savings(raw_rows):
                      "material": combined_material, "total": combined_total,
                      "zakladki": combined_zakladki, "by_mark": by_mark,
                      "triplex_area_m2": round(triplex_area_total, 3)},
-        # НЕ клэмпится до >=0: раскрой/печь батчем всегда дешевле или так же
-        # (ceil площади на марку/печь не может дать больше листов, чем сумма
-        # ceil по каждой позиции отдельно), а вот МАТЕРИАЛ (стекло) — наоборот,
-        # честный учёт отхода при покупке целыми листами обычно УВЕЛИЧИВАЕТ
-        # стоимость относительно «чистой квадратуры» без округления (решение
-        # пользователя 2026-10-06). Итоговая «savings» может быть
-        # ОТРИЦАТЕЛЬНОЙ (партией дороже из-за честного материала, даже если
-        # раскрой/печь экономят) — вызывающий UI-код должен показывать знак,
-        # не считать партию автоматически выгодной.
-        "savings": per_row_total - combined_total,
+        # Вариант А: объединяются только раскрой и печь (комбинированный батч всегда
+        # дешевле или равен построчному). Стоимость стекла остаётся по полезной площади.
+        "savings": max(0, per_row_total - combined_total),
         "allocation": allocation,
     }
 
@@ -1651,22 +1681,17 @@ def compute_combined_batch_savings(raw_rows):
 def apply_combined_batch(rows, batch_result):
     """Возвращает НОВЫЙ список rows (копии словарей compute_rows) — по каждой
     позиции себестоимость (cost_sum/cost_unit/cost_m2/price_with_markup)
-    пересчитана с ЗАМЕНОЙ построчной стоимости раскроя+печи+стекла
-    (материала) на её долю от совместной партии (см.
-    compute_combined_batch_savings.allocation) — решение пользователя
-    2026-09-23: «нужно, чтобы после пересчёта себес единицы менялся» (не
-    только ордерный итог, а сама себестоимость КАЖДОЙ позиции); решение
-    2026-10-06: стекло тоже округляется до листа, а не чистой квадратурой.
-    Раскрой/печь/стекло ищутся в cost_bd['lines'] ПО КЛЮЧУ ('cut_sheets',
-    'triplex_furnace_fot'/'_electro', 'glass::*') — те же ключи, что
-    расставляет cost_breakdown(). cost_bd сам НЕ переписывается (детальная
+    пересчитана с ЗАМЕНОЙ построчной стоимости раскроя и печи триплекса
+    на её долю от совместной партии (см. compute_combined_batch_savings.allocation)
+    — Вариант А: объединяются только технологические операции (раскрой и печь),
+    а стекло всегда остаётся по полезной площади (чистая квадратура), так как
+    деловой остаток листов остаётся на производстве для других заказов.
+    Раскрой/печь ищутся в cost_bd['lines'] ПО КЛЮЧУ ('cut_sheets',
+    'triplex_furnace_fot'/'_electro'). cost_bd сам НЕ переписывается (детальная
     построчная расшифровка внизу страницы/в «Проверке формул» намеренно
-    остаётся построчной — это инструмент сверки формул, партионный пересчёт
-    там был бы источником путаницы) — только сводные поля строки. Позиции без
-    аллокации (не найдены в batch_result) или без cost_sum (неполная цена)
-    возвращаются БЕЗ изменений. Закалённое стекло (нет строки 'glass::*' —
-    закалка = заказное, см. cost_breakdown) не затрагивается — allocation для
-    него по материалу всегда 0, как и old_material."""
+    остаётся построчной — это инструмент сверки формул) — только сводные поля строки.
+    Позиции без аллокации (не найдены в batch_result) или без cost_sum
+    возвращаются БЕЗ изменений."""
     alloc = (batch_result or {}).get("allocation") or {}
     new_rows = []
     for d in rows:
@@ -1678,12 +1703,9 @@ def apply_combined_batch(rows, batch_result):
         old_raskroy = sum(l["sum"] or 0 for l in lines if l.get("key") == "cut_sheets")
         old_furnace = sum(l["sum"] or 0 for l in lines
                           if l.get("key") in ("triplex_furnace_fot", "triplex_furnace_electro"))
-        old_material = sum(l["sum"] or 0 for l in lines
-                           if (l.get("key") or "").startswith("glass::"))
-        new_raskroy = _ceil_rub(a["raskroy"]) or 0
-        new_furnace = _ceil_rub(a["furnace"]) or 0
-        new_material = _ceil_rub(a.get("material", 0)) or 0
-        delta = (new_raskroy + new_furnace + new_material) - (old_raskroy + old_furnace + old_material)
+        new_raskroy = _ceil_rub(a.get("raskroy", 0)) or 0
+        new_furnace = _ceil_rub(a.get("furnace", 0)) or 0
+        delta = (new_raskroy + new_furnace) - (old_raskroy + old_furnace)
         new_cost_sum = d["cost_sum"] + delta
         qty = d.get("qty") or 1
         area_m2 = (d.get("height_mm", 0) / 1000.0) * (d.get("width_mm", 0) / 1000.0)
@@ -1820,9 +1842,15 @@ def compute_cutting_list(raw_rows):
             continue
         order_no = (r.get("order_no") or "").strip() or "—"
         glasses = list(r.get("glasses") or [])
-        tempers = [temper_kind(t) for t in (list(r.get("tempers") or []) + [""] * len(glasses))][:len(glasses)]
+        tempers = [
+            "" if g in PRETEMPERED_GLASSES else temper_kind(t)
+            for g, t in zip(
+                glasses,
+                (list(r.get("tempers") or []) + [""] * len(glasses))[:len(glasses)],
+            )
+        ]
         for g, kind in zip(glasses, tempers):
-            origin = "Заказное (закалённое)" if kind else "Наше"
+            origin = "Заказное (закалённое)" if kind or g in PRETEMPERED_GLASSES else "Наше"
             if g in TRIPLEX_GLASSES and g not in READY_TRIPLEX:
                 # сборный триплекс — 2 РЕАЛЬНЫЕ марки (обычно одна и та же
                 # база ×2, но при замене одного листа на зеркало — две разные,

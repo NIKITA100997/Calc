@@ -29,6 +29,7 @@ from steklo_order_generator import (
     build_filling as _steklo_build_filling, PACKET_TYPES as _STEKLO_PACKET_TYPES,
     TRIPLEX_ONLY_TYPE as _STEKLO_TRIPLEX_ONLY,
     GLASS_ONLY_TYPE as _STEKLO_GLASS_ONLY,
+    PRETEMPERED_GLASSES as _STEKLO_PRETEMPERED_GLASSES,
     glass_options as _steklo_glass_options, spacer_options as _steklo_spacer_options,
     cost_price_catalog as _steklo_price_catalog,
     generate_cost_price_template_excel as _steklo_price_template_xlsx,
@@ -40,8 +41,6 @@ from steklo_order_generator import (
     TEMPER_KINDS as _STEKLO_TEMPER_KINDS, TEMPER_LABELS as _STEKLO_TEMPER_LABELS,
     temper_default_price as _steklo_temper_default_price,
     is_assembled_triplex as _steklo_is_assembled_triplex,
-    TEMPER_PRICE_OPTIONS as _STEKLO_TEMPER_PRICE_OPTIONS,
-    TEMPER_PRICE_MANUAL_LABEL as _STEKLO_TEMPER_PRICE_MANUAL_LABEL,
     temper_kind as _steklo_temper_kind,
     is_facet_eligible as _steklo_is_facet_eligible,
     cost_breakdown as _steklo_cost_breakdown,
@@ -286,32 +285,42 @@ def _pp_checklist(params):
 
 
 def _steklo_temper_price_field(kind, current_price, key_prefix, label_suffix=""):
-    """Выпадающий список известных цен закалки (TEMPER_PRICE_OPTIONS) + вариант
-    «✏️ Указать вручную» (показывает number_input) — решение пользователя
-    2026-09-17: «подставь варианты цен, они известны, просто выбираем из
-    списка, и отдельный вариант — указать вручную» (вместо свободного ввода
-    "с нуля" каждый раз). current_price — уже сохранённая цена этой позиции
-    (float|None) — по ней определяется, какой вариант был выбран раньше (по
-    совпадению значения); если не совпадает ни с одним — предполагается
-    «указать вручную» и туда же подставляется текущее число. Если раньше
-    вообще ничего не выбрано — по умолчанию первый (самый дешёвый) вариант из
-    списка, а не «вручную» — так подстановка реально экономит клики.
-    Возвращает выбранную цену, float."""
-    opts = _STEKLO_TEMPER_PRICE_OPTIONS.get(kind, [])
-    labels = [f"{nm} — {pr:g} ₽/м²" for nm, pr in opts] + [_STEKLO_TEMPER_PRICE_MANUAL_LABEL]
-    prices = [pr for _, pr in opts]
-    match_idx = next((k for k, pr in enumerate(prices)
-                      if current_price is not None and abs(current_price - pr) < 0.01), None)
-    default_idx = match_idx if match_idx is not None else 0
-    choice = st.selectbox("Цена закалки" + label_suffix, labels, index=default_idx,
-                          key=f"{key_prefix}_sel")
-    if choice == _STEKLO_TEMPER_PRICE_MANUAL_LABEL:
+    """Выбирает текущую цену из прайса или разрешает ввести её вручную.
+
+    current_price — уже сохранённая цена этой позиции: совпадение с ценой
+    прайса выбирает режим «Из прайса», любое другое значение сохраняется как
+    ручное. Старые значения ключа выбора (названия поставщиков) сбрасываются.
+    """
+    price_key = f"{key_prefix}_sel"
+    manual_key = f"{key_prefix}_manual"
+    price_from_catalog = _steklo_temper_default_price(kind)
+    choices = ["price", "manual"]
+    if st.session_state.get(price_key) not in choices:
+        st.session_state.pop(price_key, None)
+    price_is_current = (
+        current_price is None and price_from_catalog is None
+        or current_price is not None and price_from_catalog is not None
+        and abs(float(current_price) - float(price_from_catalog)) < 0.01
+    )
+    default_choice = "price" if price_is_current else "manual"
+
+    def _price_label(choice):
+        if choice == "manual":
+            return "✏️ Вручную"
+        if price_from_catalog is None:
+            return "Из прайса — цена не задана"
+        return f"Из прайса — {price_from_catalog:g} ₽/м²"
+
+    choice = st.selectbox("Цена закалки" + label_suffix, choices,
+                          format_func=_price_label,
+                          index=choices.index(default_choice), key=price_key)
+    if choice == "manual":
         return st.number_input(
             "Цена вручную, ₽/м²", min_value=0.0,
             value=float(current_price) if current_price is not None else 0.0,
-            step=10.0, key=f"{key_prefix}_manual")
-    st.session_state.pop(f"{key_prefix}_manual", None)
-    return prices[labels.index(choice)]
+            step=10.0, key=manual_key)
+    st.session_state.pop(manual_key, None)
+    return price_from_catalog
 
 
 def _pp_hw_label(x, static_labels, custom_items_by_id):
@@ -9211,12 +9220,12 @@ def steklo_order_page():
 
         st.caption("Триплекс отдельно — одно стекло (3.1.3 / 4.1.4), без рамки."
                    if _triplex_only else
-                   ("Стекло отдельно — один лист стекла в размер (4М1 / 5М1 / с покрытием / зеркало), без рамки."
+                   ("Стекло отдельно — один лист стекла в размер (4М1 / 5М1 / 6 мм закалённое / с покрытием / зеркало), без рамки."
                     if _glass_only else
                     "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
                     "закалки (в формуле «(зак)»/«(энергозак)») и фацет (отдельной галочкой, "
-                    "доступен для 6 comfort grey и 5М1); цену закалки, если она "
-                    "есть, впишите вручную — она у поставщиков часто меняется. Кнопка "
+                    "доступен для 6 comfort grey и 5М1); стоимость закалки выберите "
+                    "из прайса или задайте вручную. Кнопка "
                     "ниже добавляет ещё одну камеру."))
         new_g, new_s, new_t, new_f, new_tp, new_tp2, new_ft = [], [], [], [], [], [], []
         for i in range(len(glasses)):
@@ -9226,9 +9235,17 @@ def steklo_order_page():
                                    index=_idx(g_opts, glasses[i], 0), key=f"steklo_cg_{i}")
                 new_g.append(g_i)
             with gc2:
-                kind_i = st.selectbox(
-                    "Закалка", _STEKLO_TEMPER_KINDS, format_func=lambda k: _STEKLO_TEMPER_LABELS[k],
-                    index=_idx(_STEKLO_TEMPER_KINDS, tempers[i], 0), key=f"steklo_ct_{i}")
+                if g_i in _STEKLO_PRETEMPERED_GLASSES:
+                    # Этот лист уже приходит закалённым по цене 3206 ₽/м².
+                    # Сбрасываем возможную старую настройку, чтобы не начислить
+                    # поверх неё обычную закалку или энергозакалку.
+                    st.session_state.pop(f"steklo_ct_{i}", None)
+                    kind_i = ""
+                    st.caption("Уже закалено")
+                else:
+                    kind_i = st.selectbox(
+                        "Закалка", _STEKLO_TEMPER_KINDS, format_func=lambda k: _STEKLO_TEMPER_LABELS[k],
+                        index=_idx(_STEKLO_TEMPER_KINDS, tempers[i], 0), key=f"steklo_ct_{i}")
                 new_t.append(kind_i)
             with gc_facet:
                 can_facet = _steklo_is_facet_eligible(g_i)
@@ -9560,23 +9577,19 @@ def steklo_order_page():
              "формул» и «Ведомость материалов» по-прежнему считаются по каждой позиции "
              "отдельно.")
     if _batch_mode:
+        _batch_order_total_before = sum(r.get("cost_sum") or 0 for r in rows)
         _batch_result = _steklo_compute_combined_batch_savings(raw_rows)
         rows = _steklo_apply_combined_batch(rows, _batch_result)
-        _bdiff = _batch_result["savings"]
-        # Раскрой/печь батчем всегда дешевле или так же, а вот стекло
-        # (материал) — наоборот, честный учёт отхода при покупке целыми
-        # листами (решение пользователя 2026-10-06, «расход стекла листами на
-        # весь заказ») обычно УВЕЛИЧИВАЕТ стоимость против «чистой
-        # квадратуры» — итог может оказаться и дороже, не только дешевле.
+        _batch_order_total_after = sum(r.get("cost_sum") or 0 for r in rows)
+        _bdiff = _batch_order_total_before - _batch_order_total_after
         if _bdiff > 0:
-            st.caption(f"📦 Партией: раскрой+печь+стекло {_rub(_batch_result['per_row']['total'])} ₽ → "
-                       f"{_rub(_batch_result['combined']['total'])} ₽ "
-                       f"(экономия {_rub(_bdiff)} ₽) — себестоимость позиций ниже уже пересчитана.")
+            st.caption(f"📦 Партией: себестоимость заказа {_rub(_batch_order_total_before)} ₽ → "
+                       f"{_rub(_batch_order_total_after)} ₽ (экономия {_rub(_bdiff)} ₽). "
+                       "Себестоимость позиций ниже уже пересчитана.")
         elif _bdiff < 0:
-            st.caption(f"📦 Партией: раскрой+печь+стекло {_rub(_batch_result['per_row']['total'])} ₽ → "
-                       f"{_rub(_batch_result['combined']['total'])} ₽ "
-                       f"(дороже на {_rub(-_bdiff)} ₽ — стекло теперь считается целыми листами, "
-                       f"а не чистой квадратурой) — себестоимость позиций ниже уже пересчитана.")
+            st.caption(f"📦 Партией: себестоимость заказа {_rub(_batch_order_total_before)} ₽ → "
+                       f"{_rub(_batch_order_total_after)} ₽ (дороже на {_rub(-_bdiff)} ₽). "
+                       "Себестоимость позиций ниже уже пересчитана.")
         else:
             st.caption("📦 Партионный пересчёт не меняет итог для этого набора позиций.")
 
@@ -9974,7 +9987,7 @@ def steklo_sales_order_page():
 
         st.caption("Триплекс отдельно — одно стекло (3.1.3 / 4.1.4), без рамки."
                    if _triplex_only else
-                   ("Стекло отдельно — один лист стекла в размер (4М1 / 5М1 / с покрытием / зеркало), без рамки."
+                   ("Стекло отдельно — один лист стекла в размер (4М1 / 5М1 / 6 мм закалённое / с покрытием / зеркало), без рамки."
                     if _glass_only else
                     "Сверху вниз: стекло — дистанция — стекло … У каждого стекла — вид "
                     "закалки (в формуле «(зак)»/«(энергозак)»). Кнопка ниже добавляет "
@@ -9987,9 +10000,14 @@ def steklo_sales_order_page():
                                    index=_idx(g_opts, glasses[i], 0), key=f"steklo_scg_{i}")
                 new_g.append(g_i)
             with gc2:
-                kind_i = st.selectbox(
-                    "Закалка", _STEKLO_TEMPER_KINDS, format_func=lambda k: _STEKLO_TEMPER_LABELS[k],
-                    index=_idx(_STEKLO_TEMPER_KINDS, tempers[i], 0), key=f"steklo_sct_{i}")
+                if g_i in _STEKLO_PRETEMPERED_GLASSES:
+                    st.session_state.pop(f"steklo_sct_{i}", None)
+                    kind_i = ""
+                    st.caption("Уже закалено")
+                else:
+                    kind_i = st.selectbox(
+                        "Закалка", _STEKLO_TEMPER_KINDS, format_func=lambda k: _STEKLO_TEMPER_LABELS[k],
+                        index=_idx(_STEKLO_TEMPER_KINDS, tempers[i], 0), key=f"steklo_sct_{i}")
                 new_t.append(kind_i)
             with gc_facet:
                 can_facet = _steklo_is_facet_eligible(g_i)
