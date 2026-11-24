@@ -9598,13 +9598,13 @@ def steklo_order_page():
         "№ поз": d["poz"], "Заполнение": d["filling"],
         "Нестанд.": d["nonstd"], "Высота": d["height_mm"], "Ширина": d["width_mm"],
         "Площадь": d["area"], "Кол-во": d["qty"], "Сумм.площ.": d["sum_area"],
-        "Себест. ₽/изд.": (_rub(d["cost_unit"]) if d.get("cost_unit") is not None
-                           else (f"~{_rub(d['cost_unit_known'])} (неполн.)"
+        "Себест. ₽/изд.": (f"{d['cost_unit']:,.2f}".replace(",", " ") if d.get("cost_unit") is not None
+                           else (f"~{d['cost_unit_known']:,.2f} (неполн.)".replace(",", " ")
                                  if d.get("cost_unit_known") else "нет данных")),
-        "Себест., ₽/м²": (_rub(d["cost_m2"]) if d.get("cost_m2") is not None
-                          else (f"~{_rub(d['cost_m2_known'])}"
+        "Себест., ₽/м²": (f"{d['cost_m2']:,.2f}".replace(",", " ") if d.get("cost_m2") is not None
+                          else (f"~{d['cost_m2_known']:,.2f}".replace(",", " ")
                                 if d.get("cost_m2_known") else "—")),
-        "Себест. всего, ₽": (_rub(d["cost_sum"]) if d.get("cost_sum") is not None
+        "Себест. партии, ₽": (_rub(d["cost_sum"]) if d.get("cost_sum") is not None
                              else "см. расшифровку"),
         "Наценка, %": (f"{d['markup_pct']:g}" if d.get("markup_pct") else "—"),
         "Цена с наценкой, ₽": (_rub(d["price_with_markup"]) if d.get("price_with_markup")
@@ -9650,28 +9650,65 @@ def steklo_order_page():
             continue
         seen_f.add(key)
         bd = d.get("cost_bd") or {}
-        head = (f"🧮 Себестоимость — {d['filling']} · {d['width_mm']}×{d['height_mm']} мм "
-                f"({bd.get('area_m2', 0):.3f} м²)")
+        _q = d.get("qty") or 1
+        _area = bd.get("area_m2", 0)
+        _tot_area = _area * _q
+        head = (f"🧮 Поз. №{d.get('poz', '—')}: {d['filling']} · {d['width_mm']}×{d['height_mm']} мм "
+                f"({_area:.3f} м²) · Партия: {_q} шт. ({_tot_area:.3f} м²)")
         if bd.get("model_key"):
-            unit_txt = (f"{_rub(bd['unit_cost'])} ₽/изд." if bd.get("unit_cost") is not None
-                        else f"~{_rub(bd.get('unit_cost_known', 0))} ₽/изд. (неполно)")
+            _uc = bd.get("unit_cost") if bd.get("unit_cost") is not None else bd.get("unit_cost_known", 0)
+            unit_txt = f"{_uc:,.2f} ₽/изд.".replace(",", " ") if bd.get("unit_cost") is not None else f"~{_uc:,.2f} ₽/изд. (неполно)".replace(",", " ")
             head += f"  ·  {bd['model_key']}  ·  {unit_txt}"
         with st.expander(head):
             if not bd.get("lines"):
                 st.info("; ".join(bd.get("missing") or []) or "нет данных о составе")
             else:
-                st.dataframe(pd.DataFrame([{
-                    "Статья": ln["name"],
-                    "Кол-во": ("" if ln["qty"] is None else f"{ln['qty']:g}"),
-                    "Ед.": ln["unit"],
-                    "Цена, ₽": (_rub(ln["price"]) if ln["price"] is not None
-                                else ("нет цены" if not ln["priced"] else "")),
-                    "Сумма, ₽": (_rub(ln["sum"]) if ln["sum"] is not None else "—"),
-                } for ln in bd["lines"]]), use_container_width=True, hide_index=True)
-                m2_txt = _rub(bd.get("cost_m2") or bd.get("cost_m2_known", 0))
-                st.caption(f"В пересчёте на м²: {m2_txt} ₽/м²"
-                           + ("  ·  ⚠️ нет цены на: " + "; ".join(bd["missing"])
-                              if bd.get("missing") else ""))
+                rows_data = []
+                for ln in bd["lines"]:
+                    pu = ln.get("per_unit", True)
+                    qv = ln.get("qty")
+                    sv = ln.get("sum")
+                    if pu:
+                        qu = qv
+                        su = sv
+                        qb = round(qv * _q, 3) if qv is not None else None
+                        sb = round(sv * _q, 2) if sv is not None else None
+                    else:
+                        qb = qv
+                        sb = sv
+                        qu = round(qv / _q, 4) if qv is not None and _q else None
+                        su = round(sv / _q, 2) if sv is not None and _q else None
+
+                    qu_str = f"{qu:g}" if qu is not None else ""
+                    qb_str = f"{qb:g}" if qb is not None else ""
+                    su_str = f"{su:,.2f}".replace(",", " ") if su is not None else "—"
+                    sb_str = f"{sb:,.2f}".replace(",", " ") if sb is not None else "—"
+                    pr_str = f"{ln['price']:,.2f}".replace(",", " ") if isinstance(ln.get("price"), (int, float)) else ("нет цены" if not ln.get("priced") else "")
+
+                    rows_data.append({
+                        "Статья затрат": ln["name"],
+                        "Ед.": ln["unit"],
+                        "Цена / тариф, ₽": pr_str,
+                        "Расход на 1 шт.": qu_str,
+                        "Сумма на 1 шт., ₽": su_str,
+                        f"Расход на партию ({_q} шт.)": qb_str,
+                        "Сумма на партию, ₽": sb_str,
+                    })
+
+                st.dataframe(pd.DataFrame(rows_data), use_container_width=True, hide_index=True)
+
+                _uc = bd.get("unit_cost") if bd.get("unit_cost") is not None else bd.get("unit_cost_known", 0)
+                _rc = bd.get("row_cost") if bd.get("row_cost") is not None else bd.get("row_cost_known", 0)
+                _m2 = bd.get("cost_m2") or bd.get("cost_m2_known", 0)
+
+                col_u, col_b = st.columns(2)
+                with col_u:
+                    st.metric("Себестоимость 1 изделия", f"{_uc:,.2f} ₽".replace(",", " "), f"{_m2:,.2f} ₽/м²")
+                with col_b:
+                    st.metric(f"Себестоимость партии ({_q} шт.)", f"{_rc:,.0f} ₽".replace(",", " "))
+
+                if bd.get("missing"):
+                    st.caption("⚠️ нет цены на: " + "; ".join(bd["missing"]))
             st.caption("Стекло / герметики / сито / композиция / постоянные расходы — от площади; "
                        "рамка / лента — от периметра; уголок / прокладка — на изделие. "
                        "Постоянные расходы = (ФОТ + электроэнергия) ÷ (выработка × 22 смены). Без НДС и наценки.")

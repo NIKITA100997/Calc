@@ -1075,8 +1075,8 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
             "key": "triplex_furnace_electro", "label": "Электроэнергия печи триплекса", "per_unit": False})
 
     row_cost_known = int(piece_materials * qty + batch_extra)   # статьи уже в целых ₽
-    unit_cost_known = _ceil_rub(row_cost_known / qty)
-    cost_m2_known = _ceil_rub(row_cost_known / (area * qty))
+    unit_cost_known = round(row_cost_known / qty, 2) if qty else 0.0
+    cost_m2_known = round(row_cost_known / (area * qty), 2) if (area and qty) else 0.0
 
     out["aux"] = aux
     out["fot"] = fot
@@ -1709,8 +1709,8 @@ def apply_combined_batch(rows, batch_result):
         new_cost_sum = d["cost_sum"] + delta
         qty = d.get("qty") or 1
         area_m2 = (d.get("height_mm", 0) / 1000.0) * (d.get("width_mm", 0) / 1000.0)
-        new_cost_unit = _ceil_rub(new_cost_sum / qty)
-        new_cost_m2 = _ceil_rub(new_cost_sum / (area_m2 * qty)) if area_m2 and qty else new_cost_sum
+        new_cost_unit = round(new_cost_sum / qty, 2) if qty else 0.0
+        new_cost_m2 = round(new_cost_sum / (area_m2 * qty), 2) if (area_m2 and qty) else new_cost_sum
         markup_pct = d.get("markup_pct") or 0
         new_price = _ceil_rub(new_cost_sum * (1 + markup_pct / 100.0))
         d2 = dict(d, cost_sum=new_cost_sum, cost_unit=new_cost_unit, cost_m2=new_cost_m2,
@@ -2263,7 +2263,9 @@ def generate_steklo_report_excel(order_no, raw_rows, nonstd_by_filling=None, out
             c.font = Font(size=10)
             if col in (_area_c, _sum_c):
                 c.number_format = "0.000"
-            if col in _money and isinstance(v, (int, float)):
+            if col in (_cm2_c, _cunit_c) and isinstance(v, (int, float)):
+                c.number_format = "#,##0.00"
+            elif col in _money and isinstance(v, (int, float)):
                 c.number_format = "#,##0"
             if col in _center:
                 c.alignment = Alignment(horizontal="center")
@@ -2352,29 +2354,27 @@ def _write_raw_data_sheet(wb, raw_rows):
 
 
 def _write_cost_sheet(wb, rows):
-    """Лист «Калькуляция себестоимости»: по одному блоку на каждое сочетание
-    заполнение + размер — построчная расшифровка (стекло / рамка / расходники /
-    вспом. / постоянные расходы) для ФАКТИЧЕСКОГО размера, с ценами; где цены нет —
-    помечено «нет цены». Итог — ₽ на 1 изделие (+ справочно ₽/м²)."""
+    """Лист «Калькуляция себестоимости»: по одному блоку на каждую позицию
+    (заполнение + размер + партия) — подробный расчёт расхода материалов и стоимости
+    как НА 1 ИЗДЕЛИЕ, так и НА ВСЮ ПАРТИЮ (решение 2026-11-24: понятный расход и
+    прозрачное сведение сумм по колонкам)."""
     ws = wb.create_sheet("Калькуляция себестоимости")
-    for col, wd in {"A": 46, "B": 11, "C": 8, "D": 13, "E": 15, "F": 13}.items():
+    widths = {"A": 44, "B": 8, "C": 14, "D": 15, "E": 17, "F": 18, "G": 18}
+    for col, wd in widths.items():
         ws.column_dimensions[col].width = wd
-    ws["A1"] = "Калькуляция себестоимости по фактическому размеру (без НДС и наценки)"
+    ws["A1"] = "Калькуляция себестоимости: подробный расчёт на 1 шт. и на партию (без НДС)"
     ws["A1"].font = Font(bold=True, size=12)
 
     r = 3
-    seen = set()
     for d in rows:
-        key = (d["filling"], d["width_mm"], d["height_mm"])
-        if key in seen:
-            continue
-        seen.add(key)
         bd = d.get("cost_bd") or {}
         mk = bd.get("model_key")
-        ws.cell(row=r, column=1,
-                value=f"{d['filling']}   —   {d['width_mm']}×{d['height_mm']} мм, "
-                      f"{bd.get('area_m2', 0):.3f} м²   —   {mk or 'тип не определён'}"
-                ).font = Font(bold=True, size=11)
+        _q = d.get("qty") or 1
+        _area = bd.get("area_m2", 0)
+        _tot_area = _area * _q
+        title = (f"Позиция №{d.get('poz', '—')}: {d['filling']}   —   {d['width_mm']}×{d['height_mm']} мм "
+                 f"({_area:.3f} м²)   —   {mk or 'тип не определён'}  ·  Партия: {_q} шт. ({_tot_area:.3f} м²)")
+        ws.cell(row=r, column=1, value=title).font = Font(bold=True, size=11)
         r += 1
         if not bd.get("lines"):
             ws.cell(row=r, column=1,
@@ -2382,22 +2382,36 @@ def _write_cost_sheet(wb, rows):
                         size=10, italic=True)
             r += 2
             continue
-        for h_i, title in enumerate(["Статья", "Кол-во", "Ед.", "Цена, ₽", "Сумма, ₽", ""]):
-            c = ws.cell(row=r, column=h_i + 1, value=title)
+
+        headers = ["Статья затрат", "Ед.", "Цена/тариф, ₽", "Расход на 1 шт.",
+                   "Сумма на 1 шт., ₽", f"Расход на партию ({_q} шт.)", "Сумма на партию, ₽"]
+        for h_i, h_title in enumerate(headers, start=1):
+            c = ws.cell(row=r, column=h_i, value=h_title)
             c.font = Font(bold=True, size=10)
             c.border = _BORDER
-            c.alignment = Alignment(horizontal="center")
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         r += 1
+
         for ln in bd["lines"]:
+            pu = ln.get("per_unit", True)
+            qv = ln.get("qty")
+            sv = ln.get("sum")
+            if pu:
+                qu = qv
+                su = sv
+                qb = round(qv * _q, 3) if qv is not None else None
+                sb = round(sv * _q, 2) if sv is not None else None
+            else:
+                qb = qv
+                sb = sv
+                qu = round(qv / _q, 4) if qv is not None and _q else None
+                su = round(sv / _q, 2) if sv is not None and _q else None
+
             ws.cell(row=r, column=1, value=ln["name"]).border = _BORDER
-            qv = ws.cell(row=r, column=2,
-                         value=(round(ln["qty"], 3) if ln["qty"] is not None else ""))
-            qv.border = _BORDER
-            qv.alignment = Alignment(horizontal="center")
-            uv = ws.cell(row=r, column=3, value=ln["unit"])
-            uv.border = _BORDER
-            uv.alignment = Alignment(horizontal="center")
-            pv = ws.cell(row=r, column=4,
+            ws.cell(row=r, column=2, value=ln["unit"]).border = _BORDER
+            ws.cell(row=r, column=2).alignment = Alignment(horizontal="center")
+
+            pv = ws.cell(row=r, column=3,
                          value=(ln["price"] if ln["price"] is not None
                                 else ("нет цены" if not ln["priced"] else "")))
             pv.border = _BORDER
@@ -2407,50 +2421,79 @@ def _write_cost_sheet(wb, rows):
                 pv.alignment = Alignment(horizontal="center")
                 if not ln["priced"]:
                     pv.font = Font(size=10, bold=True, color="B00000")
-            sv = ws.cell(row=r, column=5,
-                         value=(ln["sum"] if ln["sum"] is not None else "—"))
-            sv.border = _BORDER
-            if isinstance(sv.value, (int, float)):
-                sv.number_format = "#,##0.00"
+
+            # Расход на 1 шт
+            c_qu = ws.cell(row=r, column=4, value=(qu if qu is not None else ""))
+            c_qu.border = _BORDER
+            if isinstance(qu, (int, float)):
+                c_qu.number_format = "0.000" if isinstance(qu, float) else "#,##0"
+                c_qu.alignment = Alignment(horizontal="right")
             else:
-                sv.alignment = Alignment(horizontal="center")
+                c_qu.alignment = Alignment(horizontal="center")
+
+            # Сумма на 1 шт
+            c_su = ws.cell(row=r, column=5, value=(su if su is not None else "—"))
+            c_su.border = _BORDER
+            if isinstance(su, (int, float)):
+                c_su.number_format = "#,##0.00"
+                c_su.alignment = Alignment(horizontal="right")
+            else:
+                c_su.alignment = Alignment(horizontal="center")
+
+            # Расход на партию
+            c_qb = ws.cell(row=r, column=6, value=(qb if qb is not None else ""))
+            c_qb.border = _BORDER
+            if isinstance(qb, (int, float)):
+                c_qb.number_format = "0.000" if isinstance(qb, float) else "#,##0"
+                c_qb.alignment = Alignment(horizontal="right")
+            else:
+                c_qb.alignment = Alignment(horizontal="center")
+
+            # Сумма на партию
+            c_sb = ws.cell(row=r, column=7, value=(sb if sb is not None else "—"))
+            c_sb.border = _BORDER
+            if isinstance(sb, (int, float)):
+                c_sb.number_format = "#,##0.00"
+                c_sb.alignment = Alignment(horizontal="right")
+            else:
+                c_sb.alignment = Alignment(horizontal="center")
+
             r += 1
-        # итог
-        _q = d.get("qty", 1)
-        tc = ws.cell(row=r, column=1,
-                     value=(f"ИТОГО на позицию ({_q} шт), ₽" if _q > 1 or bd.get("batch_extra")
-                            else "ИТОГО себестоимость на 1 изделие, ₽"))
+
+        # Строка ИТОГО
+        tc = ws.cell(row=r, column=1, value=f"ИТОГО себестоимость ({_q} шт.), ₽")
         tc.font = Font(bold=True, size=10)
         tc.border = _BORDER
-        for col in (2, 3, 4):
+        for col in (2, 3, 4, 6):
             ws.cell(row=r, column=col).border = _BORDER
-        if bd.get("row_cost") is not None:
-            iv = ws.cell(row=r, column=5, value=bd["row_cost"])
-        else:
-            iv = ws.cell(row=r, column=5,
-                         value=f"неполно: ~{bd.get('row_cost_known', 0):.2f}")
-        iv.font = Font(bold=True, size=10)
-        iv.border = _BORDER
-        if isinstance(iv.value, (int, float)):
-            iv.number_format = "#,##0.00"
-        else:
-            iv.alignment = Alignment(horizontal="center")
+
         _uc = bd.get("unit_cost") if bd.get("unit_cost") is not None else bd.get("unit_cost_known", 0)
+        _rc = bd.get("row_cost") if bd.get("row_cost") is not None else bd.get("row_cost_known", 0)
         _m2 = bd.get("cost_m2") or bd.get("cost_m2_known", 0)
-        m2v = ws.cell(row=r, column=6, value=f"{_uc:.2f} ₽/изд.  ·  {_m2:.2f} ₽/м²")
-        m2v.font = Font(size=9, italic=True)
+
+        # Итог на 1 шт
+        iv_u = ws.cell(row=r, column=5, value=_uc)
+        iv_u.font = Font(bold=True, size=10)
+        iv_u.border = _BORDER
+        if isinstance(_uc, (int, float)):
+            iv_u.number_format = "#,##0.00"
+
+        # Итог на партию
+        iv_b = ws.cell(row=r, column=7, value=_rc)
+        iv_b.font = Font(bold=True, size=10)
+        iv_b.border = _BORDER
+        if isinstance(_rc, (int, float)):
+            iv_b.number_format = "#,##0.00"
+
         r += 1
-        if bd.get("batch_extra"):
-            _zk = bd.get("zakladki")
-            ws.cell(row=r, column=1,
-                    value=(f"в т.ч. партия (раскрой"
-                           + (f" + плёнка + печь {_zk} закл." if _zk else "")
-                           + f") = {bd['batch_extra']:.2f} ₽")).font = Font(
-                        size=9, italic=True)
-            r += 1
+        ws.cell(row=r, column=1,
+                value=f"В пересчёте: {_uc:,.2f} ₽/изд.  ·  {_m2:,.2f} ₽/м²  "
+                      f"(себестоимость партии {_q} шт. = {_rc:,.0f} ₽)").font = Font(
+                    size=9, italic=True)
+        r += 1
         if bd.get("missing"):
             ws.cell(row=r, column=1,
-                    value="нет цены на: " + "; ".join(bd["missing"])).font = Font(
+                    value="⚠️ нет цены на: " + "; ".join(bd["missing"])).font = Font(
                         size=9, italic=True, color="B00000")
             r += 1
         r += 1
