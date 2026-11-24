@@ -2277,7 +2277,7 @@ def generate_steklo_report_excel(order_no, raw_rows, nonstd_by_filling=None, out
         ws.cell(row=r, column=1, value=f"Итого по {filling}").font = Font(bold=True, size=10)
         for col in range(1, ncols + 1):
             ws.cell(row=r, column=col).border = _BORDER
-        tc = ws.cell(row=r, column=_area_c, value=round(total, 3))
+        tc = ws.cell(row=r, column=_sum_c, value=round(total, 3))
         tc.font = Font(bold=True, size=10)
         tc.number_format = "0.000"
         r += 1
