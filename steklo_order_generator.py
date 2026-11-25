@@ -178,13 +178,14 @@ def _spacer_mm(s):
     return int(m.group()) if m else 0
 
 
-def build_filling(packet_type, glasses, spacers, tempers=None, facets=None):
+def build_filling(packet_type, glasses, spacers, tempers=None, facets=None, gel_type=None):
     """glasses — список марок (>=2); spacers — список рамок (len = len(glasses)-1);
     tempers — список '' | 'regular' | 'energy' на каждое стекло (в формуле
     «(зак)»/«(энергозак)»; для триплекса метка ставится на обоих внешних
     стёклах); также принимает старый формат bool (True = 'regular').
     facets — список bool (True = фацет на стекло, доступен только для 5М1 и 6 comfort gray).
-    Возвращает {'formula', 'thickness_mm', 'nonstd'(bool), 'packet_type', 'facets'}."""
+    gel_type — марка противопожарного геля ('refra01' | 'dvr') для ППЖ.
+    Возвращает {'formula', 'thickness_mm', 'nonstd'(bool), 'packet_type', 'facets', 'gel_type'}."""
     tempers = [temper_kind(t) for t in (list(tempers or []) + [""] * len(glasses))[:len(glasses)]]
     tempers = ["" if g in PRETEMPERED_GLASSES else t for g, t in zip(glasses, tempers)]
     facets = [(bool(f) and is_facet_eligible(g)) for f, g in zip(
@@ -206,7 +207,8 @@ def build_filling(packet_type, glasses, spacers, tempers=None, facets=None):
     return {"formula": formula, "thickness_mm": thickness,
             "nonstd": bool(nonstd), "packet_type": packet_type,
             "glasses": list(glasses), "spacers": list(spacers),
-            "tempers": tempers, "facets": facets}
+            "tempers": tempers, "facets": facets,
+            "gel_type": normalize_fire_gel(gel_type) if packet_type == "Противопожарный" else None}
 
 
 # --- Себестоимость: покомпонентный расчёт по фактическому размеру -----------
@@ -353,7 +355,35 @@ SIMPLE_ZP_SHIFT = 8000.0     # ₽/смену (простой стеклопак
 SIMPLE_PROD_1CAM_M2 = 60.0   # м²/смену для 1-камерного; каждая доп. камера — вдвое меньше
 FIRE_ZP_DAY = 8000.0        # ₽/день (ППЖ)
 FIRE_PROD_DAY_M2 = 15.0     # м²/день (ППЖ)
-GEL_FACTOR = 1.25           # гель Рефра: кг = площадь_м² · дистанция_мм · 1.25
+GEL_FACTOR = 1.25           # гель ППЖ: кг = площадь_м² · дистанция_мм · 1.25
+
+FIRE_GELS = {
+    "refra01": {
+        "id": "refra01",
+        "label": "Гель Рефра-01",
+        "full_name": "Гель Рефра-01 (фотоотверждаемая композиция), кг",
+        "price": 195.0,
+        "factor": GEL_FACTOR,
+    },
+    "dvr": {
+        "id": "dvr",
+        "label": "Гель ДВР",
+        "full_name": "Гель ДВР, кг",
+        "price": 158.0,
+        "factor": GEL_FACTOR,
+    },
+}
+FIRE_GEL_DEFAULT = "refra01"
+
+
+def normalize_fire_gel(val):
+    """Нормализует марку противопожарного геля к ключу FIRE_GELS ('refra01' | 'dvr')."""
+    if not val:
+        return FIRE_GEL_DEFAULT
+    s = str(val).strip().lower()
+    if "двр" in s or "dvr" in s:
+        return "dvr"
+    return "refra01"
 
 
 def _panes_to_cut(g):
@@ -464,8 +494,9 @@ COST_MODELS = {
     "Противопожарный": dict(
         aux_rate=0.02,
         consumables=[
-            # basis "gel": кг = площадь · дистанция_мм · GEL_FACTOR
-            ("Гель Рефра-01 (фотоотверждаемая композиция), кг", GEL_FACTOR, "кг", 195.0, "gel"),
+            # basis "gel_refra" / "gel_dvr": кг = площадь · дистанция_мм · GEL_FACTOR
+            ("Гель Рефра-01 (фотоотверждаемая композиция), кг", GEL_FACTOR, "кг", 195.0, "gel_refra"),
+            ("Гель ДВР, кг", GEL_FACTOR, "кг", 158.0, "gel_dvr"),
         ],
     ),
     "Однокамерный": dict(aux_rate=0.05, consumables=_SIMPLE_CONSUMABLES),
@@ -628,7 +659,7 @@ def _cost_model_key(packet_type, spacers, glasses=None):
 
 def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
                    tempers=None, temper_prices=None, temper_prices2=None, qty=1,
-                   film_types=None, facets=None):
+                   film_types=None, facets=None, gel_type=None):
     """Покомпонентная себестоимость для ФАКТИЧЕСКОГО размера.
     tempers — список '' | 'regular' | 'energy' «вид закалки» на каждый лист
     (отдельная статья; также принимает старый bool). temper_prices —
@@ -821,7 +852,16 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
             out["missing"].append(f"цена рамки {w} мм ({contour})")
 
     # расходники — по своему basis
+    active_gel = normalize_fire_gel(gel_type)
     for name, rate, unit, base_price, basis in m["consumables"]:
+        if basis in ("gel", "gel_refra"):
+            if active_gel != "refra01":
+                continue
+            basis = "gel"
+        elif basis == "gel_dvr":
+            if active_gel != "dvr":
+                continue
+            basis = "gel"
         price = _ovr(f"cons::{mkey}::{name}", base_price)
         note = None
         formula = subst = ""
@@ -1138,6 +1178,9 @@ def cost_price_catalog():
 
     _basis_note = {
         "area": "× площадь", "unit": "шт на изделие",
+        "gel": "площадь × дистанция(мм) × 1.25",
+        "gel_refra": "площадь × дистанция(мм) × 1.25",
+        "gel_dvr": "площадь × дистанция(мм) × 1.25",
         "polysulfide": "по формуле паза, на каждую камеру",
         "butyl": "по периметру рамки, на каждую камеру",
         "sieve": "по периметру рамки × норма ширины (см. п.6)",
@@ -1423,7 +1466,8 @@ def compute_rows(raw_rows, nonstd_by_filling=None):
                             temper_prices=r.get("temper_prices"),
                             temper_prices2=r.get("temper_prices2"),
                             film_types=r.get("film_types"), qty=qty,
-                            facets=r.get("facets"))
+                            facets=r.get("facets"),
+                            gel_type=r.get("gel_type"))
         unit_cost = bd["unit_cost"]
         cost_m2 = bd["cost_m2"]
         cost_sum = bd["row_cost"]          # уже с учётом qty и партии триплекса
@@ -1449,6 +1493,7 @@ def compute_rows(raw_rows, nonstd_by_filling=None):
             "tempers": list(r.get("tempers") or []),
             "facets": list(r.get("facets") or []),
             "film_types": list(r.get("film_types") or []),
+            "gel_type": normalize_fire_gel(r.get("gel_type")) if ptype == "Противопожарный" else None,
             "note": (r.get("note") or "").strip(),
         })
         by_filling[filling] = round(by_filling.get(filling, 0.0) + sum_area, 3)
@@ -2742,6 +2787,7 @@ def export_sales_order_json(order_no, items, note=None, author_name=None, output
             "temper_prices": list(it.get("temper_prices") or []),
             "temper_prices2": list(it.get("temper_prices2") or []),
             "film_types": list(it.get("film_types") or []),
+            "gel_type": it.get("gel_type"),
         } for it in items],
     }
     with open(output_path, "w", encoding="utf-8") as f:

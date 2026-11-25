@@ -93,6 +93,7 @@ export default function StekloPage() {
   const [cSpacers, setCSpacers] = useState<string[]>(['16'])
   const [cTempers, setCTempers] = useState<string[]>(['', ''])
   const [cFacets, setCFacets] = useState<boolean[]>([false, false])
+  const [cGelType, setCGelType] = useState<string>('refra01')
   const [cWidth, setCWidth] = useState<number>(330)
   const [cHeight, setCHeight] = useState<number>(1430)
   const [cQty, setCQty] = useState<number>(1)
@@ -327,6 +328,7 @@ export default function StekloPage() {
       spacers: [...cSpacers],
       tempers: [...cTempers],
       facets: [...cFacets],
+      gel_type: packetType === 'Противопожарный' ? cGelType : undefined,
       nonstd: packetType === 'Противопожарный' || cTempers.some(Boolean) || cFacets.some(Boolean),
       note: 'Вручную из конструктора',
     }
@@ -924,6 +926,30 @@ export default function StekloPage() {
               </div>
             </Col>
           </Row>
+
+          {packetType === 'Противопожарный' && (
+            <Row gutter={16} style={{ marginTop: 12 }}>
+              <Col span={8}>
+                <Text strong>Марка противопожарного геля:</Text>
+                <Select
+                  value={cGelType}
+                  onChange={setCGelType}
+                  style={{ width: '100%', marginTop: 4 }}
+                >
+                  {catalog?.fire_gels
+                    ? Object.entries(catalog.fire_gels).map(([k, v]) => (
+                        <Select.Option key={k} value={k}>
+                          {v.label} ({v.price} ₽/кг)
+                        </Select.Option>
+                      ))
+                    : [
+                        <Select.Option key="refra01" value="refra01">Гель Рефра-01</Select.Option>,
+                        <Select.Option key="dvr" value="dvr">Гель ДВР (158 ₽/кг)</Select.Option>,
+                      ]}
+                </Select>
+              </Col>
+            </Row>
+          )}
 
           <Divider style={{ margin: '14px 0' }} />
 

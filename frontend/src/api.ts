@@ -220,6 +220,8 @@ export interface StekloCatalog {
   triplex_table_mm: [number, number]
   triplex_roll_mm: number
   facet_eligible_glasses?: string[]
+  fire_gels?: Record<string, { id: string; label: string; full_name: string; price: number; factor: number }>
+  fire_gel_default?: string
 }
 
 export interface StekloRowItem {
@@ -237,6 +239,7 @@ export interface StekloRowItem {
   temper_prices?: (number | null)[]
   temper_prices2?: (number | null)[]
   film_types?: string[]
+  gel_type?: string
   nonstd?: boolean
   markup_pct?: number
   note?: string

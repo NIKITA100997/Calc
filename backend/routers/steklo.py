@@ -296,6 +296,7 @@ class BuildFillingIn(BaseModel):
     spacers: List[str]
     tempers: Optional[List[str]] = None
     facets: Optional[List[bool]] = None
+    gel_type: Optional[str] = "refra01"
 
 
 class StekloRowItem(BaseModel):
@@ -313,6 +314,7 @@ class StekloRowItem(BaseModel):
     temper_prices: Optional[List[Optional[float]]] = None
     temper_prices2: Optional[List[Optional[float]]] = None
     film_types: Optional[List[str]] = None
+    gel_type: Optional[str] = "refra01"
     nonstd: Optional[bool] = False
     markup_pct: Optional[float] = 0.0
     note: Optional[str] = ""
@@ -361,6 +363,8 @@ def get_catalog():
         "triplex_table_mm": sog.TRIPLEX_TABLE_MM,
         "triplex_roll_mm": sog.TRIPLEX_FILM_ROLL_MM,
         "facet_eligible_glasses": list(sog.FACET_ELIGIBLE_GLASSES),
+        "fire_gels": sog.FIRE_GELS,
+        "fire_gel_default": sog.FIRE_GEL_DEFAULT,
     }
 
 
@@ -373,6 +377,7 @@ def build_filling_route(data: BuildFillingIn):
         data.spacers,
         tempers=data.tempers,
         facets=data.facets,
+        gel_type=data.gel_type,
     )
     return res
 

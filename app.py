@@ -47,6 +47,9 @@ from steklo_order_generator import (
     generate_materials_summary_excel as _steklo_materials_summary_xlsx,
     TRIPLEX_FILM_TYPES as _STEKLO_FILM_TYPES,
     TRIPLEX_FILM_TYPE_DEFAULT as _STEKLO_FILM_TYPE_DEFAULT,
+    FIRE_GELS as _STEKLO_FIRE_GELS,
+    FIRE_GEL_DEFAULT as _STEKLO_FIRE_GEL_DEFAULT,
+    normalize_fire_gel as _steklo_normalize_fire_gel,
     build_kp_items as _steklo_build_kp_items,
     import_report_xlsx as _steklo_import_report_xlsx,
     compute_combined_batch_savings as _steklo_compute_combined_batch_savings,
@@ -9042,6 +9045,7 @@ def _steklo_add_row_cb():
         "temper_prices": list(b.get("temper_prices") or []),
         "temper_prices2": list(b.get("temper_prices2") or []),
         "film_types": list(b.get("film_types") or []),
+        "gel_type": b.get("gel_type"),
         "order_no": (st.session_state.get("steklo_order_no") or "").strip(),
         "markup_pct": 0.0})
     for kk in ("steklo_f_h", "steklo_f_w", "steklo_f_q"):
@@ -9357,11 +9361,24 @@ def steklo_order_page():
                 st.session_state["steklo_c_film_types"] = new_ft[:-1]
                 st.rerun()
 
-        built = _steklo_build_filling(ptype, new_g, new_s, new_t, facets=new_f)
+        if ptype == "Противопожарный":
+            _gel_opts = list(_STEKLO_FIRE_GELS.keys())
+            _cur_gel = _steklo_normalize_fire_gel(st.session_state.get("steklo_c_gel_type"))
+            _selected_gel = st.selectbox(
+                "Марка противопожарного геля", _gel_opts,
+                format_func=lambda k: _STEKLO_FIRE_GELS[k]["label"],
+                index=_idx(_gel_opts, _cur_gel, 0),
+                key="steklo_c_gel_type",
+            )
+        else:
+            _selected_gel = None
+
+        built = _steklo_build_filling(ptype, new_g, new_s, new_t, facets=new_f, gel_type=_selected_gel)
         built["facets"] = list(new_f)
         built["temper_prices"] = list(new_tp)
         built["temper_prices2"] = list(new_tp2)
         built["film_types"] = list(new_ft)
+        built["gel_type"] = _selected_gel
         st.session_state["_steklo_built"] = built   # для колбэка кнопки (см. _steklo_add_row_cb)
         st.markdown(f"**Формула:** `{built['formula']}`  ·  толщина **{built['thickness_mm']} мм**  ·  "
                     + ("⚠️ нестандарт" if built["nonstd"] else "стандарт"))
@@ -9498,6 +9515,10 @@ def steklo_order_page():
         c1, c2, c3, c4, c5 = st.columns([1, 4, 3, 2, 1])
         c1.write(f"поз. {i + 1}")
         c2.write(f"`{r['filling']}`" + ("  ⚠️" if r["nonstd"] else ""))
+        if r.get("packet_type") == "Противопожарный":
+            _gk = _steklo_normalize_fire_gel(r.get("gel_type"))
+            _gl = _STEKLO_FIRE_GELS.get(_gk, {}).get("label", _gk)
+            c2.caption(f"Гель: {_gl}")
         c3.write(f"{r['height_mm']}×{r['width_mm']} мм × {r['qty']}")
         r["markup_pct"] = c4.number_input(
             "Наценка, %", min_value=0.0, max_value=1000.0,
@@ -9524,7 +9545,8 @@ def steklo_order_page():
                 r.get("packet_type") or "", _glasses_i, r.get("spacers") or [],
                 width_mm=r.get("width_mm"), height_mm=r.get("height_mm"),
                 tempers=_tempers_i, temper_prices=r.get("temper_prices"),
-                temper_prices2=r.get("temper_prices2"), qty=r.get("qty") or 1)
+                temper_prices2=r.get("temper_prices2"), qty=r.get("qty") or 1,
+                gel_type=r.get("gel_type"))
             _temper_missing = [m for m in (_bd_i.get("missing") or []) if "закалк" in m]
             if _temper_missing:
                 with st.expander(f"⚠️ поз. {i + 1} — нет цены закалки, исправить"):
@@ -9860,6 +9882,7 @@ def _steklo_sales_add_row_cb():
         "tempers": list(b.get("tempers") or []),
         "facets": list(b.get("facets") or []),
         "film_types": list(b.get("film_types") or []),
+        "gel_type": b.get("gel_type"),
         "markup_pct": 0.0})
     for kk in ("steklo_sf_h", "steklo_sf_w", "steklo_sf_q"):
         st.session_state.pop(kk, None)
@@ -10110,9 +10133,22 @@ def steklo_sales_order_page():
                 st.session_state["steklo_sc_film_types"] = new_ft[:-1]
                 st.rerun()
 
-        built = _steklo_build_filling(ptype, new_g, new_s, new_t, facets=new_f)
+        if ptype == "Противопожарный":
+            _sgel_opts = list(_STEKLO_FIRE_GELS.keys())
+            _scur_gel = _steklo_normalize_fire_gel(st.session_state.get("steklo_sc_gel_type"))
+            _s_selected_gel = st.selectbox(
+                "Марка противопожарного геля", _sgel_opts,
+                format_func=lambda k: _STEKLO_FIRE_GELS[k]["label"],
+                index=_idx(_sgel_opts, _scur_gel, 0),
+                key="steklo_sc_gel_type",
+            )
+        else:
+            _s_selected_gel = None
+
+        built = _steklo_build_filling(ptype, new_g, new_s, new_t, facets=new_f, gel_type=_s_selected_gel)
         built["facets"] = list(new_f)
         built["film_types"] = list(new_ft)
+        built["gel_type"] = _s_selected_gel
         st.session_state["_steklo_s_built"] = built
         st.markdown(f"**Формула:** `{built['formula']}`  ·  толщина **{built['thickness_mm']} мм**  ·  "
                     + ("⚠️ нестандарт" if built["nonstd"] else "стандарт"))
