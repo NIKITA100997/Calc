@@ -53,12 +53,23 @@ def format_label_fields(
 ) -> Dict[str, str]:
     """Форматирует текстовые поля этикетки на основе параметров двери из калькулятора или позиции КП."""
     # 1. Наименование двери
-    if door_description and ("ДПМ" in door_description or "ЛПМ" in door_description):
+    door_type_str = str(params.get("door_type", "")).lower()
+    is_framuga = (door_type_str == "framuga") or ("фрамуг" in (door_description or "").lower())
+
+    if door_description and ("ДПМ" in door_description or "ЛПМ" in door_description or "Фрамуг" in door_description or "фрамуг" in door_description):
         door_title = door_description
+    elif is_framuga:
+        has_glazing = bool(params.get("glazing_type") and params.get("glazing_type") != "none")
+        has_vent = int(params.get("vent_grilles") or 0) > 0
+        if has_glazing:
+            door_title = "Фрамуга со стеклом"
+        elif has_vent:
+            door_title = "Фрамуга с вент. решёткой"
+        else:
+            door_title = "Фрамуга глухая"
     else:
         panels = int(params.get("panels", 1))
         has_glazing = bool(params.get("glazing_type") and params.get("glazing_type") != "none")
-        door_type_str = str(params.get("door_type", "")).lower()
         is_luke = (
             door_type_str in ("lpm", "lpm_ei60", "ltm") or bool(params.get("is_luke"))
         )
@@ -74,17 +85,19 @@ def format_label_fields(
         door_title = f"{prefix}-{panels} {fire_rating} {opening_pos}"
 
     # 2. Габариты и сторона открывания с пробелом в качестве разделителя тысяч:
-    # 1 070х2 070 Левая
+    # 1 070х2 070 Левая (для фрамуги — без стороны открывания: 1 070х400)
     w = int(params.get("width", 900))
     h = int(params.get("height", 2100))
     w_str = f"{w:,}".replace(",", " ")
     h_str = f"{h:,}".replace(",", " ")
-    side_str = "Правая" if params.get("opening_side") == "right" else "Левая"
-
-    dims_side = f"{w_str}х{h_str} {side_str}"
-    panels = int(params.get("panels", 1))
-    if panels == 2 and params.get("working_leaf_width"):
-        dims_side += f" (раб. {params.get('working_leaf_width')})"
+    if is_framuga:
+        dims_side = f"{w_str}х{h_str}"
+    else:
+        side_str = "Правая" if params.get("opening_side") == "right" else "Левая"
+        dims_side = f"{w_str}х{h_str} {side_str}"
+        panels = int(params.get("panels", 1))
+        if panels == 2 and params.get("working_leaf_width"):
+            dims_side += f" (раб. {params.get('working_leaf_width')})"
 
     # 3. Цвет и тип покрытия:
     ral = params.get("color_ral", "7035")

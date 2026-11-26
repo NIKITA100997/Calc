@@ -313,6 +313,11 @@ export default function QuickLabelsPage() {
     return getOrderNumberProblems(parsed.labels)
   }, [parsed])
 
+  const isNoSideProduct = useCallback((label: DoorLabel) => (
+    /фрамуг/i.test(label.fields.door_title || '') ||
+    /фрамуг/i.test(label.fields.client_marking || '')
+  ), [])
+
   const labelIssuesMap = useMemo(() => {
     if (!parsed) return new Map<string, { errors: string[]; warnings: string[] }>()
     const map = new Map<string, { errors: string[]; warnings: string[] }>()
@@ -333,14 +338,15 @@ export default function QuickLabelsPage() {
         errors.push('Не заполнено наименование двери')
       }
 
+      const noSide = isNoSideProduct(label)
       const dims = (label.fields.dims_and_side || '').trim()
       if (!dims) {
-        errors.push('Не указаны габариты и сторона открывания')
+        errors.push(noSide ? 'Не указаны габариты' : 'Не указаны габариты и сторона открывания')
       } else {
         if (!/\d[\d ]*\s*[xх×]\s*\d/.test(dims)) {
           errors.push('В поле размера нет формата (например: 1 070х2 070)')
         }
-        if (!/(правая|левая)/i.test(dims)) {
+        if (!noSide && !/(правая|левая)/i.test(dims)) {
           errors.push('Не указана сторона открывания (Левая или Правая)')
         }
       }
@@ -361,7 +367,7 @@ export default function QuickLabelsPage() {
     })
 
     return map
-  }, [parsed, orderProblems])
+  }, [parsed, orderProblems, isNoSideProduct])
 
   const labelsWithErrors = useMemo(() => {
     if (!parsed) return []
@@ -387,7 +393,7 @@ export default function QuickLabelsPage() {
       })
       const dimensions = label.fields.dims_and_side
       if (dimensions && !/\d[\d ]*\s*[xх×]\s*\d/.test(dimensions)) missingFields.add('Размер двери')
-      if (dimensions && !/(правая|левая)/i.test(dimensions)) missingFields.add('Сторона открывания')
+      if (dimensions && !isNoSideProduct(label) && !/(правая|левая)/i.test(dimensions)) missingFields.add('Сторона открывания')
     })
     if (missingFields.size) errors.push(`Заполните обязательные поля: ${[...missingFields].join(', ')}.`)
     parsed.issues.filter((issue) => ['quantity', 'total'].includes(issue.kind)).forEach((issue) => errors.push(issue.message))
@@ -395,7 +401,7 @@ export default function QuickLabelsPage() {
       errors.push(`В спецификации заявлено ${parsed.expected_total} дверей, сформировано ${parsed.labels.length} этикеток.`)
     }
     return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] }
-  }, [parsed, orderProblems])
+  }, [parsed, orderProblems, isNoSideProduct])
 
   const filteredLabels = useMemo(() => {
     if (!parsed) return []
