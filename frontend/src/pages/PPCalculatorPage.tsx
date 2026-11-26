@@ -4750,9 +4750,9 @@ const [activeTab, setActiveTab] = useState('dimensions')
                           <span style={{ fontSize: 14, fontWeight: 600 }}>⚡ Дополнительные решения (из прайса)</span>
                           <Tag color="blue">Множественный выбор</Tag>
                         </Space>
-                        {(params.extra_solutions || []).length > 0 && (
+                        {((params.extra_solutions || []).length + (params.custom_extras || []).length) > 0 && (
                           <Tag color="cyan" style={{ fontWeight: 600 }}>
-                            Выбрано: {(params.extra_solutions || []).length}
+                            Выбрано: {(params.extra_solutions || []).length + (params.custom_extras || []).length}
                           </Tag>
                         )}
                       </div>
@@ -4831,6 +4831,88 @@ const [activeTab, setActiveTab] = useState('dimensions')
                           )
                         })}
                       </Row>
+
+                      <Divider style={{ margin: '8px 0 4px' }} />
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: 13, fontWeight: 600, color: '#334155' }}>
+                          ✏️ Свои дополнительные решения (вписать вручную)
+                        </span>
+                        <Button
+                          size="small"
+                          type="dashed"
+                          onClick={() => {
+                            const list = [...(params.custom_extras || [])]
+                            list.push({ name: '', price: 0, qty: 1 })
+                            updateParam('custom_extras', list)
+                          }}
+                        >
+                          + Добавить своё решение
+                        </Button>
+                      </div>
+                      {(params.custom_extras || []).length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {(params.custom_extras || []).map((ce: any, idx: number) => (
+                            <Row key={idx} gutter={8} align="middle">
+                              <Col span={12}>
+                                <Input
+                                  size="small"
+                                  value={ce.name}
+                                  placeholder="Название (напр. Ограничитель открывания)"
+                                  onChange={(e) => {
+                                    const list = [...(params.custom_extras || [])]
+                                    list[idx] = { ...list[idx], name: e.target.value }
+                                    updateParam('custom_extras', list)
+                                  }}
+                                />
+                              </Col>
+                              <Col span={6}>
+                                <InputNumber
+                                  size="small"
+                                  min={0}
+                                  step={100}
+                                  addonAfter="₽"
+                                  value={ce.price}
+                                  onChange={(v) => {
+                                    const list = [...(params.custom_extras || [])]
+                                    list[idx] = { ...list[idx], price: v || 0 }
+                                    updateParam('custom_extras', list)
+                                  }}
+                                  style={{ width: '100%' }}
+                                />
+                              </Col>
+                              <Col span={4}>
+                                <InputNumber
+                                  size="small"
+                                  min={1}
+                                  max={99}
+                                  addonBefore="×"
+                                  value={ce.qty || 1}
+                                  onChange={(v) => {
+                                    const list = [...(params.custom_extras || [])]
+                                    list[idx] = { ...list[idx], qty: v || 1 }
+                                    updateParam('custom_extras', list)
+                                  }}
+                                  style={{ width: '100%' }}
+                                />
+                              </Col>
+                              <Col span={2} style={{ textAlign: 'right' }}>
+                                <Button
+                                  size="small"
+                                  danger
+                                  type="text"
+                                  onClick={() => {
+                                    const list = [...(params.custom_extras || [])]
+                                    list.splice(idx, 1)
+                                    updateParam('custom_extras', list)
+                                  }}
+                                >
+                                  ✕
+                                </Button>
+                              </Col>
+                            </Row>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </Card>
 

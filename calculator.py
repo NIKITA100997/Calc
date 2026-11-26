@@ -1325,8 +1325,11 @@ def calculate_cost(params, custom_hardware=None):
     # ========================================================================
     # Доп. позиции (произвольные, ad-hoc — ограничители, стопоры и т.п.) — считаются
     # как есть, без повторной маржи/накладных калькулятора, наравне с остальными допами.
-    custom_extras = params.get('custom_extras', [])
-    custom_extras_cost = round(sum(e.get('price', 0) * e.get('qty', 1) for e in custom_extras))
+    custom_extras = [
+        e for e in (params.get('custom_extras') or [])
+        if isinstance(e, dict) and ((e.get('name') or '').strip() or float(e.get('price') or 0) > 0)
+    ]
+    custom_extras_cost = round(sum(float(e.get('price') or 0) * int(e.get('qty') or 1) for e in custom_extras))
 
     if door_type == 'framuga':
         addons_cost = (paint_surcharge + glazing_cost + extra_solutions_cost +
@@ -1405,7 +1408,7 @@ def calculate_cost(params, custom_hardware=None):
             'Внутр. открыв.': {'sum': inner_opening_cost, 'unit': ''},
             'Упаковка': {'sum': packaging_cost, 'unit': ''},
             'Доп. позиции': {'sum': custom_extras_cost,
-                              'unit': '; '.join(f"{e['name']} ×{e.get('qty', 1)}" for e in custom_extras)},
+                              'unit': '; '.join(f"{(e.get('name') or '').strip() or 'Своё решение'} ×{int(e.get('qty') or 1)}" for e in custom_extras)},
             'Накладные расходы': {'sum': overhead_applied,
                                    'unit': '' if not use_pricelist_base else 'не начисляются при базе из прайса'},
             'Маржа калькулятора': {'sum': calc_margin,

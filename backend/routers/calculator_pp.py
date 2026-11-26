@@ -280,6 +280,7 @@ DEFAULT_PP_PARAMS = {
     # Дополнительные решения (множественный выбор)
     "extra_solutions": [],
     "extra_solutions_qty": {},
+    "custom_extras": [],
     # Экономика
     "use_pricelist_base": True,
     "margin_percent": 15.0,
