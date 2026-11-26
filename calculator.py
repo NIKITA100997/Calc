@@ -1005,9 +1005,27 @@ def calculate_cost(params, custom_hardware=None):
             closer_cost = custom_hardware[closer]
         else:
             closer_cost = closer_price(closer)
-        _cc_name = (params.get('closer_custom_name') or '').strip() or CLOSER_LABELS.get(closer, closer)
+        _cc_name = (params.get('closer_custom_name') or '').strip() or (
+            'Свой доводчик' if closer == 'own_entry' else CLOSER_LABELS.get(closer, closer)
+        )
         hardware_details.append(f"Доводчик: {_cc_name} (+{closer_cost}₽)")
         hardware_cost += closer_cost
+
+    if panels == 2 and params.get('closer_on_both'):
+        closer2 = params.get('closer2') or 'none'
+        if closer2 != 'none':
+            _cc2_price = params.get('closer2_custom_price')
+            if _cc2_price is not None and float(_cc2_price) > 0:
+                closer2_cost = round(float(_cc2_price))
+            elif custom_hardware and closer2 in custom_hardware:
+                closer2_cost = custom_hardware[closer2]
+            else:
+                closer2_cost = closer_price(closer2)
+            _cc2_name = (params.get('closer2_custom_name') or '').strip() or (
+                'Свой доводчик' if closer2 == 'own_entry' else CLOSER_LABELS.get(closer2, closer2)
+            )
+            hardware_details.append(f"Доводчик (2-я ств.): {_cc2_name} (+{closer2_cost}₽)")
+            hardware_cost += closer2_cost
 
     threshold = params.get('threshold') or 'standard'
     _tp = threshold_price(threshold)
@@ -1170,11 +1188,15 @@ def calculate_cost(params, custom_hardware=None):
     # Расчёт стоимости дополнительных решений
     extra_solutions_cost = 0
     extra_solutions_details = []
+    extra_solutions_qty = params.get('extra_solutions_qty') or {}
     for sol_key in extra_solutions:
         s_price = get_extra_solution_price(sol_key, panels)
-        extra_solutions_cost += s_price
+        sol_qty = 2 if (panels == 2 and int(extra_solutions_qty.get(sol_key, 1) or 1) == 2) else 1
+        line_price = s_price * sol_qty
+        extra_solutions_cost += line_price
         s_name = EXTRA_SOLUTIONS.get(sol_key, {}).get('name', sol_key)
-        extra_solutions_details.append(f"{s_name} (+{s_price}₽)")
+        qty_note = " × 2 ств." if sol_qty == 2 else ""
+        extra_solutions_details.append(f"{s_name}{qty_note} (+{line_price}₽)")
 
     # === 11. КОРОБКА ДОП. (остальные опции короба) ===
     box_cost = 0

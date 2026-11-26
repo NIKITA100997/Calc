@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import {
 
-  Alert, Button, Card, Col, Divider, Dropdown, Form, Input, InputNumber,
+  Alert, Button, Card, Checkbox, Col, Divider, Dropdown, Form, Input, InputNumber,
 
   Row, Select, Space, Spin, Switch, Table, Tag, Typography, message,
 
@@ -4397,7 +4397,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                       <Col span={12}>
 
-                        <Form.Item label="Доводчик">
+                        <Form.Item label={isDouble ? 'Доводчик (основная створка)' : 'Доводчик'}>
 
                           <Select
 
@@ -4405,7 +4405,9 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             onChange={(v) => {
                               updateParam('closer', v)
-                              if (v && v !== 'none') {
+                              if (v === 'own_entry') {
+                                updateParam('closer_custom_price', 0)
+                              } else if (v && v !== 'none') {
                                 const found = (schema?.closers || []).find((c: any) => c.key === v)
                                 if (found && found.price) {
                                   updateParam('closer_custom_price', found.price)
@@ -4435,7 +4437,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                 onChange={(e) => updateParam('closer_custom_name', e.target.value)}
 
-                                placeholder="Модель (Notedo, Geze)"
+                                placeholder={params.closer === 'own_entry' ? 'Название своего доводчика *' : 'Модель (Notedo, Geze)'}
 
                               />
 
@@ -4463,6 +4465,68 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                           </Row>
 
+                        )}
+
+                        {isDouble && (
+                          <div style={{ marginTop: 10 }}>
+                            <Checkbox
+                              checked={!!params.closer_on_both}
+                              onChange={(e) => {
+                                const checked = e.target.checked
+                                updateParam('closer_on_both', checked)
+                                if (checked && (!params.closer2 || params.closer2 === 'none') && params.closer && params.closer !== 'none') {
+                                  updateParam('closer2', params.closer)
+                                  updateParam('closer2_custom_name', params.closer_custom_name || '')
+                                  updateParam('closer2_custom_price', params.closer_custom_price ?? null)
+                                }
+                              }}
+                            >
+                              Доводчик на вторую (притворную) створку
+                            </Checkbox>
+                            {params.closer_on_both && (
+                              <div style={{ marginTop: 6 }}>
+                                <Select
+                                  value={params.closer2 || 'none'}
+                                  onChange={(v) => {
+                                    updateParam('closer2', v)
+                                    if (v === 'own_entry') {
+                                      updateParam('closer2_custom_price', 0)
+                                    } else if (v && v !== 'none') {
+                                      const found = (schema?.closers || []).find((c: any) => c.key === v)
+                                      if (found && found.price) {
+                                        updateParam('closer2_custom_price', found.price)
+                                      }
+                                    } else {
+                                      updateParam('closer2_custom_price', null)
+                                    }
+                                  }}
+                                  options={filterOptionsByDoorType(schema.closers).map((c: any) => ({ value: c.key, label: c.label }))}
+                                  style={{ width: '100%' }}
+                                />
+                                {params.closer2 && params.closer2 !== 'none' && (
+                                  <Row gutter={8} style={{ marginTop: 6 }}>
+                                    <Col span={14}>
+                                      <Input
+                                        value={params.closer2_custom_name}
+                                        onChange={(e) => updateParam('closer2_custom_name', e.target.value)}
+                                        placeholder={params.closer2 === 'own_entry' ? 'Название своего доводчика *' : 'Модель (Notedo, Geze)'}
+                                      />
+                                    </Col>
+                                    <Col span={10}>
+                                      <InputNumber
+                                        min={0}
+                                        step={100}
+                                        addonAfter="₽"
+                                        value={params.closer2_custom_price}
+                                        onChange={(v) => updateParam('closer2_custom_price', v || 0)}
+                                        style={{ width: '100%' }}
+                                      />
+                                    </Col>
+                                  </Row>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         )}
 
                       </Col>
@@ -4700,6 +4764,8 @@ const [activeTab, setActiveTab] = useState('dimensions')
                         {(filterOptionsByDoorType(schema?.extra_solutions) || []).map((sol: any) => {
                           const isSelected = (params.extra_solutions || []).includes(sol.key)
                           const solPrice = isDouble ? sol.price_2p : sol.price_1p
+                          const solQty = (isDouble && isSelected && (params.extra_solutions_qty || {})[sol.key] === 2) ? 2 : 1
+                          const displayPrice = solPrice * solQty
                           return (
                             <Col span={12} key={sol.key}>
                               <div
@@ -4714,6 +4780,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                   display: 'flex',
                                   alignItems: 'center',
                                   justifyContent: 'space-between',
+                                  gap: 6,
                                   padding: '8px 12px',
                                   borderRadius: 6,
                                   border: isSelected ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
@@ -4734,13 +4801,31 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                     {sol.name}
                                   </span>
                                 </Space>
-                                {solPrice === 0 ? (
-                                  <Tag color="default" style={{ margin: 0 }}>В базе (0 ₽)</Tag>
-                                ) : (
-                                  <Tag color={isSelected ? 'blue' : 'geekblue'} style={{ margin: 0, fontWeight: 500 }}>
-                                    +{solPrice.toLocaleString('ru-RU')} ₽
-                                  </Tag>
-                                )}
+                                <Space size={6} onClick={(e) => e.stopPropagation()}>
+                                  {isDouble && isSelected && (
+                                    <Segmented
+                                      size="small"
+                                      value={solQty}
+                                      options={[
+                                        { label: '1', value: 1 },
+                                        { label: '2', value: 2 },
+                                      ]}
+                                      onChange={(val) => {
+                                        updateParam('extra_solutions_qty', {
+                                          ...(params.extra_solutions_qty || {}),
+                                          [sol.key]: val,
+                                        })
+                                      }}
+                                    />
+                                  )}
+                                  {displayPrice === 0 ? (
+                                    <Tag color="default" style={{ margin: 0 }}>В базе (0 ₽)</Tag>
+                                  ) : (
+                                    <Tag color={isSelected ? 'blue' : 'geekblue'} style={{ margin: 0, fontWeight: 500 }}>
+                                      +{displayPrice.toLocaleString('ru-RU')} ₽
+                                    </Tag>
+                                  )}
+                                </Space>
                               </div>
                             </Col>
                           )

@@ -230,6 +230,10 @@ DEFAULT_PP_PARAMS = {
     "closer": "none",
     "closer_custom_name": "",
     "closer_custom_price": None,
+    "closer_on_both": False,
+    "closer2": "none",
+    "closer2_custom_name": "",
+    "closer2_custom_price": None,
     "additional_lock": False,
     "additional_lock_name": "",
     "additional_lock_price": 0,
@@ -275,6 +279,7 @@ DEFAULT_PP_PARAMS = {
     "zaklepki_assembler_qty": 2,
     # Дополнительные решения (множественный выбор)
     "extra_solutions": [],
+    "extra_solutions_qty": {},
     # Экономика
     "use_pricelist_base": True,
     "margin_percent": 15.0,
@@ -395,6 +400,7 @@ def get_pp_schema():
             }
             for k, v in calc.CLOSER_LABELS.items() if k != "none"
         )
+    closers_opts.append({"key": "own_entry", "label": "✏️ Свой доводчик (вписать вручную)", "price": 0, "door_types": [], "leaf_types": []})
 
     # Остекление ПП и Тех
     glazing_pp_opts = [_to_opt(it) for it in cats.get("glazing_pp", [])] or [
