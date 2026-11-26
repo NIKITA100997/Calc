@@ -408,14 +408,66 @@ def apply_overrides_to_calculator():
             calc.FRAMES[k] = float(v)
 
     # 8. Фрамуги и решетки
+    del_framugi = set(deleted_map.get("framugi_grilles", []))
+    for k in del_framugi:
+        calc.FRAMUGI.pop(k, None)
+        calc.GRILLES_LUKES.pop(k, None)
+
     for k, v in ovr.get("framugi_grilles", {}).items():
+        if k in del_framugi:
+            continue
         if k in calc.FRAMUGI:
             calc.FRAMUGI[k] = float(v)
         elif k in calc.GRILLES_LUKES:
             calc.GRILLES_LUKES[k] = float(v)
 
     for item in added_map.get("framugi_grilles", []):
-        calc.FRAMUGI[item["key"]] = float(item.get("price", 0))
+        if item["key"] not in del_framugi:
+            calc.FRAMUGI[item["key"]] = float(item.get("price", 0))
+
+    # 8.5 Пороги, петли, отбойники
+    _BUMPER_KEY_MAP = {
+        "bumper_1side": "1side_h300",
+        "bumper_2side": "2side_h300",
+        "bumper_2leaf": "2leaf_h300",
+        "bumper_2leaf_2side": "2leaf_2side_h300",
+        "bumper_glass_border": "glass_border_stainless",
+    }
+    del_bt = set(deleted_map.get("bumpers_thresholds", []))
+    for k in del_bt:
+        calc.THRESHOLDS.pop(k, None)
+        calc.THRESHOLD_LABELS.pop(k, None)
+        bk = _BUMPER_KEY_MAP.get(k, k)
+        calc.BUMPERS.pop(bk, None)
+
+    for item in added_map.get("bumpers_thresholds", []):
+        k = item["key"]
+        if k in del_bt:
+            continue
+        p = float(item.get("price", 0))
+        n = item.get("name", k)
+        if k.startswith("bumper_") or "отбойник" in n.lower() or "обрамление" in n.lower():
+            calc.BUMPERS[_BUMPER_KEY_MAP.get(k, k)] = p
+        elif k != "extra_hinge" and not k.startswith("inner_opening") and not k.startswith("stainless_threshold"):
+            calc.THRESHOLDS[k] = p
+            calc.THRESHOLD_LABELS[k] = n
+
+    for k, v in ovr.get("bumpers_thresholds", {}).items():
+        if k in del_bt:
+            continue
+        p = float(v)
+        if k in _BUMPER_KEY_MAP:
+            calc.BUMPERS[_BUMPER_KEY_MAP[k]] = p
+        elif k in calc.BUMPERS:
+            calc.BUMPERS[k] = p
+        elif k in calc.THRESHOLDS:
+            calc.THRESHOLDS[k] = p
+        elif k == "extra_hinge":
+            calc.EXTRA_HINGE = p
+
+    for k, n in names_map.get("bumpers_thresholds", {}).items():
+        if k in calc.THRESHOLD_LABELS:
+            calc.THRESHOLD_LABELS[k] = n
 
     # 9. Доборы
     for k, v in ovr.get("dobory", {}).items():

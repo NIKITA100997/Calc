@@ -175,9 +175,13 @@ export default function DoorBlueprint({
   const workW = isDouble ? Math.round((workingLeafWidth || width * 0.6) * scale) : leafW
   const secW = isDouble ? leafW - workW : 0
 
-  // Петли
+  // Петли и расположение створок (при правом открывании двупольной двери
+  // рабочая створка — СПРАВА, при левом — СЛЕВА; ручка — на внутренней
+  // (притворной) части рабочей створки)
   const hingeCount = 2 + (extraHinges || 0)
   const isRight = openingSide === 'right'
+  const workX = isDouble ? (isRight ? pad + 4 + secW : pad + 4) : pad + 4
+  const secX = isDouble ? (isRight ? pad + 4 : pad + 4 + workW) : pad + 4
 
   // Цвет полотна по RAL
   const leafColor = RAL_HEX_MAP[colorRal] || '#e2e8f0'
@@ -204,7 +208,7 @@ export default function DoorBlueprint({
   const leafBottomY = pad + framugaH + 4 + leafH
   const vY = Math.max(pad + framugaH + 6, Math.min(leafBottomY - vH - 4, leafBottomY - vBottomOffset - vH))
 
-  const leafStartX = pad + 4
+  const leafStartX = isDouble ? workX : pad + 4
   const leafActiveW = isDouble ? workW : leafW
 
   let vX = leafStartX + (leafActiveW - vW) / 2
@@ -337,7 +341,7 @@ export default function DoorBlueprint({
           <title>🎨 Полотно: клик для смены цвета RAL ({colorRal}) и наличников</title>
           {/* Створка 1 (основная / рабочая) */}
           <rect
-            x={pad + 4}
+            x={workX}
             y={pad + framugaH + 4}
             width={isDouble ? workW : leafW}
             height={leafH}
@@ -348,7 +352,7 @@ export default function DoorBlueprint({
           {/* Створка 2 (притворная для двупольной) */}
           {isDouble && secW > 0 && (
             <rect
-              x={pad + 4 + workW}
+              x={secX}
               y={pad + framugaH + 4}
               width={secW}
               height={leafH}
@@ -363,7 +367,7 @@ export default function DoorBlueprint({
         {/* Отбойник внизу створки */}
         {hasBumper && (
           <rect
-            x={pad + 4}
+            x={workX}
             y={pad + framugaH + 4 + leafH - bumperH}
             width={isDouble ? workW : leafW}
             height={bumperH}
@@ -379,22 +383,36 @@ export default function DoorBlueprint({
           const hingeY = pad + framugaH + 16 + (i * (leafH - 32)) / Math.max(hingeCount - 1, 1)
           const hingeX = isRight ? pad + boxW - 5 : pad + 1
           return (
-            <rect
-              key={i}
-              x={hingeX}
-              y={hingeY - 6}
-              width={4}
-              height={12}
-              fill="#0f172a"
-              rx={1}
-            />
+            <g key={i}>
+              <rect
+                x={hingeX}
+                y={hingeY - 6}
+                width={4}
+                height={12}
+                fill="#0f172a"
+                rx={1}
+              />
+              {isDouble && (
+                <rect
+                  x={isRight ? pad + 1 : pad + boxW - 5}
+                  y={hingeY - 6}
+                  width={4}
+                  height={12}
+                  fill="#0f172a"
+                  rx={1}
+                />
+              )}
+            </g>
           )
         })}
 
         {/* Ручка и замок */}
         {(() => {
           const handleY = pad + framugaH + leafH * 0.52
-          const handleX = isRight ? pad + 12 : pad + (isDouble ? workW : leafW) - 12
+          const handleX = isDouble
+            ? (isRight ? workX + 8 : workX + workW - 8)
+            : (isRight ? pad + 12 : pad + leafW - 12)
+          const leverEndX = isRight ? handleX + 9 : handleX - 9
           return (
             <g
               style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
@@ -410,7 +428,7 @@ export default function DoorBlueprint({
               <line
                 x1={handleX}
                 y1={handleY}
-                x2={isRight ? handleX + 9 : handleX - 9}
+                x2={leverEndX}
                 y2={handleY}
                 stroke={activeTab === 'hardware' ? '#2563eb' : '#0f172a'}
                 strokeWidth={2.5}
@@ -428,7 +446,7 @@ export default function DoorBlueprint({
           >
             <title>🪟 Стеклопакет: клик для изменения размеров и типа стекла</title>
             <rect
-              x={pad + 4 + (workW - gW) / 2}
+              x={workX + (workW - gW) / 2}
               y={pad + framugaH + 16}
               width={gW}
               height={gH}
@@ -438,7 +456,7 @@ export default function DoorBlueprint({
               rx={glazingType === 'pp_round_d400' ? gW / 2 : 2}
             />
             <text
-              x={pad + 4 + workW / 2}
+              x={workX + workW / 2}
               y={pad + framugaH + 16 + gH / 2 + 3}
               fill="#0958d9"
               fontSize={8}
@@ -458,7 +476,7 @@ export default function DoorBlueprint({
           >
             <title>🪟 Стеклопакет створки 2: клик для настройки</title>
             <rect
-              x={pad + 4 + workW + (secW - g2W) / 2}
+              x={secX + (secW - g2W) / 2}
               y={pad + framugaH + 16}
               width={g2W}
               height={g2H}
@@ -468,7 +486,7 @@ export default function DoorBlueprint({
               rx={glazing2Type === 'pp_round_d400' ? g2W / 2 : 2}
             />
             <text
-              x={pad + 4 + workW + secW / 2}
+              x={secX + secW / 2}
               y={pad + framugaH + 16 + g2H / 2 + 3}
               fill="#0958d9"
               fontSize={8}

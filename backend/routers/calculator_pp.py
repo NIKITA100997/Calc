@@ -289,10 +289,13 @@ def get_pp_schema():
     try:
         from backend.routers.door_prices import (
             load_door_price_overrides, DOOR_TYPE_CHOICES, LEAF_TYPE_CHOICES,
-            get_item_door_types, get_item_leaf_types, get_effective_dimension_limits
+            get_item_door_types, get_item_leaf_types, get_effective_dimension_limits,
+            get_all_door_prices,
         )
         ovr = load_door_price_overrides()
         dimension_limits = get_effective_dimension_limits()
+        price_catalog = get_all_door_prices()
+        cats = {c["id"]: c["items"] for c in price_catalog.get("categories", [])}
     except Exception:
         ovr = {}
         DOOR_TYPE_CHOICES = []
@@ -300,6 +303,196 @@ def get_pp_schema():
         get_item_door_types = lambda c, k, o: []
         get_item_leaf_types = lambda c, k, o: []
         dimension_limits = {}
+        cats = {}
+
+    def _fmt_price_label(name: str, price: float, unit: str = "₽") -> str:
+        if price and price > 0:
+            p_str = f"{int(round(price)):,}".replace(",", " ")
+            u_str = unit or "₽"
+            if u_str in ("₽/шт", "₽/изд", "₽/компл"):
+                u_str = "₽"
+            return f"{name} ({p_str} {u_str})"
+        return name
+
+    def _to_opt(it: Dict[str, Any], override_key: Optional[str] = None) -> Dict[str, Any]:
+        p = float(it.get("price") or 0)
+        u = it.get("unit") or "₽"
+        return {
+            "key": override_key or it["key"],
+            "label": _fmt_price_label(it.get("name") or it["key"], p, u),
+            "price": p,
+            "unit": u,
+            "door_types": it.get("door_types") or [],
+            "leaf_types": it.get("leaf_types") or [],
+        }
+
+    # Замки и цилиндры из актуального прайса
+    lock_items = cats.get("locks", [])
+    if lock_items:
+        locks_opts = [
+            _to_opt(it)
+            for it in lock_items
+            if not (it["key"].startswith("kl_") or "цилиндр" in (it.get("name") or "").lower())
+        ]
+        cylinders_opts = [
+            _to_opt(it)
+            for it in lock_items
+            if it["key"].startswith("kl_") or "цилиндр" in (it.get("name") or "").lower()
+        ]
+    else:
+        locks_opts = [
+            {
+                "key": k,
+                "label": v,
+                "price": float(calc.LOCKS.get(k, 0) or 0),
+                "door_types": get_item_door_types("locks", k, ovr),
+                "leaf_types": get_item_leaf_types("locks", k, ovr),
+            }
+            for k, v in calc.LOCK_LABELS.items()
+        ]
+        cylinders_opts = [
+            {
+                "key": k,
+                "label": v,
+                "price": float(calc.CYLINDERS.get(k, 0) or 0),
+                "door_types": get_item_door_types("locks", k, ovr),
+                "leaf_types": get_item_leaf_types("locks", k, ovr),
+            }
+            for k, v in calc.CYLINDER_LABELS.items()
+        ]
+    locks_opts.append({"key": "own_entry", "label": "✏️ Свой замок (вписать вручную)", "price": 0, "door_types": [], "leaf_types": []})
+
+    # Ручки
+    handle_items = cats.get("handles", [])
+    if handle_items:
+        handles_opts = [_to_opt(it) for it in handle_items]
+    else:
+        handles_opts = [
+            {
+                "key": k,
+                "label": v,
+                "price": float(calc.HANDLES.get(k, 0) or 0),
+                "door_types": get_item_door_types("handles", k, ovr),
+                "leaf_types": get_item_leaf_types("handles", k, ovr),
+            }
+            for k, v in calc.HANDLE_LABELS.items()
+        ]
+    handles_opts.append({"key": "own_entry", "label": "✏️ Своя ручка (вписать вручную)", "price": 0, "door_types": [], "leaf_types": []})
+
+    # Доводчики
+    closer_items = cats.get("closers", [])
+    closers_opts = [{"key": "none", "label": "❌ Нет доводчика", "price": 0, "door_types": [], "leaf_types": []}]
+    if closer_items:
+        closers_opts.extend(_to_opt(it) for it in closer_items)
+    else:
+        closers_opts.extend(
+            {
+                "key": k,
+                "label": v,
+                "price": float(calc.CLOSERS.get(k, 0) or 0),
+                "door_types": get_item_door_types("closers", k, ovr),
+                "leaf_types": get_item_leaf_types("closers", k, ovr),
+            }
+            for k, v in calc.CLOSER_LABELS.items() if k != "none"
+        )
+
+    # Остекление ПП и Тех
+    glazing_pp_opts = [_to_opt(it) for it in cats.get("glazing_pp", [])] or [
+        {"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)"), "price": float(v or 0), "door_types": [], "leaf_types": []}
+        for k, v in calc.GLAZING_PP.items() if k != "none"
+    ]
+    glazing_tech_opts = [_to_opt(it) for it in cats.get("glazing_tech", [])] or [
+        {"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)"), "price": float(v or 0), "door_types": [], "leaf_types": []}
+        for k, v in calc.GLAZING_TECH.items() if k != "none"
+    ]
+
+    # Рамки под стекло
+    frames_opts = [_to_opt(it) for it in cats.get("frames", [])] or [
+        {"key": k, "label": _PP_FRAME_LABELS.get(k, k), "price": float(calc.FRAMES.get(k, 0) or 0), "door_types": [], "leaf_types": []}
+        for k in calc.FRAMES.keys() if k != "none"
+    ]
+
+    # Фрамуги из прайса
+    framuga_items = [
+        it for it in cats.get("framugi_grilles", [])
+        if it["key"] in ("deaf_up_to_06", "deaf_nonstand", "with_glass", "with_vent")
+        or "фрамуг" in (it.get("name") or "").lower()
+    ]
+    framugas_opts = [{"key": "none", "label": "❌ Нет фрамуги", "price": 0, "door_types": [], "leaf_types": []}]
+    if framuga_items:
+        framugas_opts.extend(_to_opt(it) for it in framuga_items)
+    else:
+        framugas_opts.extend([
+            {"key": "deaf_up_to_06", "label": "Глухая до 0.6м² (7 100 ₽)", "price": 7100, "door_types": [], "leaf_types": []},
+            {"key": "deaf_nonstand", "label": "Глухая нестандарт (7 100 ₽/м²)", "price": 7100, "door_types": [], "leaf_types": []},
+            {"key": "with_glass", "label": "Со стеклом (7 100 ₽/м² + стекло)", "price": 7100, "door_types": [], "leaf_types": []},
+            {"key": "with_vent", "label": "С вент. решёткой (15 500 ₽/м²)", "price": 15500, "door_types": [], "leaf_types": []},
+        ])
+
+    # Отбойники и пороги из прайса
+    _BUMPER_KEY_MAP = {
+        "bumper_1side": "1side_h300",
+        "bumper_2side": "2side_h300",
+        "bumper_2leaf": "2leaf_h300",
+        "bumper_2leaf_2side": "2leaf_2side_h300",
+        "bumper_glass_border": "glass_border_stainless",
+    }
+    bt_items = cats.get("bumpers_thresholds", [])
+    bumpers_opts = [{"key": "none", "label": "❌ Без отбойников", "price": 0, "door_types": [], "leaf_types": []}]
+    bumper_items = [
+        it for it in bt_items
+        if it["key"].startswith("bumper_") or "отбойник" in (it.get("name") or "").lower() or "обрамление" in (it.get("name") or "").lower()
+    ]
+    if bumper_items:
+        for it in bumper_items:
+            bumpers_opts.append(_to_opt(it, override_key=_BUMPER_KEY_MAP.get(it["key"], it["key"])))
+    else:
+        bumpers_opts.extend([
+            {"key": "1side_h300", "label": "С одной стороны Н-300 мм", "price": 1500, "door_types": [], "leaf_types": []},
+            {"key": "2side_h300", "label": "С двух сторон Н-300 мм", "price": 3000, "door_types": [], "leaf_types": []},
+            {"key": "glass_border_stainless", "label": "Обрамление стеклопакета нерж. (5 000 ₽)", "price": 5000, "door_types": [], "leaf_types": []},
+        ])
+
+    # Пороги: базовые бесплатные + платные из прайса
+    bt_by_key = {it["key"]: it for it in bt_items}
+    base_threshold_keys = ["standard", "low_14mm", "transport_strip", "no_threshold"]
+    def _build_thresholds(keys_list):
+        res = []
+        seen = set()
+        for k in keys_list:
+            seen.add(k)
+            if k in bt_by_key:
+                res.append(_to_opt(bt_by_key[k]))
+            elif k in calc.THRESHOLD_LABELS:
+                p = float(calc.THRESHOLDS.get(k, 0) or 0)
+                res.append({
+                    "key": k,
+                    "label": _fmt_price_label(calc.THRESHOLD_LABELS[k], p),
+                    "price": p,
+                    "door_types": get_item_door_types("bumpers_thresholds", k, ovr),
+                    "leaf_types": get_item_leaf_types("bumpers_thresholds", k, ovr),
+                })
+        # Добавляем пользовательские пороги из прайса
+        for it in bt_items:
+            k = it["key"]
+            if k in seen:
+                continue
+            nl = (it.get("name") or "").lower()
+            if k.startswith("auto_") or k.startswith("prep_") or ("порог" in nl and "нерж" not in nl):
+                # Не путаем 1п/2п если фильтр по польности
+                if keys_list is not None:
+                    is_1p_list = "auto_1leaf" in keys_list
+                    if is_1p_list and ("2-пол" in nl or "2 ств" in nl or "2leaf" in k or "2p" in k or "gate" in k):
+                        continue
+                    if not is_1p_list and ("1-пол" in nl or "1 ств" in nl or "1leaf" in k or "1p" in k):
+                        continue
+                res.append(_to_opt(it))
+                seen.add(k)
+        return res
+
+    thresholds_all = _build_thresholds(list(calc.THRESHOLD_LABELS.keys()))
+    thresholds_1p = _build_thresholds(calc.threshold_options_for('dpm_ei60', 1))
+    thresholds_2p = _build_thresholds(calc.threshold_options_for('dpm_ei60', 2))
 
     return {
         "classes": PP_CLASSES,
@@ -308,61 +501,18 @@ def get_pp_schema():
         "leaf_type_choices": LEAF_TYPE_CHOICES,
         "paint_types": [{"key": k, "label": v} for k, v in calc.PAINT_TYPE_LABELS.items()],
         "metal_thickness_options": calc.METAL_THICKNESS_OPTIONS,
-        "locks": [
-            {
-                "key": k,
-                "label": v,
-                "door_types": get_item_door_types("locks", k, ovr),
-                "leaf_types": get_item_leaf_types("locks", k, ovr),
-            }
-            for k, v in calc.LOCK_LABELS.items()
-        ] + [{"key": "own_entry", "label": "✏️ Свой замок (вписать вручную)", "door_types": [], "leaf_types": []}],
-        "handles": [
-            {
-                "key": k,
-                "label": v,
-                "door_types": get_item_door_types("handles", k, ovr),
-                "leaf_types": get_item_leaf_types("handles", k, ovr),
-            }
-            for k, v in calc.HANDLE_LABELS.items()
-        ] + [{"key": "own_entry", "label": "✏️ Своя ручка (вписать вручную)", "door_types": [], "leaf_types": []}],
-        "closers": [
-            {
-                "key": k,
-                "label": v,
-                "door_types": get_item_door_types("closers", k, ovr),
-                "leaf_types": get_item_leaf_types("closers", k, ovr),
-            }
-            for k, v in calc.CLOSER_LABELS.items()
-        ],
-        "thresholds": [{"key": k, "label": v} for k, v in calc.THRESHOLD_LABELS.items()],
-        "thresholds_1p": [{"key": k, "label": calc.THRESHOLD_LABELS[k]} for k in calc.threshold_options_for('dpm_ei60', 1) if k in calc.THRESHOLD_LABELS],
-        "thresholds_2p": [{"key": k, "label": calc.THRESHOLD_LABELS[k]} for k in calc.threshold_options_for('dpm_ei60', 2) if k in calc.THRESHOLD_LABELS],
-        "cylinders": [
-            {
-                "key": k,
-                "label": v,
-                "door_types": get_item_door_types("locks", k, ovr),
-                "leaf_types": get_item_leaf_types("locks", k, ovr),
-            }
-            for k, v in calc.CYLINDER_LABELS.items()
-        ],
-        "glazing_pp": [{"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)")} for k, v in calc.GLAZING_PP.items() if k != "none"],
-        "glazing_tech": [{"key": k, "label": _PP_GLAZING_LABELS.get(k, f"{k} ({v} ₽)")} for k, v in calc.GLAZING_TECH.items() if k != "none"],
-        "frames": [{"key": k, "label": _PP_FRAME_LABELS.get(k, k)} for k in calc.FRAMES.keys() if k != "none"],
-        "framugas": [
-            {"key": "none", "label": "❌ Нет фрамуги"},
-            {"key": "deaf_up_to_06", "label": "Глухая до 0.6м² (7 100 ₽)"},
-            {"key": "deaf_nonstand", "label": "Глухая нестандарт (7 100 ₽/м²)"},
-            {"key": "with_glass", "label": "Со стеклом (7 100 ₽/м² + стекло)"},
-            {"key": "with_vent", "label": "С вент. решёткой (15 500 ₽/м²)"},
-        ],
-        "bumpers": [
-            {"key": "none", "label": "❌ Без отбойников"},
-            {"key": "1side_h300", "label": "С одной стороны Н-300 мм"},
-            {"key": "2side_h300", "label": "С двух сторон Н-300 мм"},
-            {"key": "glass_border_stainless", "label": "Обрамление стеклопакета нерж. (5 000 ₽)"},
-        ],
+        "locks": locks_opts,
+        "handles": handles_opts,
+        "closers": closers_opts,
+        "thresholds": thresholds_all,
+        "thresholds_1p": thresholds_1p,
+        "thresholds_2p": thresholds_2p,
+        "cylinders": cylinders_opts,
+        "glazing_pp": glazing_pp_opts,
+        "glazing_tech": glazing_tech_opts,
+        "frames": frames_opts,
+        "framugas": framugas_opts,
+        "bumpers": bumpers_opts,
         "extra_solutions": [
             {
                 "key": k,

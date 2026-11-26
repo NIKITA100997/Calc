@@ -290,11 +290,17 @@ function DoorBlueprint({
 
 
 
-  // Петли
+  // Петли и расположение створок (при правом открывании двупольной двери
+  // рабочая створка — СПРАВА, при левом — СЛЕВА; ручка — на внутренней
+  // (притворной) части рабочей створки)
 
   const hingeCount = 2 + (extraHinges || 0)
 
   const isRight = openingSide === 'right'
+
+  const workX = isDouble ? (isRight ? pad + 4 + secW : pad + 4) : pad + 4
+
+  const secX = isDouble ? (isRight ? pad + 4 : pad + 4 + workW) : pad + 4
 
 
 
@@ -335,7 +341,7 @@ function DoorBlueprint({
 
 
 
-  const leafStartX = pad + 4
+  const leafStartX = isDouble ? workX : pad + 4
 
   const leafActiveW = isDouble ? workW : leafW
 
@@ -518,7 +524,7 @@ function DoorBlueprint({
           <title>🎨 Полотно: клик для смены цвета RAL ({colorRal}) и наличников</title>
           {/* Створка 1 (основная / рабочая) */}
           <rect
-            x={pad + 4}
+            x={workX}
             y={pad + framugaH + 4}
             width={isDouble ? workW : leafW}
             height={leafH}
@@ -529,7 +535,7 @@ function DoorBlueprint({
           {/* Створка 2 (притворная для двупольной) */}
           {isDouble && secW > 0 && (
             <rect
-              x={pad + 4 + workW}
+              x={secX}
               y={pad + framugaH + 4}
               width={secW}
               height={leafH}
@@ -549,7 +555,7 @@ function DoorBlueprint({
 
           <rect
 
-            x={pad + 4}
+            x={workX}
 
             y={pad + framugaH + 4 + leafH - bumperH}
 
@@ -581,23 +587,26 @@ function DoorBlueprint({
 
           return (
 
-            <rect
-
-              key={i}
-
-              x={hingeX}
-
-              y={hingeY - 6}
-
-              width={4}
-
-              height={12}
-
-              fill="#0f172a"
-
-              rx={1}
-
-            />
+            <g key={i}>
+              <rect
+                x={hingeX}
+                y={hingeY - 6}
+                width={4}
+                height={12}
+                fill="#0f172a"
+                rx={1}
+              />
+              {isDouble && (
+                <rect
+                  x={isRight ? pad + 1 : pad + boxW - 5}
+                  y={hingeY - 6}
+                  width={4}
+                  height={12}
+                  fill="#0f172a"
+                  rx={1}
+                />
+              )}
+            </g>
 
           )
 
@@ -608,7 +617,10 @@ function DoorBlueprint({
         {/* Ручка, замок и петли (Интерактивно -> Фурнитура и замки) */}
         {(() => {
           const handleY = pad + framugaH + leafH * 0.52
-          const handleX = isRight ? pad + 12 : pad + (isDouble ? workW : leafW) - 12
+          const handleX = isDouble
+            ? (isRight ? workX + 8 : workX + workW - 8)
+            : (isRight ? pad + 12 : pad + leafW - 12)
+          const leverEndX = isRight ? handleX + 9 : handleX - 9
           return (
             <g
               style={{ cursor: onSelectSection ? 'pointer' : 'default' }}
@@ -624,7 +636,7 @@ function DoorBlueprint({
               <line
                 x1={handleX}
                 y1={handleY}
-                x2={isRight ? handleX + 9 : handleX - 9}
+                x2={leverEndX}
                 y2={handleY}
                 stroke={activeTab === 'hardware' ? '#2563eb' : '#0f172a'}
                 strokeWidth={2.5}
@@ -642,7 +654,7 @@ function DoorBlueprint({
           >
             <title>🪟 Стеклопакет: клик для изменения размеров и типа стекла</title>
             <rect
-              x={pad + 4 + (workW - gW) / 2}
+              x={workX + (workW - gW) / 2}
               y={pad + framugaH + 16}
               width={gW}
               height={gH}
@@ -652,7 +664,7 @@ function DoorBlueprint({
               rx={glazingType === 'pp_round_d400' ? gW / 2 : 2}
             />
             <text
-              x={pad + 4 + workW / 2}
+              x={workX + workW / 2}
               y={pad + framugaH + 16 + gH / 2 + 3}
               fill="#0958d9"
               fontSize={8}
@@ -672,7 +684,7 @@ function DoorBlueprint({
           >
             <title>🪟 Стеклопакет створки 2: клик для настройки</title>
             <rect
-              x={pad + 4 + workW + (secW - g2W) / 2}
+              x={secX + (secW - g2W) / 2}
               y={pad + framugaH + 16}
               width={g2W}
               height={g2H}
@@ -682,7 +694,7 @@ function DoorBlueprint({
               rx={glazing2Type === 'pp_round_d400' ? g2W / 2 : 2}
             />
             <text
-              x={pad + 4 + workW + secW / 2}
+              x={secX + secW / 2}
               y={pad + framugaH + 16 + g2H / 2 + 3}
               fill="#0958d9"
               fontSize={8}
@@ -1059,6 +1071,16 @@ const [activeTab, setActiveTab] = useState('dimensions')
       return true
     })
   }, [params.pp_class, params.pp_variant, params.panels, schema?.variants])
+
+  const glazingOptionsForClass = useCallback(() => {
+    if (!schema) return []
+    const cls = params.pp_class
+    const isTech = cls === 'dtm' || cls === 'dtm_single' || cls === 'ltm'
+    const raw = cls === 'framuga'
+      ? [...(schema.glazing_pp || []), ...(schema.glazing_tech || [])]
+      : (isTech ? (schema.glazing_tech || []) : (schema.glazing_pp || []))
+    return filterOptionsByDoorType(raw)
+  }, [schema, params.pp_class, filterOptionsByDoorType])
 
   // Автоматическая очистка несовместимых доп. решений при смене типа двери или польности
   useEffect(() => {
@@ -2782,7 +2804,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                               onChange={(v) => handleFramugaGlazingTypeChange(v)}
                               options={[
                                 { value: 'none', label: '❌ Без стекла (глухое)' },
-                                ...((schema.glazing_pp || []).map((g: any) => ({ value: g.key, label: g.label }))),
+                                ...(glazingOptionsForClass().map((g: any) => ({ value: g.key, label: g.label }))),
                               ]}
                               style={{ width: '100%' }}
                             />
@@ -2874,7 +2896,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                               <Select
                                 value={params.frame}
                                 onChange={(v) => updateParam('frame', v)}
-                                options={(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
                                 style={{ width: '100%' }}
                               />
                             </Form.Item>
@@ -3089,7 +3111,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                               placeholder="Выберите порог"
                               value={params.threshold}
                               onChange={(v) => updateParam('threshold', v)}
-                              options={(isDouble ? (schema.thresholds_2p || schema.thresholds || []) : (schema.thresholds_1p || schema.thresholds || [])).map((t: any) => ({ value: t.key, label: t.label }))}
+                              options={filterOptionsByDoorType(isDouble ? (schema.thresholds_2p || schema.thresholds || []) : (schema.thresholds_1p || schema.thresholds || [])).map((t: any) => ({ value: t.key, label: t.label }))}
                               style={{ width: '100%' }}
                             />
                           </Form.Item>
@@ -3754,7 +3776,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                 { value: 'none', label: '❌ Без стекла (глухое)' },
 
-                                ...((schema.glazing_pp || []).map((g: any) => ({ value: g.key, label: g.label }))),
+                                ...(glazingOptionsForClass().map((g: any) => ({ value: g.key, label: g.label }))),
 
                               ]}
 
@@ -3917,7 +3939,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                   onChange={(v) => updateParam('frame', v)}
 
-                                  options={(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
 
                                   style={{ width: '100%' }}
 
@@ -4043,7 +4065,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                   { value: 'none', label: '❌ Без стекла' },
 
-                                  ...((schema.glazing_pp || []).map((g: any) => ({ value: g.key, label: g.label }))),
+                                  ...(glazingOptionsForClass().map((g: any) => ({ value: g.key, label: g.label }))),
 
                                 ]}
 
@@ -4138,7 +4160,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                             <Select
                               value={params.framuga_type}
                               onChange={(v) => updateParam('framuga_type', v)}
-                              options={(schema.framugas || []).map((fr: any) => ({ value: fr.key, label: fr.label }))}
+                              options={filterOptionsByDoorType(schema.framugas || []).map((fr: any) => ({ value: fr.key, label: fr.label }))}
                               style={{ width: '100%' }}
                             />
                           </Form.Item>
@@ -4519,7 +4541,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             onChange={(v) => updateParam('bumper', v)}
 
-                            options={(schema.bumpers || []).map((b: any) => ({ value: b.key, label: b.label }))}
+                            options={filterOptionsByDoorType(schema.bumpers || []).map((b: any) => ({ value: b.key, label: b.label }))}
 
                             style={{ width: '100%' }}
 
