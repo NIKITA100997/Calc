@@ -243,7 +243,10 @@ DEFAULT_PP_PARAMS = {
     "glass_width": 300,
     "glass_height": 500,
     "frame": "round_no_zinc",
+    "has_extra_frame": False,
+    "extra_frame": "none",
     "glass_anchor": "center",
+    "glass_pos_bottom_mm": 1000,
     "frame_position": "flush",
     # Вторая створка
     "_g2_same": True,
@@ -251,7 +254,10 @@ DEFAULT_PP_PARAMS = {
     "glass2_width": 300,
     "glass2_height": 500,
     "frame2": "round_no_zinc",
+    "has_extra_frame2": False,
+    "extra_frame2": "none",
     "glass2_anchor": "center",
+    "glass2_pos_bottom_mm": 1000,
     "frame2_position": "flush",
     # Фрамуга
     "framuga_type": "none",

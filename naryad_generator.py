@@ -352,7 +352,11 @@ def get_auto_params(params):
 
         auto['frame_zinc'] = 'оцинк' if 'zinc' in params.get('frame', '') else 'без цинка'
 
-        auto['glass_anchor_text'] = _anchor_labels.get(params.get('glass_anchor', 'center'), '')
+        _g1_bot = params.get('glass_pos_bottom_mm')
+        auto['glass_anchor_text'] = (
+            f"От пола {int(_g1_bot)} мм" if _g1_bot is not None
+            else _anchor_labels.get(params.get('glass_anchor', 'center'), '')
+        )
 
 
 
@@ -381,7 +385,13 @@ def get_auto_params(params):
 
         auto['frame2_type'] = 'объемная' if ('round' in frame2 or 'volume' in frame2) else 'плоская'
 
-        auto['glass2_anchor_text'] = _anchor_labels.get(params.get('glass2_anchor', 'center'), '')
+        _g2_bot = params.get('glass2_pos_bottom_mm')
+        if _g2_bot is None and params.get('_g2_same'):
+            _g2_bot = params.get('glass_pos_bottom_mm')
+        auto['glass2_anchor_text'] = (
+            f"От пола {int(_g2_bot)} мм" if _g2_bot is not None
+            else _anchor_labels.get(params.get('glass2_anchor', 'center'), '')
+        )
 
 
 

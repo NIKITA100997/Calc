@@ -92,6 +92,10 @@ interface BlueprintProps {
 
   glass2Height?: number
 
+  glassPosBottom?: number
+
+  glass2PosBottom?: number
+
   g2Same?: boolean
 
   onSelectSection?: (section: 'dimensions' | 'finishing' | 'glazing' | 'hardware' | 'base_items') => void
@@ -137,6 +141,8 @@ function DoorBlueprint({
 
   glassHeight = 500,
 
+  glassPosBottom,
+
   extraHinges = 0,
 
   ventGrilles = 0,
@@ -160,6 +166,8 @@ function DoorBlueprint({
   glass2Width = 300,
 
   glass2Height = 500,
+
+  glass2PosBottom,
 
   g2Same = true,
 
@@ -338,6 +346,14 @@ function DoorBlueprint({
   const leafBottomY = pad + framugaH + 4 + leafH
 
   const vY = Math.max(pad + framugaH + 6, Math.min(leafBottomY - vH - 4, leafBottomY - vBottomOffset - vH))
+
+  const gY = glassPosBottom !== undefined
+    ? Math.max(pad + framugaH + 6, Math.min(leafBottomY - gH - 4, leafBottomY - Math.round(glassPosBottom * scale) - gH))
+    : (pad + framugaH + 16)
+
+  const g2Y = (glass2PosBottom ?? glassPosBottom) !== undefined
+    ? Math.max(pad + framugaH + 6, Math.min(leafBottomY - g2H - 4, leafBottomY - Math.round(((glass2PosBottom ?? glassPosBottom) as number) * scale) - g2H))
+    : (pad + framugaH + 16)
 
 
 
@@ -655,7 +671,7 @@ function DoorBlueprint({
             <title>🪟 Стеклопакет: клик для изменения размеров и типа стекла</title>
             <rect
               x={workX + (workW - gW) / 2}
-              y={pad + framugaH + 16}
+              y={gY}
               width={gW}
               height={gH}
               fill="#bae0ff"
@@ -665,7 +681,7 @@ function DoorBlueprint({
             />
             <text
               x={workX + workW / 2}
-              y={pad + framugaH + 16 + gH / 2 + 3}
+              y={gY + gH / 2 + 3}
               fill="#0958d9"
               fontSize={8}
               textAnchor="middle"
@@ -685,7 +701,7 @@ function DoorBlueprint({
             <title>🪟 Стеклопакет створки 2: клик для настройки</title>
             <rect
               x={secX + (secW - g2W) / 2}
-              y={pad + framugaH + 16}
+              y={g2Y}
               width={g2W}
               height={g2H}
               fill="#bae0ff"
@@ -695,7 +711,7 @@ function DoorBlueprint({
             />
             <text
               x={secX + secW / 2}
-              y={pad + framugaH + 16 + g2H / 2 + 3}
+              y={g2Y + g2H / 2 + 3}
               fill="#0958d9"
               fontSize={8}
               textAnchor="middle"
@@ -2900,6 +2916,27 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                 style={{ width: '100%' }}
                               />
                             </Form.Item>
+                            <Checkbox
+                              checked={!!params.has_extra_frame}
+                              onChange={(e) => {
+                                const checked = e.target.checked
+                                updateParam('has_extra_frame', checked)
+                                if (checked && (!params.extra_frame || params.extra_frame === 'none')) {
+                                  updateParam('extra_frame', params.frame || 'round_no_zinc')
+                                }
+                              }}
+                              style={{ marginBottom: 6 }}
+                            >
+                              Доп. рамка
+                            </Checkbox>
+                            {params.has_extra_frame && (
+                              <Select
+                                value={params.extra_frame || params.frame}
+                                onChange={(v) => updateParam('extra_frame', v)}
+                                options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                style={{ width: '100%', marginBottom: 6 }}
+                              />
+                            )}
                           </Col>
                           <Col span={12}>
                             <Form.Item label="Позиция рамки">
@@ -3947,6 +3984,28 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                               </Form.Item>
 
+                              <Checkbox
+                                checked={!!params.has_extra_frame}
+                                onChange={(e) => {
+                                  const checked = e.target.checked
+                                  updateParam('has_extra_frame', checked)
+                                  if (checked && (!params.extra_frame || params.extra_frame === 'none')) {
+                                    updateParam('extra_frame', params.frame || 'round_no_zinc')
+                                  }
+                                }}
+                                style={{ marginBottom: 6 }}
+                              >
+                                Доп. рамка
+                              </Checkbox>
+                              {params.has_extra_frame && (
+                                <Select
+                                  value={params.extra_frame || params.frame}
+                                  onChange={(v) => updateParam('extra_frame', v)}
+                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  style={{ width: '100%', marginBottom: 6 }}
+                                />
+                              )}
+
                             </Col>
 
                             <Col span={8}>
@@ -3971,15 +4030,21 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             <Col span={8}>
 
-                              <Form.Item label="Привязка проёма">
+                              <Form.Item label="От пола, мм">
 
-                                <Select
+                                <InputNumber
 
-                                  value={params.glass_anchor}
+                                  min={100}
 
-                                  onChange={(v) => updateParam('glass_anchor', v)}
+                                  max={2500}
 
-                                  options={(schema.anchors || []).map((a: any) => ({ value: a.key, label: a.label }))}
+                                  step={10}
+
+                                  addonAfter="мм"
+
+                                  value={params.glass_pos_bottom_mm ?? 1000}
+
+                                  onChange={(v) => updateParam('glass_pos_bottom_mm', v !== null && v !== undefined ? v : 1000)}
 
                                   style={{ width: '100%' }}
 
@@ -4122,6 +4187,54 @@ const [activeTab, setActiveTab] = useState('dimensions')
                           </Col>
 
                         </Row>
+
+                        {params.glazing2_type !== 'none' && (
+                          <Row gutter={12} style={{ marginTop: 4, marginBottom: 6 }}>
+                            <Col span={12}>
+                              <Form.Item label="Тип рамки (ств. 2)" style={{ marginBottom: 6 }}>
+                                <Select
+                                  value={params.frame2 || params.frame}
+                                  onChange={(v) => updateParam('frame2', v)}
+                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                              <Checkbox
+                                checked={!!params.has_extra_frame2}
+                                onChange={(e) => {
+                                  const checked = e.target.checked
+                                  updateParam('has_extra_frame2', checked)
+                                  if (checked && (!params.extra_frame2 || params.extra_frame2 === 'none')) {
+                                    updateParam('extra_frame2', params.frame2 || params.frame || 'round_no_zinc')
+                                  }
+                                }}
+                              >
+                                Доп. рамка (ств. 2)
+                              </Checkbox>
+                              {params.has_extra_frame2 && (
+                                <Select
+                                  value={params.extra_frame2 || params.frame2 || params.frame}
+                                  onChange={(v) => updateParam('extra_frame2', v)}
+                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  style={{ width: '100%', marginTop: 4 }}
+                                />
+                              )}
+                            </Col>
+                            <Col span={12}>
+                              <Form.Item label="От пола (ств. 2), мм" style={{ marginBottom: 6 }}>
+                                <InputNumber
+                                  min={100}
+                                  max={2500}
+                                  step={10}
+                                  addonAfter="мм"
+                                  value={params.glass2_pos_bottom_mm ?? 1000}
+                                  onChange={(v) => updateParam('glass2_pos_bottom_mm', v !== null && v !== undefined ? v : 1000)}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                            </Col>
+                          </Row>
+                        )}
 
                         <div style={{
                           marginTop: 2,
@@ -5409,6 +5522,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                     glazingType={params.glazing_type}
                     glassWidth={params.glass_width || 150}
                     glassHeight={params.glass_height || 150}
+                    glassPosBottom={params.glass_pos_bottom_mm ?? 1000}
                     extraHinges={params.extra_hinges}
                     ventGrilles={params.vent_grilles || (params.pp_variant === 'framuga_vent' ? 1 : 0)}
                     ventWidth={params.vent_width_mm || 300}
@@ -5423,6 +5537,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                     glazing2Type={params._g2_same ? params.glazing_type : params.glazing2_type}
                     glass2Width={params._g2_same ? params.glass_width : (params.glass2_width || params.glass_width || 300)}
                     glass2Height={params._g2_same ? params.glass_height : (params.glass2_height || params.glass_height || 500)}
+                    glass2PosBottom={params._g2_same ? (params.glass_pos_bottom_mm ?? 1000) : (params.glass2_pos_bottom_mm ?? 1000)}
                     g2Same={params._g2_same ?? true}
                     onSelectSection={(sec) => setActiveTab(sec)}
                     activeTab={activeTab}

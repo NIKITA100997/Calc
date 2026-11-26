@@ -13,6 +13,7 @@ export interface BlueprintProps {
   glazingType?: string
   glassWidth?: number
   glassHeight?: number
+  glassPosBottom?: number
   extraHinges?: number
   ventGrilles?: number
   ventWidth?: number
@@ -28,6 +29,7 @@ export interface BlueprintProps {
   glazing2Type?: string
   glass2Width?: number
   glass2Height?: number
+  glass2PosBottom?: number
   g2Same?: boolean
   onSelectSection?: (section: 'dimensions' | 'finishing' | 'glazing' | 'hardware' | 'base_items') => void
   activeTab?: string
@@ -59,6 +61,7 @@ export default function DoorBlueprint({
   glazingType = 'none',
   glassWidth = 300,
   glassHeight = 500,
+  glassPosBottom,
   extraHinges = 0,
   ventGrilles = 0,
   ventWidth = 300,
@@ -71,6 +74,7 @@ export default function DoorBlueprint({
   glazing2Type = 'none',
   glass2Width = 300,
   glass2Height = 500,
+  glass2PosBottom,
   g2Same = true,
   isFramuga = false,
   onSelectSection,
@@ -207,6 +211,12 @@ export default function DoorBlueprint({
   const vBottomOffset = Math.round((ventPosBottom || 150) * scale)
   const leafBottomY = pad + framugaH + 4 + leafH
   const vY = Math.max(pad + framugaH + 6, Math.min(leafBottomY - vH - 4, leafBottomY - vBottomOffset - vH))
+  const gY = glassPosBottom !== undefined
+    ? Math.max(pad + framugaH + 6, Math.min(leafBottomY - gH - 4, leafBottomY - Math.round(glassPosBottom * scale) - gH))
+    : (pad + framugaH + 16)
+  const g2Y = (glass2PosBottom ?? glassPosBottom) !== undefined
+    ? Math.max(pad + framugaH + 6, Math.min(leafBottomY - g2H - 4, leafBottomY - Math.round(((glass2PosBottom ?? glassPosBottom) as number) * scale) - g2H))
+    : (pad + framugaH + 16)
 
   const leafStartX = isDouble ? workX : pad + 4
   const leafActiveW = isDouble ? workW : leafW
@@ -447,7 +457,7 @@ export default function DoorBlueprint({
             <title>🪟 Стеклопакет: клик для изменения размеров и типа стекла</title>
             <rect
               x={workX + (workW - gW) / 2}
-              y={pad + framugaH + 16}
+              y={gY}
               width={gW}
               height={gH}
               fill="#bae0ff"
@@ -457,7 +467,7 @@ export default function DoorBlueprint({
             />
             <text
               x={workX + workW / 2}
-              y={pad + framugaH + 16 + gH / 2 + 3}
+              y={gY + gH / 2 + 3}
               fill="#0958d9"
               fontSize={8}
               textAnchor="middle"
@@ -477,7 +487,7 @@ export default function DoorBlueprint({
             <title>🪟 Стеклопакет створки 2: клик для настройки</title>
             <rect
               x={secX + (secW - g2W) / 2}
-              y={pad + framugaH + 16}
+              y={g2Y}
               width={g2W}
               height={g2H}
               fill="#bae0ff"
@@ -487,7 +497,7 @@ export default function DoorBlueprint({
             />
             <text
               x={secX + secW / 2}
-              y={pad + framugaH + 16 + g2H / 2 + 3}
+              y={g2Y + g2H / 2 + 3}
               fill="#0958d9"
               fontSize={8}
               textAnchor="middle"

@@ -1077,7 +1077,7 @@ def calculate_cost(params, custom_hardware=None):
     # на основную и на доп. створку, лист «Блок X-4-3» файла Калькулятор.xlsx).
     # Ключи glazing2_* отсутствуют в старых записях -> .get(..., 'none') = поведение
     # не меняется (одна створка, как раньше).
-    def _glaze_one(g_type, g_width, g_height, g_qty, g_area, g_frame):
+    def _glaze_one(g_type, g_width, g_height, g_qty, g_area, g_frame, g_extra_frame='none'):
         """(стоимость, glass_order_info|None) для одного проёма остекления."""
         if not g_type or g_type == 'none':
             return 0, None
@@ -1099,21 +1099,29 @@ def calculate_cost(params, custom_hardware=None):
             cost = price_per_unit * (g_qty or 1)
         if g_frame and g_frame != 'none':
             cost += FRAMES.get(g_frame, 0)
+        if g_extra_frame and g_extra_frame != 'none':
+            cost += FRAMES.get(g_extra_frame, 0)
         return cost, order_info
 
     glazing_type = params.get('glazing_type', 'none')
+    _ef1 = params.get('extra_frame', 'none') if params.get('has_extra_frame') else 'none'
     glazing_cost, glass_order_info = _glaze_one(
         glazing_type,
         params.get('glass_width', 0), params.get('glass_height', 0),
         params.get('glazing_qty', 1), params.get('glazing_area', 0),
-        params.get('frame', 'none'))
+        params.get('frame', 'none'),
+        _ef1)
 
     glazing2_type = params.get('glazing2_type', 'none')
+    _ef2 = _ef1 if params.get('_g2_same') else (
+        params.get('extra_frame2', 'none') if params.get('has_extra_frame2') else 'none'
+    )
     glazing2_cost, glass2_order_info = _glaze_one(
         glazing2_type,
         params.get('glass2_width', 0), params.get('glass2_height', 0),
         params.get('glazing2_qty', 1), params.get('glazing2_area', 0),
-        params.get('frame2', 'none'))
+        params.get('frame2', 'none'),
+        _ef2)
     glazing_cost += glazing2_cost
     if glazing2_type != 'none':
         glazing_type = (f"{glazing_type} + {glazing2_type}" if glazing_type != 'none'
