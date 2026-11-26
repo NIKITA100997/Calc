@@ -9,6 +9,11 @@ if not exist "C:\BDK\deployment_backups" mkdir "C:\BDK\deployment_backups"
 if exist "C:\BDK\Calc_dev\ng_calc.db" (
     powershell -Command "Copy-Item 'C:\BDK\Calc_dev\ng_calc.db' -Destination ('C:\BDK\deployment_backups\ng_calc_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.db')"
 )
+for %%F in (door_price_overrides.json steklo_price_overrides.json role_permissions.json) do (
+    if exist "C:\BDK\Calc_dev\%%F" (
+        powershell -Command "Copy-Item 'C:\BDK\Calc_dev\%%F' -Destination ('C:\BDK\deployment_backups\%%~nF_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '%%~xF')"
+    )
+)
 
 echo ========================================================
 echo [1/5] Unpacking calc_deploy.zip into C:\BDK\Calc_dev...

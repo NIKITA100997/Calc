@@ -63,13 +63,19 @@ def main():
 
     included_extensions = (".py", ".json", ".xlsx", ".docx", ".env", ".example", ".txt", ".bat")
     exclude_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "exports", "scratch"}
+    # Runtime-файлы, которые редактируются пользователями на проде и не должны перезаписываться при деплое
+    preserve_prod_files = {
+        "door_price_overrides.json",
+        "steklo_price_overrides.json",
+        "role_permissions.json",
+    }
 
     files_count = 0
     with zipfile.ZipFile(LOCAL_ZIP, "w", zipfile.ZIP_DEFLATED) as zipf:
         # Корневые файлы
         for f in os.listdir("."):
-            if os.path.isfile(f) and (f.endswith(included_extensions) or f in ("role_permissions.json", "door_price_overrides.json")):
-                if f.endswith(".db"):
+            if os.path.isfile(f) and f.endswith(included_extensions):
+                if f.endswith(".db") or f in preserve_prod_files:
                     continue
                 zipf.write(f, f)
                 files_count += 1
