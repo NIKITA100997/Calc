@@ -500,6 +500,33 @@ def get_pp_schema():
     thresholds_1p = _build_thresholds(calc.threshold_options_for('dpm_ei60', 1))
     thresholds_2p = _build_thresholds(calc.threshold_options_for('dpm_ei60', 2))
 
+    del_extras = set((ovr.get("deleted") or {}).get("extra_solutions", []))
+    extra_solutions_opts = []
+    for k, v in calc.EXTRA_SOLUTIONS.items():
+        dt = get_item_door_types("extra_solutions", k, ovr)
+        lt = get_item_leaf_types("extra_solutions", k, ovr)
+        if k in ("extended_box", "stretch_wrap"):
+            k1, k2 = f"{k}_1p", f"{k}_2p"
+            d1, d2 = k1 in del_extras, k2 in del_extras
+            if d1 and d2:
+                continue
+            if d1 and not d2:
+                lt = ["2p"]
+            elif d2 and not d1:
+                lt = ["1p"]
+            if not dt:
+                dt = get_item_door_types("extra_solutions", k1, ovr) or get_item_door_types("extra_solutions", k2, ovr)
+        extra_solutions_opts.append({
+            "key": k,
+            "name": v["name"],
+            "price_1p": v["price_1p"],
+            "price_2p": v["price_2p"],
+            "unit": v["unit"],
+            "desc": v.get("desc", ""),
+            "door_types": dt,
+            "leaf_types": lt,
+        })
+
     return {
         "classes": PP_CLASSES,
         "variants": PP_VARIANTS,
@@ -519,19 +546,7 @@ def get_pp_schema():
         "frames": frames_opts,
         "framugas": framugas_opts,
         "bumpers": bumpers_opts,
-        "extra_solutions": [
-            {
-                "key": k,
-                "name": v["name"],
-                "price_1p": v["price_1p"],
-                "price_2p": v["price_2p"],
-                "unit": v["unit"],
-                "desc": v.get("desc", ""),
-                "door_types": get_item_door_types("extra_solutions", k, ovr),
-                "leaf_types": get_item_leaf_types("extra_solutions", k, ovr),
-            }
-            for k, v in calc.EXTRA_SOLUTIONS.items()
-        ],
+        "extra_solutions": extra_solutions_opts,
         "anchors": [
             {"key": "center", "label": "По центру"},
             {"key": "top", "label": "Вверху"},

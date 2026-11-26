@@ -331,6 +331,10 @@ def apply_overrides_to_calculator():
     del_extras = set(deleted_map.get("extra_solutions", []))
     for k in del_extras:
         calc.EXTRA_SOLUTIONS.pop(k, None)
+    if ("extended_box_1p" in del_extras and "extended_box_2p" in del_extras) or "extended_box" in del_extras:
+        calc.EXTRA_SOLUTIONS.pop("extended_box", None)
+    if ("stretch_wrap_1p" in del_extras and "stretch_wrap_2p" in del_extras) or "stretch_wrap" in del_extras:
+        calc.EXTRA_SOLUTIONS.pop("stretch_wrap", None)
 
     for item in added_map.get("extra_solutions", []):
         k = item["key"]
@@ -347,7 +351,15 @@ def apply_overrides_to_calculator():
     for k, v in ovr.get("extra_solutions", {}).items():
         if k in del_extras:
             continue
-        if k in calc.EXTRA_SOLUTIONS:
+        if k == "extended_box_1p" and "extended_box" in calc.EXTRA_SOLUTIONS:
+            calc.EXTRA_SOLUTIONS["extended_box"]["price_1p"] = float(v)
+        elif k == "extended_box_2p" and "extended_box" in calc.EXTRA_SOLUTIONS:
+            calc.EXTRA_SOLUTIONS["extended_box"]["price_2p"] = float(v)
+        elif k == "stretch_wrap_1p" and "stretch_wrap" in calc.EXTRA_SOLUTIONS:
+            calc.EXTRA_SOLUTIONS["stretch_wrap"]["price_1p"] = float(v)
+        elif k == "stretch_wrap_2p" and "stretch_wrap" in calc.EXTRA_SOLUTIONS:
+            calc.EXTRA_SOLUTIONS["stretch_wrap"]["price_2p"] = float(v)
+        elif k in calc.EXTRA_SOLUTIONS:
             calc.EXTRA_SOLUTIONS[k]["price_1p"] = float(v)
             if not calc.EXTRA_SOLUTIONS[k].get("price_2p"):
                 calc.EXTRA_SOLUTIONS[k]["price_2p"] = float(v)
