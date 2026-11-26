@@ -2939,7 +2939,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                             )}
                           </Col>
                           <Col span={12}>
-                            <Form.Item label="Позиция рамки">
+                            <Form.Item label="Позиционирование">
                               <Select
                                 value={params.frame_position}
                                 onChange={(v) => updateParam('frame_position', v)}
@@ -4010,7 +4010,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                             <Col span={8}>
 
-                              <Form.Item label="Позиция рамки">
+                              <Form.Item label="Позиционирование">
 
                                 <Select
 
