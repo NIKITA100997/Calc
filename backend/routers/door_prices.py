@@ -1137,6 +1137,99 @@ def delete_door_item(category: str, key: str, user: dict = Depends(get_optional_
     return {"ok": True, "category": category, "deleted_key": key}
 
 
+class MoveItemIn(BaseModel):
+    from_category: str
+    to_category: str
+    key: str
+
+
+@router.post("/move-item")
+def move_door_item(data: MoveItemIn, user: dict = Depends(get_optional_user)):
+    """Переносит позицию прайса из одной категории в другую с сохранением цены, названия и применимости."""
+    check_price_edit_permission(user)
+    valid_cats = {c["id"] for c in CATEGORY_METADATA}
+    if data.from_category not in valid_cats or data.to_category not in valid_cats:
+        raise HTTPException(status_code=400, detail="Указана неизвестная категория прайса")
+    if data.from_category == data.to_category:
+        raise HTTPException(status_code=400, detail="Выберите другую категорию для переноса")
+
+    ovr = load_door_price_overrides()
+    catalog = get_all_door_prices()
+    src_cat = next((c for c in catalog.get("categories", []) if c["id"] == data.from_category), None)
+    src_item = next((it for it in (src_cat["items"] if src_cat else []) if it["key"] == data.key), None)
+    if not src_item:
+        raise HTTPException(status_code=404, detail="Позиция не найдена в исходной категории")
+
+    # 1. Удаляем из исходной категории
+    added_src = ovr.get("added", {}).get(data.from_category, [])
+    filtered_src = [it for it in added_src if it["key"] != data.key]
+    if len(filtered_src) < len(added_src):
+        ovr.setdefault("added", {})[data.from_category] = filtered_src
+    else:
+        del_map = ovr.setdefault("deleted", {})
+        cat_del = del_map.setdefault(data.from_category, [])
+        if data.key not in cat_del:
+            cat_del.append(data.key)
+
+    if data.from_category in ovr and isinstance(ovr[data.from_category], dict):
+        ovr[data.from_category].pop(data.key, None)
+    if "names" in ovr and data.from_category in ovr["names"]:
+        ovr["names"][data.from_category].pop(data.key, None)
+    if "item_door_types" in ovr:
+        ovr["item_door_types"].pop(f"{data.from_category}:{data.key}", None)
+    if "item_leaf_types" in ovr:
+        ovr["item_leaf_types"].pop(f"{data.from_category}:{data.key}", None)
+
+    # 2. Добавляем в целевую категорию
+    dst_cat = next((c for c in catalog.get("categories", []) if c["id"] == data.to_category), None)
+    dst_existing_keys = {it["key"] for it in (dst_cat["items"] if dst_cat else [])}
+    dst_base_keys = {it["key"] for it in DEFAULT_ITEMS_BY_CATEGORY.get(data.to_category, [])}
+    dst_deleted = ovr.get("deleted", {}).get(data.to_category, [])
+
+    new_key = data.key
+    if new_key in dst_base_keys and new_key in dst_deleted:
+        # Восстанавливаем базовую позицию в целевой категории с актуальными данными
+        dst_deleted.remove(new_key)
+        ovr.setdefault(data.to_category, {})[new_key] = float(src_item.get("price") or 0)
+        ovr.setdefault("names", {}).setdefault(data.to_category, {})[new_key] = src_item.get("name", new_key)
+    else:
+        if new_key in dst_existing_keys:
+            idx = 2
+            while f"{data.key}_{idx}" in dst_existing_keys:
+                idx += 1
+            new_key = f"{data.key}_{idx}"
+        new_entry = {
+            "key": new_key,
+            "name": src_item.get("name", new_key),
+            "price": float(src_item.get("price") or 0),
+            "unit": src_item.get("unit") or "₽/шт",
+            "desc": src_item.get("desc") or "",
+        }
+        if src_item.get("price_2p") is not None:
+            new_entry["price_2p"] = float(src_item["price_2p"])
+        if src_item.get("door_types"):
+            new_entry["door_types"] = list(src_item["door_types"])
+        if src_item.get("leaf_types"):
+            new_entry["leaf_types"] = list(src_item["leaf_types"])
+        ovr.setdefault("added", {}).setdefault(data.to_category, []).append(new_entry)
+
+    if data.to_category in APPLICABLE_CATEGORIES:
+        if src_item.get("door_types"):
+            ovr.setdefault("item_door_types", {})[f"{data.to_category}:{new_key}"] = list(src_item["door_types"])
+        if src_item.get("leaf_types"):
+            ovr.setdefault("item_leaf_types", {})[f"{data.to_category}:{new_key}"] = list(src_item["leaf_types"])
+
+    save_door_price_overrides(ovr)
+    apply_overrides_to_calculator()
+
+    return {
+        "ok": True,
+        "from_category": data.from_category,
+        "to_category": data.to_category,
+        "key": new_key,
+    }
+
+
 @router.post("/item/{category}/{key}/restore")
 def restore_door_item(category: str, key: str, user: dict = Depends(get_optional_user)):
     """

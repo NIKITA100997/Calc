@@ -32,6 +32,7 @@ import {
   EyeOutlined,
   ApiOutlined,
   CheckCircleOutlined,
+  SwapOutlined,
 } from '@ant-design/icons'
 import { api } from '../api' 
 import {
@@ -427,6 +428,55 @@ export default function AdminPage() {
       setCategories(data.categories || [])
     } catch (err: any) {
       message.error('Ошибка удаления: ' + (err.response?.data?.detail || err.message))
+    }
+  }
+
+  const [moveModal, setMoveModal] = useState<{ open: boolean; fromCategory: string; key: string; name: string }>({
+    open: false,
+    fromCategory: '',
+    key: '',
+    name: '',
+  })
+  const [moveTargetCat, setMoveTargetCat] = useState<string>('')
+  const [movingItem, setMovingItem] = useState(false)
+
+  const handleMoveItem = async () => {
+    if (!moveTargetCat || moveTargetCat === moveModal.fromCategory) {
+      message.warning('Выберите целевую категорию')
+      return
+    }
+    setMovingItem(true)
+    try {
+      await doorPricesApi.moveItem(moveModal.fromCategory, moveTargetCat, moveModal.key)
+      message.success(`Позиция «${moveModal.name}» перенесена!`)
+      setMoveModal({ open: false, fromCategory: '', key: '', name: '' })
+      setMoveTargetCat('')
+      const data = await doorPricesApi.getAll()
+      setCategories(data.categories || [])
+      const initialPrices: Record<string, Record<string, number>> = {}
+      const initialNames: Record<string, Record<string, string>> = {}
+      const initialDoorTypes: Record<string, Record<string, string[]>> = {}
+      const initialLeafTypes: Record<string, Record<string, string[]>> = {}
+      for (const cat of data.categories || []) {
+        initialPrices[cat.id] = {}
+        initialNames[cat.id] = {}
+        initialDoorTypes[cat.id] = {}
+        initialLeafTypes[cat.id] = {}
+        for (const it of cat.items) {
+          initialPrices[cat.id][it.key] = it.price
+          initialNames[cat.id][it.key] = it.name
+          initialDoorTypes[cat.id][it.key] = it.door_types || []
+          initialLeafTypes[cat.id][it.key] = it.leaf_types || []
+        }
+      }
+      setEditedPrices(initialPrices)
+      setEditedNames(initialNames)
+      setEditedDoorTypes(initialDoorTypes)
+      setEditedLeafTypes(initialLeafTypes)
+    } catch (err: any) {
+      message.error('Ошибка переноса: ' + (err.response?.data?.detail || err.message))
+    } finally {
+      setMovingItem(false)
     }
   }
 
@@ -1161,20 +1211,38 @@ export default function AdminPage() {
                   {
                     title: '',
                     key: 'action',
-                    width: 50,
+                    width: 84,
                     align: 'center' as const,
                     render: (_: any, item: any) => (
-                      <Popconfirm
-                        title={`Удалить «${editedNames[cat.id]?.[item.key] || item.name}» из раздела?`}
-                        onConfirm={() => handleDeleteItem(cat.id, item.key)}
-                        okText="Удалить"
-                        cancelText="Отмена"
-                        okButtonProps={{ danger: true }}
-                      >
-                        <Tooltip title="Удалить позицию">
-                          <Button danger type="text" size="small" icon={<DeleteOutlined />} />
+                      <Space size={2}>
+                        <Tooltip title="Перенести в другую категорию">
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={<SwapOutlined />}
+                            onClick={() => {
+                              setMoveModal({
+                                open: true,
+                                fromCategory: cat.id,
+                                key: item.key,
+                                name: editedNames[cat.id]?.[item.key] || item.name,
+                              })
+                              setMoveTargetCat('')
+                            }}
+                          />
                         </Tooltip>
-                      </Popconfirm>
+                        <Popconfirm
+                          title={`Удалить «${editedNames[cat.id]?.[item.key] || item.name}» из раздела?`}
+                          onConfirm={() => handleDeleteItem(cat.id, item.key)}
+                          okText="Удалить"
+                          cancelText="Отмена"
+                          okButtonProps={{ danger: true }}
+                        >
+                          <Tooltip title="Удалить позицию">
+                            <Button danger type="text" size="small" icon={<DeleteOutlined />} />
+                          </Tooltip>
+                        </Popconfirm>
+                      </Space>
                     ),
                   },
                 ]}
@@ -1667,6 +1735,37 @@ export default function AdminPage() {
             </Space>
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title="Перенести позицию в другую категорию"
+        open={moveModal.open}
+        onCancel={() => setMoveModal({ open: false, fromCategory: '', key: '', name: '' })}
+        onOk={handleMoveItem}
+        okText="Перенести"
+        cancelText="Отмена"
+        confirmLoading={movingItem}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <div>
+            <Text type="secondary">Позиция: </Text>
+            <Text strong>{moveModal.name}</Text>
+          </div>
+          <div>
+            <div style={{ marginBottom: 6 }}>
+              <Text>Целевая категория:</Text>
+            </div>
+            <Select
+              value={moveTargetCat || undefined}
+              onChange={setMoveTargetCat}
+              placeholder="Выберите категорию..."
+              style={{ width: '100%' }}
+              options={categories
+                .filter((c) => c.id !== moveModal.fromCategory)
+                .map((c) => ({ value: c.id, label: c.title }))}
+            />
+          </div>
+        </Space>
       </Modal>
     </div>
   )

@@ -660,6 +660,14 @@ export const doorPricesApi = {
     const { data } = await api.delete(`/api/door-prices/item/${category}/${key}`)
     return data
   },
+  moveItem: async (fromCategory: string, toCategory: string, key: string) => {
+    const { data } = await api.post('/api/door-prices/move-item', {
+      from_category: fromCategory,
+      to_category: toCategory,
+      key,
+    })
+    return data
+  },
   restoreItem: async (category: string, key: string) => {
     const { data } = await api.post(`/api/door-prices/item/${category}/${key}/restore`)
     return data
