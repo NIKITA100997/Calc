@@ -188,20 +188,30 @@ export default function QrCameraScannerModal({ open, onClose, onDetected }: QrCa
     }
   }
 
-  const renderPhotoCaptureButton = (label: string, primary: boolean = false) => (
-    <span style={{ position: 'relative', display: 'inline-block', overflow: 'hidden' }}>
-      <Button
-        type={primary ? 'primary' : 'default'}
-        size={primary ? 'large' : 'middle'}
-        icon={<CameraOutlined />}
-        loading={decodingPhoto}
-      >
-        {label}
-      </Button>
+  const renderPhotoCaptureButton = (label: string, primary: boolean = false, useCapture: boolean = true) => (
+    <label
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        padding: primary ? '10px 18px' : '6px 14px',
+        fontSize: primary ? 15 : 14,
+        fontWeight: 500,
+        borderRadius: 6,
+        cursor: decodingPhoto ? 'wait' : 'pointer',
+        background: primary ? '#1677ff' : '#ffffff',
+        color: primary ? '#ffffff' : '#1f2937',
+        border: primary ? '1px solid #1677ff' : '1px solid #d9d9d9',
+        userSelect: 'none',
+      }}
+    >
+      <CameraOutlined />
+      <span>{decodingPhoto ? 'Распознаём...' : label}</span>
       <input
         type="file"
         accept="image/*"
-        capture="environment"
+        {...(useCapture ? { capture: 'environment' as const } : {})}
         disabled={decodingPhoto}
         onChange={(e) => {
           const f = e.target.files?.[0]
@@ -209,16 +219,15 @@ export default function QrCameraScannerModal({ open, onClose, onDetected }: QrCa
           void handlePhotoCapture(f)
         }}
         style={{
-          position: 'absolute',
-          inset: 0,
-          width: '100%',
-          height: '100%',
+          position: 'fixed',
+          left: -9999,
+          top: -9999,
+          width: 1,
+          height: 1,
           opacity: 0,
-          cursor: 'pointer',
-          zIndex: 2,
         }}
       />
-    </span>
+    </label>
   )
 
   return (
@@ -235,10 +244,11 @@ export default function QrCameraScannerModal({ open, onClose, onDetected }: QrCa
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <Space>
             <Switch checked={continuousMode} onChange={setContinuousMode} size="small" />
-            <Typography.Text style={{ fontSize: 13 }}>Непрерывный режим (не закрывать)</Typography.Text>
+            <Typography.Text style={{ fontSize: 13 }}>Непрерывный режим</Typography.Text>
           </Space>
-          <Space>
-            {renderPhotoCaptureButton('Сфотографировать QR', false)}
+          <Space wrap>
+            {renderPhotoCaptureButton('Камера (фото)', false, true)}
+            {renderPhotoCaptureButton('Из файла', false, false)}
             <Button onClick={() => { stopStream(); onClose() }}>Закрыть</Button>
           </Space>
         </div>
@@ -289,8 +299,9 @@ export default function QrCameraScannerModal({ open, onClose, onDetected }: QrCa
           />
         )}
         {cameraError && (
-          <div style={{ padding: 24, textAlign: 'center' }}>
-            {renderPhotoCaptureButton('Открыть камеру телефона (фото QR)', true)}
+          <div style={{ padding: 24, textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+            {renderPhotoCaptureButton('Открыть камеру телефона (фото QR)', true, true)}
+            {renderPhotoCaptureButton('Выбрать фото из галереи / файла', false, false)}
           </div>
         )}
       </div>
