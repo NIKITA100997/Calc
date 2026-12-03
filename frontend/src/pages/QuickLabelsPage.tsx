@@ -29,6 +29,7 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import type { RcFile } from 'antd/es/upload'
 import {
+  CameraOutlined,
   CheckCircleOutlined,
   DeleteOutlined,
   DownloadOutlined,
@@ -45,6 +46,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
+import QrCameraScannerModal from '../components/QrCameraScannerModal'
 
 type LabelFields = {
   order_num: string
@@ -482,6 +484,7 @@ export default function QuickLabelsPage() {
   const [assemblySearch, setAssemblySearch] = useState('')
   const [lastPrintedInfo, setLastPrintedInfo] = useState<{ item: any; imageUrl: string } | null>(null)
   const [duplicateWarningItem, setDuplicateWarningItem] = useState<any | null>(null)
+  const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false)
   const scanInputRef = useRef<any>(null)
 
   const loadAssemblyBatches = useCallback(async () => {
@@ -1372,6 +1375,13 @@ export default function QuickLabelsPage() {
                         >
                           Печать
                         </Button>
+                        <Button
+                          size="large"
+                          icon={<CameraOutlined />}
+                          onClick={() => setIsCameraScannerOpen(true)}
+                        >
+                          Камера
+                        </Button>
                       </Space.Compact>
                     </Col>
                     <Col xs={24} md={10}>
@@ -1580,6 +1590,14 @@ export default function QuickLabelsPage() {
             ),
           },
         ]}
+      />
+      <QrCameraScannerModal
+        open={isCameraScannerOpen}
+        onClose={() => setIsCameraScannerOpen(false)}
+        onDetected={(code) => {
+          setScanInput(code)
+          void handleScanPrint(code)
+        }}
       />
     </div>
   )
