@@ -35,6 +35,7 @@ import {
   SwapOutlined,
 } from '@ant-design/icons'
 import { api } from '../api' 
+import { clearSavedAdminSession, saveAdminSessionForImpersonation } from '../impersonation'
 import {
   authApi,
   doorPricesApi,
@@ -69,8 +70,9 @@ const DOOR_TYPE_OPTIONS = [
 
 export default function AdminPage() {
   const currentUser = getCurrentUser()
-  const userRole = currentUser?.role || 'manager'
-  const canManageUsers = !!currentUser?.platform_admin || userRole === 'admin' || userRole === 'director' || !!currentUser?.permissions?.manage_users
+  // User accounts and global role definitions are platform-wide; company admin
+  // roles must not see controls that the API correctly reserves for platform admins.
+  const canManageUsers = !!currentUser?.platform_admin
 
   const [loading, setLoading] = useState(false)
   const [activeTab, setActiveTab] = useState(canManageUsers ? 'users' : 'prices')
@@ -236,6 +238,7 @@ export default function AdminPage() {
 
   const handleImpersonate = async (user: User) => {
     try {
+      saveAdminSessionForImpersonation()
       const res = await authApi.impersonateUser(user.id)
       localStorage.setItem('calc_dev_token', res.access_token)
       localStorage.setItem('calc_dev_user', JSON.stringify(res.user))
@@ -244,6 +247,7 @@ export default function AdminPage() {
         window.location.href = '/orders'
       }, 700)
     } catch (err: any) {
+      clearSavedAdminSession()
       message.error('Ошибка переключения: ' + (err.response?.data?.detail || err.message))
     }
   }

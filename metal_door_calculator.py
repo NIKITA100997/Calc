@@ -1863,10 +1863,13 @@ def calculate_cost(params):
     steel = calculate_steel_cost(params)
     articles = {}
     inner_steel_used = inner_steel_needed(params)
+    leaf_sheets = steel['leaf']['sheets_needed']
+    leaf_has_inner_display = inner_steel_used and steel['leaf'].get('inner_area_per_door_m2', 0) > 0
+    leaf_sheets_display = f"{leaf_sheets}нар.+{leaf_sheets}вн." if leaf_has_inner_display else str(leaf_sheets)
     articles['Металл (раскрой партией)'] = {
         'sum': steel['total'],
         'unit': f"партия {max(params.get('batch_qty', 1), 1)} шт, "
-                f"{steel['leaf']['sheets_needed']}+{steel['box']['sheets_needed']}+{steel['other']['sheets_needed']} листов"
+                f"{leaf_sheets_display}+{steel['box']['sheets_needed']}+{steel['other']['sheets_needed']} листов"
                 + ('' if inner_steel_used else ' (без внутреннего листа полотна — неметаллическая отделка)')
     }
     for extra_name, extra_cost, extra_note in _box_dimension_extra_steel_cost(params):

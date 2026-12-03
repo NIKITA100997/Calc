@@ -164,7 +164,7 @@ export default function QuickLabelsPage() {
   const canExport = (() => {
     try {
       const user = JSON.parse(localStorage.getItem('calc_dev_user') || '{}')
-      return !!user?.companies?.find((company: { code: string }) => company.code === 'fire_doors')?.permissions?.['documents.export']
+      return !!user?.platform_admin || !!user?.companies?.find((company: { code: string }) => company.code === 'fire_doors')?.permissions?.['documents.export']
     } catch {
       return false
     }

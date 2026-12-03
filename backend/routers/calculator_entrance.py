@@ -5,6 +5,7 @@ import threading
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 import database as db
@@ -84,6 +85,23 @@ def _cladding_catalog():
             "colors": series.get("colors", []), "models": models,
         }
     return result
+
+
+@router.get("/interior-model-photo/{series_key}/{model_id}")
+def get_interior_model_photo(
+    series_key: str,
+    model_id: str,
+    user: dict = Depends(_require_entrance_permission("calculator.entrance.view")),
+):
+    """Serve a catalog photo only for a known company-visible interior model."""
+    series = interior_calc.get_series(series_key)
+    model = interior_calc.get_model(series_key, model_id) if series else None
+    if not model:
+        raise HTTPException(status_code=404, detail="Модель не найдена")
+    photo_path = interior_calc.get_model_photo(series_key, model_id)
+    if not photo_path:
+        raise HTTPException(status_code=404, detail="Для этой модели фото не найдено")
+    return FileResponse(photo_path, headers={"Cache-Control": "private, max-age=3600"})
 
 
 def _set_cladding_cost(params):
@@ -285,8 +303,12 @@ def get_schema(user: dict = Depends(_require_entrance_permission("calculator.ent
             interior_calc.apply_price_overrides(interior_overrides)
             interior_calc.apply_label_overrides(interior_labels)
             registry = calc.get_price_registry()
+            permissions = user.get("active_company", {}).get("permissions", {})
             return {
-                "can_manage_prices": bool(user.get("active_company", {}).get("permissions", {}).get("prices.edit")),
+                "can_calculate": bool(permissions.get("calculator.entrance.calculate")),
+                "can_view_history": bool(permissions.get("history.view")),
+                "can_view_prices": bool(permissions.get("prices.view")),
+                "can_manage_prices": bool(permissions.get("prices.edit")),
                 "door_types": calc.DOOR_TYPES,
                 "steel_thickness_options": calc.STEEL_THICKNESS_OPTIONS,
         "leaf_thickness_options_by_type": calc.LEAF_THICKNESS_OPTIONS_BY_TYPE,

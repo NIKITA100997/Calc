@@ -171,6 +171,12 @@ const TEMPLATES = [
 export default function DoorSchemeEditorPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
+  const currentUser = (() => {
+    try { return JSON.parse(localStorage.getItem('calc_dev_user') || '{}') }
+    catch { return {} }
+  })()
+  const firePermissions = currentUser.companies?.find((company: any) => company.code === 'fire_doors')?.permissions || {}
+  const canEditOffsets = !!currentUser.platform_admin || !!firePermissions['settings.edit']
 
   const context = searchParams.get('context') || ''
   const orderIdParam = searchParams.get('order_id')
@@ -236,6 +242,7 @@ export default function DoorSchemeEditorPage() {
   }, [context, searchParams])
 
   const saveOffset = async (key: string, dx: number, dy: number) => {
+    if (!canEditOffsets) return
     const next = { ...offsetsRef.current, [key]: { dx, dy } }
     offsetsRef.current = next
     setCurrentOffsets(next)
@@ -248,6 +255,7 @@ export default function DoorSchemeEditorPage() {
   }
 
   const handleReset = async () => {
+    if (!canEditOffsets) return
     await api.put('/api/door-scheme/offsets', { context, offsets: {} })
     offsetsRef.current = {}
     setCurrentOffsets({})
@@ -314,8 +322,7 @@ export default function DoorSchemeEditorPage() {
         />
 
         {/* Быстрые действия */}
-        <div style={{ marginBottom: 24 }}>
-          <Space>
+        <div className="door-scheme-quick-actions" style={{ marginBottom: 24 }}>
             <Button
               type="primary"
               icon={<FireOutlined />}
@@ -327,7 +334,6 @@ export default function DoorSchemeEditorPage() {
             <Button icon={<ShoppingOutlined />} onClick={() => navigate('/orders')}>
               Перейти к списку заказов
             </Button>
-          </Space>
         </div>
 
         {/* Секция 1: Двери из заказов */}
@@ -490,7 +496,9 @@ export default function DoorSchemeEditorPage() {
               )}
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Перетаскивайте блоки мышью. Коррекции автоматически сохраняются для наряда и паспорта.
+              {canEditOffsets
+                ? 'Перетаскивайте блоки мышью. Коррекции автоматически сохраняются для наряда и паспорта.'
+                : 'Режим просмотра. Для перемещения элементов запросите право «Настройки: редактирование». '}
             </Typography.Text>
           </div>
         </Space>
@@ -528,11 +536,11 @@ export default function DoorSchemeEditorPage() {
             ]}
           />
 
-          <Tooltip title="Сбросить все смещения в стандартное заводское положение">
+          {canEditOffsets && <Tooltip title="Сбросить все смещения в стандартное заводское положение">
             <Button icon={<ReloadOutlined />} onClick={handleReset}>
               Сбросить
             </Button>
-          </Tooltip>
+          </Tooltip>}
         </Space>
       </div>
 
@@ -652,7 +660,7 @@ export default function DoorSchemeEditorPage() {
                     key={key}
                     x={block.cx}
                     y={block.cy}
-                    draggable
+                    draggable={canEditOffsets}
                     dragBoundFunc={dragBoundFunc}
                     onDragEnd={onDragEnd}
                   >

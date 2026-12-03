@@ -246,7 +246,12 @@ export interface StekloRowItem {
   door_id?: number
   position_number?: number
   cost_bd?: any
+  cost_unit?: number | null
+  cost_sum?: number | null
   cost_price?: number
+  price_with_markup?: number | null
+  batch_adjusted?: boolean
+  batch_delta?: number
 }
 
 export interface SheetPlacement {
@@ -296,6 +301,12 @@ export interface CalculateStekloResponse {
     total_sqm: number
   }
   missing: { poz: number; filling: string; cost_note: string }[]
+  batch_summary?: {
+    positions: number
+    cost_before: number
+    cost_after: number
+    savings: number
+  } | null
 }
 
 export const stekloApi = {
@@ -307,8 +318,12 @@ export const stekloApi = {
     const { data } = await api.post('/api/steklo/build-filling', payload)
     return data
   },
-  calculate: async (rows: StekloRowItem[], markupPct: number = 0) => {
-    const { data } = await api.post<CalculateStekloResponse>('/api/steklo/calculate', { rows, markup_pct: markupPct })
+  calculate: async (rows: StekloRowItem[], markupPct: number = 0, combinedBatch: boolean = false) => {
+    const { data } = await api.post<CalculateStekloResponse>('/api/steklo/calculate', {
+      rows,
+      markup_pct: markupPct,
+      combined_batch: combinedBatch,
+    })
     return data
   },
   getPendingOrders: async () => {
@@ -339,8 +354,12 @@ export const stekloApi = {
     const { data } = await api.post('/api/steklo/settings', { overrides })
     return data
   },
-  downloadReportXlsx: async (rows: StekloRowItem[], markupPct: number = 0) => {
-    const response = await api.post('/api/steklo/export/report-xlsx', { rows, markup_pct: markupPct }, { responseType: 'blob' })
+  downloadReportXlsx: async (rows: StekloRowItem[], markupPct: number = 0, combinedBatch: boolean = false) => {
+    const response = await api.post('/api/steklo/export/report-xlsx', {
+      rows,
+      markup_pct: markupPct,
+      combined_batch: combinedBatch,
+    }, { responseType: 'blob' })
     return response.data
   },
   downloadMaterialsXlsx: async (rows: StekloRowItem[], markupPct: number = 0) => {
@@ -505,6 +524,9 @@ export interface DoorPricesCatalog {
 }
 
 export interface EntranceCalculatorSchema {
+  can_calculate?: boolean
+  can_view_history?: boolean
+  can_view_prices?: boolean
   can_manage_prices?: boolean
   door_types: Record<string, string>
   steel_thickness_options: number[]
@@ -586,6 +608,10 @@ export interface EntranceCalculationResponse {
 export const entranceCalculatorApi = {
   getSchema: async () => {
     const { data } = await api.get<EntranceCalculatorSchema>('/api/calc/entrance/schema')
+    return data
+  },
+  getInteriorModelPhoto: async (series: string, modelId: string) => {
+    const { data } = await api.get<Blob>(`/api/calc/entrance/interior-model-photo/${encodeURIComponent(series)}/${encodeURIComponent(modelId)}`, { responseType: 'blob' })
     return data
   },
   calculate: async (params: Record<string, unknown>) => {

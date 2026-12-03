@@ -72,6 +72,16 @@ function getMonday(d: Date): Date {
 const DAY_NAMES = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
 
 export default function ProductionPlanningPage() {
+  const firePermissions = (() => {
+    try {
+      const user = JSON.parse(localStorage.getItem('calc_dev_user') || '{}')
+      return user.companies?.find((company: any) => company.code === 'fire_doors')?.permissions || {}
+    } catch { return {} }
+  })()
+  const isPlatformAdmin = (() => { try { return !!JSON.parse(localStorage.getItem('calc_dev_user') || '{}').platform_admin } catch { return false } })()
+  const canEditSchedule = isPlatformAdmin || !!firePermissions['orders.edit']
+  const canManageCapacity = isPlatformAdmin || !!firePermissions['production.manage']
+  const canExportDocuments = isPlatformAdmin || !!firePermissions['documents.export']
   const [currentMonday, setCurrentMonday] = useState<Date>(() => getMonday(new Date()))
   const [daysCount, setDaysCount] = useState<number>(5) // 5 рабочих дней (Пн-Пт)
   const [loading, setLoading] = useState(false)
@@ -202,7 +212,7 @@ export default function ProductionPlanningPage() {
     e.preventDefault()
     setActiveDropDate(null)
 
-    if (!draggedItem) return
+    if (!canEditSchedule || !draggedItem) return
 
     const dStats = dayStats[targetDate]
     const currentTotal = dStats ? dStats.total : 0
@@ -245,6 +255,7 @@ export default function ProductionPlanningPage() {
 
   // Удаление запланированной строчки
   const handleDeleteSchedule = async (scheduleId: number) => {
+    if (!canEditSchedule) return
     try {
       const res = await api.delete(`/api/planning/schedule/${scheduleId}`)
       if (res.data.ok) {
@@ -258,7 +269,7 @@ export default function ProductionPlanningPage() {
 
   // Сохранение отредактированного количества
   const handleSaveEditSchedule = async () => {
-    if (!editingSchedule) return
+    if (!canEditSchedule || !editingSchedule) return
     try {
       const res = await api.put(`/api/planning/schedule/${editingSchedule.schedule_id}`, {
         quantity: editQty,
@@ -276,7 +287,7 @@ export default function ProductionPlanningPage() {
 
   // Сохранение лимита мощности дня
   const handleSaveDayCapacity = async () => {
-    if (!dayCapacityModal) return
+    if (!canManageCapacity || !dayCapacityModal) return
     try {
       const res = await api.post('/api/planning/capacity', {
         date: dayCapacityModal.date,
@@ -294,6 +305,7 @@ export default function ProductionPlanningPage() {
 
   // Экспорт в Excel
   const handleExportExcel = () => {
+    if (!canExportDocuments) return
     window.open(`/api/planning/export-excel?start_date=${startDate}&end_date=${endDate}`, '_blank')
   }
 
@@ -313,10 +325,10 @@ export default function ProductionPlanningPage() {
   }, [unassignedItems, searchFilter])
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#f1f5f9', overflow: 'hidden' }}>
+    <div className="production-planning-page" style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#f1f5f9', overflow: 'hidden' }}>
 
       {/* 1. ВЕРХНЯЯ ПАНЕЛЬ УПРАВЛЕНИЯ ПЛАНИРОВЩИКОМ */}
-      <div style={{
+      <div className="production-planning-toolbar" style={{
         background: '#ffffff',
         borderBottom: '1px solid #e2e8f0',
         padding: '10px 16px',
@@ -371,24 +383,24 @@ export default function ProductionPlanningPage() {
             <span style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{defaultCapacity} шт</span>
           </div>
 
-          <Button
+          {canExportDocuments && <Button
             type="primary"
             icon={<DownloadOutlined />}
             onClick={handleExportExcel}
             style={{ background: '#16a34a', borderColor: '#16a34a' }}
           >
             Скачать Excel (Планировщик.xlsx)
-          </Button>
+          </Button>}
 
           <Button icon={<ReloadOutlined />} onClick={loadData} loading={loading} title="Обновить" />
         </div>
       </div>
 
       {/* 2. ДВУХКОЛОНОЧНЫЙ РАБОЧИЙ ЭКРАН (КАЛЕНДАРЬ СЛЕВА + ОЧЕРЕДЬ СПРАВА) */}
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+      <div className="production-planning-workspace" style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
 
         {/* ЛЕВАЯ ЧАСТЬ (73%): СЕТКА КАЛЕНДАРЯ ПО ДНЯМ */}
-        <div style={{
+        <div className="production-planning-calendar-pane" style={{
           flex: '0 0 73%',
           width: '73%',
           maxWidth: '73%',
@@ -404,7 +416,7 @@ export default function ProductionPlanningPage() {
               <Spin size="large" tip="Загрузка производственного плана..." />
             </div>
           ) : (
-            <div style={{
+            <div className="production-planning-calendar-grid" style={{
               display: 'grid',
               gridTemplateColumns: `repeat(${daysCount}, 1fr)`,
               gap: 8,
@@ -423,9 +435,9 @@ export default function ProductionPlanningPage() {
                 return (
                   <div
                     key={dateStr}
-                    onDragOver={(e) => handleDragOver(e, dateStr)}
+                    onDragOver={(e) => canEditSchedule && handleDragOver(e, dateStr)}
                     onDragLeave={handleDragLeave}
-                    onDrop={(e) => handleDrop(e, dateStr)}
+                    onDrop={(e) => canEditSchedule && handleDrop(e, dateStr)}
                     style={{
                       background: isDropTarget ? '#eff6ff' : '#ffffff',
                       border: isDropTarget ? '2px dashed #2563eb' : '1px solid #cbd5e1',
@@ -449,14 +461,14 @@ export default function ProductionPlanningPage() {
                             {dt.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })} {dayName}
                           </div>
                         </div>
-                        <Tooltip title="Настроить лимит на этот день">
+                        {canManageCapacity && <Tooltip title="Настроить лимит на этот день">
                           <Button
                             size="small"
                             type="text"
                             icon={<SettingOutlined style={{ fontSize: 11, color: '#94a3b8' }} />}
                             onClick={() => setDayCapacityModal({ date: dateStr, capacity: stats.capacity })}
                           />
-                        </Tooltip>
+                        </Tooltip>}
                       </div>
 
                       {/* Индикатор загрузки дня */}
@@ -498,7 +510,7 @@ export default function ProductionPlanningPage() {
                           textAlign: 'center',
                           padding: 10,
                         }}>
-                          Перетащите заказ сюда
+                          {canEditSchedule ? 'Перетащите заказ сюда' : 'Нет доступа к изменению графика'}
                         </div>
                       ) : (
                         stats.items.map((item) => (
@@ -530,7 +542,7 @@ export default function ProductionPlanningPage() {
                                   title="Открыть карту наряда"
                                   style={{ width: 18, height: 18, minWidth: 18, padding: 0 }}
                                 />
-                                <Button
+                                {canEditSchedule && <Button
                                   size="small"
                                   type="text"
                                   danger
@@ -538,7 +550,7 @@ export default function ProductionPlanningPage() {
                                   onClick={() => handleDeleteSchedule(item.schedule_id)}
                                   title="Удалить из дня (вернуть в пул)"
                                   style={{ width: 18, height: 18, minWidth: 18, padding: 0 }}
-                                />
+                                />}
                               </div>
                             </div>
 
@@ -563,7 +575,7 @@ export default function ProductionPlanningPage() {
                               <span style={{ fontSize: 10, color: '#94a3b8' }}>
                                 всего: {item.item_total_quantity}
                               </span>
-                              <Button
+                              {canEditSchedule && <Button
                                 size="small"
                                 type="link"
                                 icon={<EditOutlined style={{ fontSize: 11 }} />}
@@ -574,7 +586,7 @@ export default function ProductionPlanningPage() {
                                 }}
                                 style={{ padding: 0, height: 16 }}
                                 title="Изменить количество"
-                              />
+                              />}
                             </div>
 
                             {/* Теги RAL и Остекление */}
@@ -630,7 +642,7 @@ export default function ProductionPlanningPage() {
         </div>
 
         {/* ПРАВАЯ ЧАСТЬ (27%): ПУЛ НЕРАСПРЕДЕЛЁННЫХ ЗАКАЗОВ В ПРОИЗВОДСТВЕ */}
-        <div style={{
+        <div className="production-planning-queue" style={{
           flex: '0 0 27%',
           width: '27%',
           maxWidth: '27%',
@@ -661,7 +673,7 @@ export default function ProductionPlanningPage() {
           </div>
 
           {/* Список карточек для перетаскивания */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="production-planning-queue-list" style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
             {filteredUnassigned.length === 0 ? (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -679,7 +691,7 @@ export default function ProductionPlanningPage() {
                 return (
                   <div
                     key={item.order_item_id}
-                    draggable
+                    draggable={canEditSchedule}
                     onDragStart={(e) => handleDragStart(e, item)}
                     style={{
                       background: '#f8fafc',
@@ -805,6 +817,7 @@ export default function ProductionPlanningPage() {
         open={!!dayCapacityModal}
         onCancel={() => setDayCapacityModal(null)}
         onOk={handleSaveDayCapacity}
+        okButtonProps={{ disabled: !canManageCapacity }}
         okText="Применить"
         cancelText="Отмена"
       >
@@ -836,6 +849,7 @@ export default function ProductionPlanningPage() {
         onClose={() => setNaryadModalData({ open: false, order: null })}
         order={naryadModalData.order}
         initialItemId={naryadModalData.itemId}
+        canExportDocuments={canExportDocuments}
       />
     </div>
   )

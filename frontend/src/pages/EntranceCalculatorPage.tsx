@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Col, Collapse, Descriptions, Divider, Form, Input, InputNumber, Modal, Row, Select, Space, Spin, Statistic, Steps, Switch, Table, Typography, message } from 'antd'
+import { Alert, Button, Card, Checkbox, Col, Collapse, Descriptions, Divider, Form, Image, Input, InputNumber, Modal, Row, Select, Space, Spin, Statistic, Steps, Switch, Table, Typography, message } from 'antd'
 import { CalculatorOutlined, HistoryOutlined, ReloadOutlined, SaveOutlined, SettingOutlined } from '@ant-design/icons'
 import { entranceCalculatorApi, type EntranceCalculatorSchema } from '../api'
 import DoorPanelLayoutEditor from '../components/DoorPanelLayoutEditor'
@@ -28,6 +28,7 @@ export default function EntranceCalculatorPage() {
   const [priceGroup, setPriceGroup] = useState<string>()
   const [savingPriceKey, setSavingPriceKey] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
+  const [claddingPhotoUrl, setCladdingPhotoUrl] = useState<string | null>(null)
   const doorType = Form.useWatch('door_type', form)
   const fillType = Form.useWatch('fill_type', form)
   const outerFinishKind = Form.useWatch('outer_finish_kind', form) || 'metal'
@@ -87,6 +88,26 @@ export default function EntranceCalculatorPage() {
   }, [form])
 
   useEffect(() => {
+    let objectUrl: string | null = null
+    let cancelled = false
+    setCladdingPhotoUrl(null)
+    if (innerFinishKind !== 'interior' || !claddingModelId || !schema?.interior_cladding[claddingSeries]) {
+      return () => { cancelled = true }
+    }
+    entranceCalculatorApi.getInteriorModelPhoto(claddingSeries, claddingModelId)
+      .then((blob) => {
+        if (cancelled) return
+        objectUrl = URL.createObjectURL(blob)
+        setCladdingPhotoUrl(objectUrl)
+      })
+      .catch(() => { if (!cancelled) setCladdingPhotoUrl(null) })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [schema, innerFinishKind, claddingSeries, claddingModelId])
+
+  useEffect(() => {
     if (!schema || !doorType) return
     const nextBase = schema.box_dimension_defaults?.[doorType]?.[constructionType]
     if (!nextBase) return
@@ -126,15 +147,18 @@ export default function EntranceCalculatorPage() {
   const calculate = async (values: Record<string, any>) => {
     setCalculating(true)
     setError('')
-    setSubmittedParams(values)
-    setResultStale(false)
     try {
       const response = await entranceCalculatorApi.calculate(values)
       setCalculation(response)
+      setSubmittedParams(values)
+      setResultStale(false)
       if (response.result.blocked) {
         message.info('Для выбранной конфигурации требуется уточнение стоимости.')
       }
     } catch (e: any) {
+      // Не связываем старую сумму с новыми параметрами, если запрос не прошёл.
+      // Сохранение останется заблокированным до успешного пересчёта.
+      if (calculation) setResultStale(true)
       setError(e.response?.data?.detail || 'Не удалось выполнить расчёт.')
     } finally {
       setCalculating(false)
@@ -543,6 +567,11 @@ export default function EntranceCalculatorPage() {
                       }))} />
                     </Form.Item>
                   </Col>
+                  {claddingPhotoUrl && <Col span={24}>
+                    <Card size="small" title="Фото выбранной модели" style={{ maxWidth: 360 }}>
+                      <Image src={claddingPhotoUrl} alt="Фото выбранной модели внутренней облицовки" style={{ width: '100%', maxHeight: 280, objectFit: 'contain' }} />
+                    </Card>
+                  </Col>}
                   {claddingModelId && (schema.interior_cladding[claddingSeries]?.models.find((model) => model.id === claddingModelId)?.variants.length || 0) > 0 && <Col xs={24} md={12}>
                     <Form.Item name="interior_cladding_variant_idx" label="Вариант">
                       <Select options={(schema.interior_cladding[claddingSeries]?.models.find((model) => model.id === claddingModelId)?.variants || []).map((variant, index) => ({ value: index, label: `${variant.label} · ${new Intl.NumberFormat('ru-RU').format(variant.price)} ₽` }))} />
@@ -638,7 +667,7 @@ export default function EntranceCalculatorPage() {
                 <Button disabled={currentStep === 0} onClick={() => setCurrentStep((step) => Math.max(0, step - 1))}>Назад</Button>
                 {currentStep < stepItems.length - 1
                   ? <Button type="primary" onClick={advanceStep}>Далее</Button>
-                  : <Button type="primary" htmlType="submit" icon={<CalculatorOutlined />} loading={calculating}>Рассчитать</Button>}
+                  : <Button type="primary" htmlType="submit" icon={<CalculatorOutlined />} loading={calculating} disabled={!schema?.can_calculate}>Рассчитать</Button>}
               </Space>
             </Form>
           </Card>
@@ -646,6 +675,7 @@ export default function EntranceCalculatorPage() {
 
         <Col xs={24} xl={9}>
           <Card className="entrance-calculator-summary" title="Расчёт и сводка" style={{ minHeight: 300 }}>
+            {schema && !schema.can_calculate && <Alert type="info" showIcon message="Доступен просмотр параметров" description="Для расчёта и сохранения результата попросите администратора компании включить право «Расчёт входных дверей»." style={{ marginBottom: 16 }} />}
             {resultStale && <Alert type="warning" showIcon message="Параметры изменены" description="Показан предыдущий расчёт. Пересчитайте дверь, чтобы обновить цену." style={{ marginBottom: 16 }} />}
             {calculating && <div role="status" aria-live="polite" style={{ textAlign: 'center', padding: 32 }}><Spin tip="Считаем стоимость…" /></div>}
             {!calculating && !calculation && <Alert type="info" showIcon message="Заполните параметры и нажмите «Рассчитать»" />}
@@ -705,15 +735,21 @@ export default function EntranceCalculatorPage() {
               /> }]} />
               <Space style={{ marginTop: 12 }} wrap>
                 <Typography.Text type="secondary">Расчёт выполнен по текущим ценам компании.</Typography.Text>
-                <Button icon={<SaveOutlined />} loading={savingHistory} onClick={saveHistory}>Сохранить расчёт</Button>
+                {schema.can_calculate && <Button
+                  icon={<SaveOutlined />}
+                  loading={savingHistory}
+                  disabled={resultStale}
+                  title={resultStale ? 'Сначала пересчитайте параметры и проверьте актуальную цену' : undefined}
+                  onClick={saveHistory}
+                >Сохранить расчёт</Button>}
               </Space>
             </>}
           </Card>
         </Col>
       </Row>
       <Space style={{ marginTop: 12 }} wrap>
-        <Button icon={<HistoryOutlined />} onClick={openHistory}>История расчётов</Button>
-        {schema.can_manage_prices && <Button icon={<SettingOutlined />} onClick={openPriceManager}>Прайс калькулятора</Button>}
+        {schema.can_view_history && <Button icon={<HistoryOutlined />} onClick={openHistory}>История расчётов</Button>}
+        {schema.can_view_prices && <Button icon={<SettingOutlined />} onClick={openPriceManager}>Прайс калькулятора{schema.can_manage_prices ? '' : ' · просмотр'}</Button>}
       </Space>
       <Modal title="История расчётов входных дверей" open={historyOpen} onCancel={() => setHistoryOpen(false)} footer={null} width={920}>
         <Table
@@ -755,11 +791,11 @@ export default function EntranceCalculatorPage() {
           columns={[
             { title: 'Позиция', dataIndex: 'label', key: 'label', width: 260 },
             { title: 'Группа', dataIndex: 'group', key: 'group', width: 230 },
-            { title: 'Цена', key: 'value', width: 170, render: (_, row) => <InputNumber min={0} max={1_000_000_000} precision={2} value={priceDrafts[row.key] ?? row.value} onChange={(value) => setPriceDrafts((drafts) => ({ ...drafts, [row.key]: Number(value ?? 0) }))} style={{ width: '100%' }} /> },
+            { title: 'Цена', key: 'value', width: 170, render: (_, row) => <InputNumber disabled={!schema.can_manage_prices} min={0} max={1_000_000_000} precision={2} value={priceDrafts[row.key] ?? row.value} onChange={(value) => setPriceDrafts((drafts) => ({ ...drafts, [row.key]: Number(value ?? 0) }))} style={{ width: '100%' }} /> },
             { title: 'Ед.', dataIndex: 'unit', key: 'unit', width: 95 },
             { title: '', key: 'actions', width: 175, render: (_, row) => <Space>
-              <Button size="small" type="primary" loading={savingPriceKey === row.key} disabled={priceDrafts[row.key] == null || priceDrafts[row.key] === row.value} onClick={() => savePrice(row.key)}>Сохранить</Button>
-              {row.is_override && <Button size="small" loading={savingPriceKey === row.key} onClick={() => resetPrice(row.key)}>Сбросить</Button>}
+              {schema.can_manage_prices && <Button size="small" type="primary" loading={savingPriceKey === row.key} disabled={priceDrafts[row.key] == null || priceDrafts[row.key] === row.value} onClick={() => savePrice(row.key)}>Сохранить</Button>}
+              {schema.can_manage_prices && row.is_override && <Button size="small" loading={savingPriceKey === row.key} onClick={() => resetPrice(row.key)}>Сбросить</Button>}
             </Space> },
           ]}
         />

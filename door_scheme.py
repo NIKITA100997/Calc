@@ -589,7 +589,7 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
     place_chain('secondary', secondary_blocks, bumper_top_secondary)
 
     # --- петли ---
-    hinge_count_working = (2 if width <= 960 and height <= 2100 else 3) + calc_params.get('extra_hinges', 0)
+    hinge_count_working = (calc.get_hinges_1p_count(width, height) if panels == 1 else 3) + calc_params.get('extra_hinges', 0)
     hinge_side_working = p['opening_side']  # 'right' -> петли справа, 'left' -> петли слева
 
     def _draw_hinges(leaf_key, leaf_box, hinge_side, count):
@@ -667,7 +667,19 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
             d.line([bx1, by1 + 1, bx1, by1 + 7], fill=DIM, width=1)
             d.text((cx - tw / 2, by1 + 7), label_w, fill=DIM, font=font_insert)
             label_h = f'{height_mm} мм'
-            d.text((bx1 + 7, cy - 8), label_h, fill=DIM, font=font_insert)
+            # Вертикальный размер вставки оформляем размерной линией с
+            # засечками, как у габарита двери. Ранее справа выводилась только
+            # подпись, поэтому высота не читалась как размер по периметру.
+            dim_x_insert = bx1 + 4
+            d.line([dim_x_insert, by0, dim_x_insert, by1], fill=DIM, width=1)
+            d.line([dim_x_insert - 3, by0, dim_x_insert + 3, by0], fill=DIM, width=1)
+            d.line([dim_x_insert - 3, by1, dim_x_insert + 3, by1], fill=DIM, width=1)
+            label_h_w = int(d.textlength(label_h, font=font_insert) + 8)
+            label_h_h = 24
+            label_h_img = Image.new("RGBA", (label_h_w, label_h_h), (255, 255, 255, 0))
+            ImageDraw.Draw(label_h_img).text((4, 3), label_h, fill=DIM, font=font_insert)
+            label_h_img = label_h_img.rotate(90, expand=True)
+            img.paste(label_h_img, (int(dim_x_insert + 5), int(cy - label_h_img.height / 2)), label_h_img)
 
     # --- размеры двери ---
     dim_y = y1 + 32

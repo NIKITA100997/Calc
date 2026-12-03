@@ -31,8 +31,14 @@ import pasport_generator as pg
 import label_generator as lg
 from backend.auth import get_current_user, get_fire_company_user, get_optional_user
 from backend.services import materials_summary as ms
+from backend.naryad_glazing import validate_glazing_position
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+
+class NaryadPositionsIn(BaseModel):
+    settings: Optional[Dict[str, Any]] = None
+    settings_by_item_id: Optional[Dict[str, Dict[str, Any]]] = None
 
 STAGE_TRANSITIONS = {
     "new": {"kp_sent", "cancelled"},
@@ -742,8 +748,8 @@ def download_order_kp_excel(order_id: int):
     )
 
 
-@router.get("/{order_id}/package-zip")
-def download_order_documents_package(order_id: int):
+@router.api_route("/{order_id}/package-zip", methods=["GET", "POST"])
+def download_order_documents_package(order_id: int, payload: Optional[NaryadPositionsIn] = None):
     """
     Генерирует и скачивает единым ZIP-архивом полный комплект документов на заказ:
     - Сводное КП (Excel)
@@ -765,6 +771,12 @@ def download_order_documents_package(order_id: int):
             it_dict["params"] = json.loads(it_dict.get("params_json") or "{}")
         except Exception:
             it_dict["params"] = {}
+        if payload and payload.settings_by_item_id:
+            it_dict["params"].update(payload.settings_by_item_id.get(str(it_dict.get("id")), {}))
+        try:
+            validate_glazing_position(it_dict["params"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Позиция {it_dict.get('item_number', '?')}: {exc}")
         items.append(it_dict)
 
     total_doors = sum(it.get("quantity", 1) for it in items)
@@ -873,8 +885,8 @@ def download_order_documents_package(order_id: int):
     )
 
 
-@router.get("/{order_id}/naryads-zip")
-def download_order_naryads_zip(order_id: int):
+@router.api_route("/{order_id}/naryads-zip", methods=["GET", "POST"])
+def download_order_naryads_zip(order_id: int, payload: Optional[NaryadPositionsIn] = None):
     """Скачивает ZIP-архив со всеми нарядами на производство заказа."""
     order = db.get_order(order_id)
     if not order:
@@ -890,6 +902,13 @@ def download_order_naryads_zip(order_id: int):
             it_dict["params"] = json.loads(it_dict.get("params_json") or "{}")
         except Exception:
             it_dict["params"] = {}
+        if payload and payload.settings_by_item_id:
+            settings = payload.settings_by_item_id.get(str(it_dict.get("id")), {})
+            it_dict["params"].update(settings)
+        try:
+            validate_glazing_position(it_dict["params"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Позиция {it_dict.get('item_number', '?')}: {exc}")
         items.append(it_dict)
 
     total_doors = sum(it.get("quantity", 1) for it in items)
@@ -1005,8 +1024,8 @@ def download_order_pasports_zip(order_id: int):
         headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(zip_name)}"}
     )
 
-@router.get("/{order_id}/items/{item_id}/naryad-excel")
-def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Query(1, ge=1)):
+@router.api_route("/{order_id}/items/{item_id}/naryad-excel", methods=["GET", "POST"])
+def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Query(1, ge=1), payload: Optional[NaryadPositionsIn] = None):
     """Скачивает Excel-наряд для конкретной двери позиции заказа."""
     order = db.get_order(order_id)
     if not order:
@@ -1030,6 +1049,12 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
         params = json.loads(target_item.get("params_json") or "{}")
     except Exception:
         params = {}
+    if payload and payload.settings:
+        params.update(payload.settings)
+    try:
+        validate_glazing_position(params)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
     qty = target_item.get("quantity", 1)
     d_idx = min(door_index, qty)

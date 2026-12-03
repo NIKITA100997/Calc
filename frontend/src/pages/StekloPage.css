@@ -1,0 +1,368 @@
+.steklo-page {
+  --steklo-space: 16px;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  color: #1f2937;
+}
+
+/* Страница стеклопакетов использует собственные скроллируемые контейнеры
+   таблиц. Не даём их ширине сдвигать весь рабочий экран по горизонтали. */
+.app-main-content:has(.steklo-page) {
+  overflow-x: hidden;
+}
+
+.steklo-page .ant-tabs-content-holder,
+.steklo-page .ant-tabs-content,
+.steklo-page .ant-tabs-tabpane {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.steklo-page .ant-table-wrapper {
+  max-width: 100%;
+}
+
+.steklo-page > .ant-typography-secondary {
+  max-width: 920px;
+}
+
+.steklo-page .ant-tabs-nav {
+  margin-bottom: 16px;
+}
+
+.steklo-page .ant-card {
+  border-color: #e5eaf0;
+}
+
+.steklo-page .ant-card-head-title {
+  font-weight: 650;
+}
+
+.steklo-constructor-card .ant-card-body {
+  padding: 16px;
+}
+
+.steklo-field-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.steklo-formula-preview {
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #f5f9ff;
+}
+
+.steklo-formula-preview .ant-tag {
+  margin-inline-end: 0;
+  padding: 5px 12px;
+  font-size: 15px;
+  font-weight: 650;
+  white-space: normal;
+}
+
+.steklo-composition-flow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.steklo-composition-step {
+  display: contents;
+}
+
+.steklo-composition-step:last-child .steklo-layer-card {
+  grid-column: 1 / -1;
+}
+
+.steklo-layer-card,
+.steklo-spacer-card {
+  height: 100%;
+  background: #fff;
+}
+
+.steklo-layer-card .ant-card-head,
+.steklo-spacer-card .ant-card-head {
+  min-height: 42px;
+  padding-inline: 14px;
+  background: #f8fafc;
+}
+
+.steklo-layer-card .ant-card-head-title,
+.steklo-spacer-card .ant-card-head-title {
+  padding-block: 10px;
+  font-size: 14px;
+}
+
+.steklo-layer-card .ant-card-body,
+.steklo-spacer-card .ant-card-body {
+  padding: 10px 12px;
+}
+
+.steklo-field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.steklo-field-group {
+  display: grid;
+  grid-template-columns: minmax(92px, 0.34fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.steklo-field-group label,
+.steklo-field-stack > label {
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.steklo-layer-card .ant-checkbox-wrapper {
+  grid-column: 1 / -1;
+}
+
+.steklo-page .ant-card-head {
+  min-width: 0;
+}
+
+.steklo-sales-order-card .ant-card-body,
+.steklo-batch-card .ant-card-body,
+.steklo-queue-card .ant-card-body {
+  min-width: 0;
+}
+
+.steklo-sales-order-card .ant-table-container,
+.steklo-batch-card .ant-table-container,
+.steklo-queue-card .ant-table-container {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.steklo-field-stack .ant-checkbox-wrapper {
+  margin-top: 2px;
+}
+
+.steklo-composition-actions {
+  margin-top: 14px;
+}
+
+.steklo-size-row {
+  align-items: end;
+}
+
+.steklo-area-preview {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+}
+
+.steklo-production-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.steklo-queue-card { order: 1; }
+.steklo-batch-card { order: 2; }
+.steklo-production-summary { order: 3; }
+.steklo-production-layout > .ant-alert { order: 3; }
+
+.steklo-production-summary {
+  border-color: #dbeafe !important;
+  background: #f8fbff;
+}
+
+.steklo-batch-mode-card {
+  border-color: #c7d2fe !important;
+  background: #f8faff;
+}
+
+.steklo-batch-mode-hint {
+  display: block;
+  margin-top: 6px;
+  margin-left: 24px;
+}
+
+.steklo-production-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.steklo-empty-batch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px;
+}
+
+.steklo-queue-order-preview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.steklo-queue-order-item {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #e5eaf0;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.steklo-queue-order-item-heading,
+.steklo-queue-order-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.steklo-queue-order-item-meta {
+  margin-top: 6px;
+  color: #475569;
+  font-size: 13px;
+}
+
+.steklo-settings-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.steklo-settings-toolbar {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid #e5eaf0;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 96%);
+  box-shadow: 0 2px 8px rgb(15 23 42 / 6%);
+}
+
+.steklo-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.steklo-sales-order-card .ant-card-extra .ant-space {
+  flex-wrap: wrap;
+}
+
+.steklo-history-search {
+  width: min(260px, 100%) !important;
+}
+
+@media (max-width: 1200px) {
+  .steklo-request-card .ant-card-head {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    padding-block: 10px;
+  }
+
+  .steklo-request-card .ant-card-head-wrapper {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .steklo-request-card .ant-card-head-title,
+  .steklo-request-card .ant-card-extra {
+    flex: 1 1 100%;
+    max-width: 100%;
+    margin-inline-start: 0;
+    white-space: normal;
+  }
+
+  .steklo-request-card .ant-card-extra .ant-btn {
+    max-width: 100%;
+    white-space: normal;
+    height: auto;
+    min-height: 32px;
+  }
+}
+
+@media (max-width: 767px) {
+  .steklo-queue-order-preview {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: 0;
+  }
+  .steklo-page {
+    padding: 12px !important;
+  }
+
+  .steklo-page .ant-tabs-nav-list {
+    gap: 4px;
+  }
+
+  .steklo-page .ant-tabs-tab {
+    margin-inline-start: 0 !important;
+    padding: 8px 10px;
+  }
+
+  .steklo-constructor-card .ant-card-body {
+    padding: 14px;
+  }
+
+  .steklo-composition-step {
+    display: contents;
+  }
+
+  .steklo-composition-flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .steklo-composition-step:last-child .steklo-layer-card {
+    grid-column: auto;
+  }
+
+  .steklo-field-group {
+    grid-template-columns: minmax(84px, 0.36fr) minmax(0, 1fr);
+  }
+
+  .steklo-page .ant-card-extra {
+    max-width: 100%;
+    margin-inline-start: 8px;
+    white-space: normal;
+  }
+
+  .steklo-production-actions > .ant-btn {
+    flex: 1 1 100%;
+  }
+
+  .steklo-settings-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .steklo-settings-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .steklo-settings-actions .ant-input-search,
+  .steklo-settings-actions .ant-btn {
+    width: 100% !important;
+  }
+}

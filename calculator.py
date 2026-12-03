@@ -1077,7 +1077,7 @@ def calculate_cost(params, custom_hardware=None):
     # на основную и на доп. створку, лист «Блок X-4-3» файла Калькулятор.xlsx).
     # Ключи glazing2_* отсутствуют в старых записях -> .get(..., 'none') = поведение
     # не меняется (одна створка, как раньше).
-    def _glaze_one(g_type, g_width, g_height, g_qty, g_area, g_frame, g_extra_frame='none'):
+    def _glaze_one(g_type, g_width, g_height, g_qty, g_area, g_frame, g_extra_frame='none', included_frame_available=True):
         """(стоимость, glass_order_info|None) для одного проёма остекления."""
         if not g_type or g_type == 'none':
             return 0, None
@@ -1098,7 +1098,11 @@ def calculate_cost(params, custom_hardware=None):
         else:
             cost = price_per_unit * (g_qty or 1)
         if g_frame and g_frame != 'none':
-            cost += FRAMES.get(g_frame, 0)
+            # Одна объемная рамка без цинка входит в базовую цену остекления.
+            # Выбор другой рамки заменяет комплектную и оплачивается разницей.
+            included_frame_price = FRAMES.get('volume_no_zinc', 0)
+            cost += (max(0, FRAMES.get(g_frame, 0) - included_frame_price)
+                     if included_frame_available else FRAMES.get(g_frame, 0))
         if g_extra_frame and g_extra_frame != 'none':
             cost += FRAMES.get(g_extra_frame, 0)
         return cost, order_info
@@ -1121,7 +1125,8 @@ def calculate_cost(params, custom_hardware=None):
         params.get('glass2_width', 0), params.get('glass2_height', 0),
         params.get('glazing2_qty', 1), params.get('glazing2_area', 0),
         params.get('frame2', 'none'),
-        _ef2)
+        _ef2,
+        included_frame_available=(glazing_type == 'none'))
     glazing_cost += glazing2_cost
     if glazing2_type != 'none':
         glazing_type = (f"{glazing_type} + {glazing2_type}" if glazing_type != 'none'

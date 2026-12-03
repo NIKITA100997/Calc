@@ -16,8 +16,10 @@ import {
   CalendarOutlined,
   DollarOutlined,
   RocketOutlined,
+  RollbackOutlined,
 } from '@ant-design/icons'
 import { authApi, type User } from './api'
+import { clearSavedAdminSession, hasSavedAdminSession, restoreAdminSession, saveAdminSessionForImpersonation } from './impersonation'
 
 const ProductionPlanningPage = lazy(() => import('./pages/ProductionPlanningPage'))
 const ProductionMonitorPage = lazy(() => import('./pages/ProductionMonitorPage'))
@@ -53,12 +55,12 @@ function getFireAccess(user: User | null = getCurrentUser()) {
 }
 
 function hasFirePermission(permission: string, user: User | null = getCurrentUser()) {
-  if (user?.platform_admin || user?.role === 'admin' || user?.role === 'director') return true
+  if (user?.platform_admin) return true
   return !!getFireAccess(user)?.permissions?.[permission]
 }
 
 function hasEntrancePermission(permission: string, user: User | null = getCurrentUser()) {
-  if (user?.platform_admin || user?.role === 'admin' || user?.role === 'director') return true
+  if (user?.platform_admin) return true
   return !!user?.companies?.find((company) => company.code === 'entrance_interior')?.permissions?.[permission]
 }
 
@@ -85,6 +87,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<User | null>(getCurrentUser())
   const [publicUsers, setPublicUsers] = useState<User[]>([])
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [desktopSidebarVisible, setDesktopSidebarVisible] = useState(() => localStorage.getItem('calc_sidebar_hidden') !== '1')
 
   useEffect(() => {
     if (!isAuthed()) return
@@ -136,46 +139,102 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const isManager = userRole === 'manager'
   const isAdminOrDirector = !!currentUser?.platform_admin
 
-  const canEditPrices = currentUser?.platform_admin || userRole === 'admin' || userRole === 'director' || userRole === 'head_sales' || !!currentUser?.permissions?.edit_prices || hasFirePermission('prices.edit', currentUser)
+  const canEditPrices = currentUser?.platform_admin || hasFirePermission('prices.edit', currentUser)
 
-  // Show only modules permitted by the active Fire company membership.
-  let navItems: { path: string; label: string; icon: React.ReactNode }[] = []
-  if (hasFirePermission('orders.view', currentUser)) navItems.push({ path: '/orders', label: isManager ? '📁 Заказы клиентов' : 'Заказы и партии', icon: <ShoppingOutlined /> })
-  if (hasFirePermission('orders.view', currentUser) || hasFirePermission('production.view', currentUser)) {
-    navItems.push({ path: '/production-monitor', label: '🏭 Монитор цеха', icon: <RocketOutlined /> })
-    navItems.push({ path: '/planning', label: '📅 График цеха', icon: <CalendarOutlined /> })
+  // Keep navigation grouped by work task; visibility still follows company permissions.
+  const ordersItems: { path: string; label: string; icon: React.ReactNode }[] = []
+  const glassItems: { path: string; label: string; icon: React.ReactNode }[] = []
+  const productionItems: { path: string; label: string; icon: React.ReactNode }[] = []
+  const calculatorItems: { path: string; label: string; icon: React.ReactNode }[] = []
+  const documentItems: { path: string; label: string; icon: React.ReactNode }[] = []
+  const analyticsItems: { path: string; label: string; icon: React.ReactNode }[] = []
+  const settingsItems: { path: string; label: string; icon: React.ReactNode }[] = []
+  if (hasFirePermission('orders.view', currentUser)) ordersItems.push({ path: '/orders', label: isManager ? 'Заказы клиентов' : 'Заказы и партии', icon: <ShoppingOutlined /> })
+  if (hasAnyFirePermission(['glass.request', 'production.view', 'history.view', 'settings.view'], currentUser)) {
+    glassItems.push({ path: '/steklo', label: isManager && hasFirePermission('glass.request', currentUser) ? 'Заявки на стеклопакеты' : 'Стеклопакеты', icon: <AppstoreOutlined /> })
   }
-  if (hasFirePermission('calculator.pp.view', currentUser)) navItems.push({ path: '/calculator', label: 'Калькулятор ПП', icon: <FireOutlined /> })
-  if (hasFirePermission('calculator.pp.view', currentUser)) navItems.push({ path: '/quick-labels', label: 'Быстрые этикетки', icon: <TagOutlined /> })
-  if (hasEntrancePermission('calculator.entrance.view', currentUser)) navItems.push({ path: '/calculator/entrance', label: 'Калькулятор входных дверей', icon: <CalculatorOutlined /> })
-  if (hasAnyFirePermission(['glass.request', 'production.view', 'history.view', 'settings.view'], currentUser)) navItems.push({ path: '/steklo', label: isManager ? '🪟 Заказ стеклопакетов' : '🪟 Стеклопакеты', icon: <AppstoreOutlined /> })
-  if (hasFirePermission('settings.view', currentUser) || hasFirePermission('calculator.pp.view', currentUser)) navItems.push({ path: '/naryad', label: 'Макеты и документы', icon: <FileExcelOutlined /> })
-  if (hasFirePermission('production.view', currentUser)) navItems.push({ path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> })
+  if (hasFirePermission('orders.view', currentUser)) {
+    productionItems.push({ path: '/production-monitor', label: 'Монитор цеха', icon: <RocketOutlined /> })
+    productionItems.push({ path: '/planning', label: 'График цеха', icon: <CalendarOutlined /> })
+  }
+  if (hasFirePermission('production.view', currentUser)) productionItems.push({ path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> })
+  if (hasFirePermission('calculator.pp.view', currentUser)) calculatorItems.push({ path: '/calculator', label: 'Противопожарные двери', icon: <FireOutlined /> })
+  if (hasFirePermission('calculator.pp.view', currentUser)) calculatorItems.push({ path: '/quick-labels', label: 'Быстрые этикетки', icon: <TagOutlined /> })
+  if (hasEntrancePermission('calculator.entrance.view', currentUser)) calculatorItems.push({ path: '/calculator/entrance', label: 'Входные и межкомнатные', icon: <CalculatorOutlined /> })
+  if (hasFirePermission('settings.view', currentUser) && hasFirePermission('calculator.pp.view', currentUser)) documentItems.push({ path: '/naryad', label: 'Макеты и документы', icon: <FileExcelOutlined /> })
+  if (hasFirePermission('analytics.view', currentUser)) analyticsItems.push({ path: '/analytics', label: 'Аналитика', icon: <AppstoreOutlined /> })
   if (currentUser?.platform_admin) {
-    navItems.push({ path: '/admin', label: '⚙️ Администрирование', icon: <SettingOutlined /> })
+    settingsItems.push({ path: '/admin', label: 'Настройки и прайсы', icon: <SettingOutlined /> })
   } else if (canEditPrices) {
-    navItems.push({ path: '/admin', label: '💰 Прайс-лист', icon: <DollarOutlined /> })
+    settingsItems.push({ path: '/admin', label: 'Прайс-лист', icon: <DollarOutlined /> })
   }
-  if (hasFirePermission('analytics.view', currentUser)) navItems.push({ path: '/analytics', label: '📊 Аналитика', icon: <AppstoreOutlined /> })
-  if (currentUser?.platform_admin) navItems.push({ path: '/company-access', label: 'Доступ к компаниям', icon: <SettingOutlined /> })
-  if (!currentUser?.companies?.some((company) => company.code === 'fire_doors') && !currentUser?.platform_admin) {
-    navItems = navItems.filter((item) => item.path === '/calculator/entrance')
-  }
+  if (currentUser?.platform_admin) settingsItems.push({ path: '/company-access', label: 'Доступ к компаниям', icon: <SettingOutlined /> })
+  const navGroups = [
+    { id: 'orders', title: 'Заказы', items: ordersItems },
+    { id: 'glass', title: 'Стеклопакеты', items: glassItems },
+    { id: 'production', title: 'Производство', items: productionItems },
+    { id: 'calculators', title: 'Калькуляторы', items: calculatorItems },
+    { id: 'documents', title: 'Документы', items: documentItems },
+    { id: 'analytics', title: 'Аналитика', items: analyticsItems },
+    { id: 'settings', title: 'Настройки', items: settingsItems },
+  ].filter((group) => group.items.length > 0)
+  const isEntranceOnly = !currentUser?.companies?.some((company) => company.code === 'fire_doors') && !currentUser?.platform_admin
+  const visibleNavGroups = isEntranceOnly
+    ? navGroups.map((group) => ({ ...group, items: group.items.filter((item) => item.path === '/calculator/entrance') })).filter((group) => group.items.length)
+    : navGroups
+  const activeCompanyLabel = location.pathname.startsWith('/company-access') || location.pathname.startsWith('/admin')
+    ? 'Управление доступом'
+    : (location.pathname.startsWith('/calculator/entrance') && hasEntrancePermission('calculator.entrance.view', currentUser)) || isEntranceOnly
+    ? 'Входные и межкомнатные двери'
+      : 'Противопожарные двери'
+  const matchesNavPath = (item: { path: string; label: string; icon: React.ReactNode }) =>
+    location.pathname === item.path || (item.path !== '/' && location.pathname.startsWith(`${item.path}/`))
+  const activeNavItem = visibleNavGroups
+    .flatMap((group) => group.items)
+    .filter(matchesNavPath)
+    .sort((a, b) => b.path.length - a.path.length)[0]
+  const renderNavigation = (mobile = false) => visibleNavGroups.map((group) => (
+    <section className="app-nav-group" key={group.id} aria-label={group.title}>
+      <div className="app-nav-group-title">{group.title}</div>
+      {group.items.map((item) => {
+        const isActive = activeNavItem?.path === item.path
+        return <Link key={item.path} to={item.path} className={`app-nav-link${isActive ? ' is-active' : ''}`} aria-current={isActive ? 'page' : undefined} onClick={mobile ? () => setMobileNavOpen(false) : undefined}>
+          {item.icon}<span>{item.label}</span>
+        </Link>
+      })}
+    </section>
+  ))
 
   const handleLogout = () => {
     localStorage.removeItem('calc_dev_token')
     localStorage.removeItem('calc_dev_user')
+    clearSavedAdminSession()
     window.location.href = '/login'
   }
 
+  const toggleNavigation = () => {
+    if (window.matchMedia('(max-width: 820px)').matches) {
+      setMobileNavOpen((open) => !open)
+      return
+    }
+    setDesktopSidebarVisible((visible) => {
+      localStorage.setItem('calc_sidebar_hidden', visible ? '1' : '0')
+      return !visible
+    })
+  }
+  const isMobileViewport = window.matchMedia('(max-width: 820px)').matches
+  const navigationIsOpen = isMobileViewport ? mobileNavOpen : desktopSidebarVisible
+
   const handleQuickSwitchUser = async (targetUserId: number) => {
     try {
+      saveAdminSessionForImpersonation()
       const res = await authApi.impersonateUser(targetUserId)
       localStorage.setItem('calc_dev_token', res.access_token)
       localStorage.setItem('calc_dev_user', JSON.stringify(res.user))
       message.success(`Переключение на «${res.user.full_name || res.user.username}» (${res.user.role})`)
       window.location.reload()
     } catch (e: any) {
+      clearSavedAdminSession()
       message.error('Не удалось переключить аккаунт: ' + (e.response?.data?.detail || e.message))
     }
   }
@@ -187,24 +246,33 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
           <Typography.Text strong className="app-brand">
             <FireOutlined /> <span>Doors CRM</span>
           </Typography.Text>
-          <nav className="app-desktop-nav" aria-label="Основная навигация">
-            {navItems.map((item) => {
-              const isActive = location.pathname.startsWith(item.path)
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={`app-nav-link${isActive ? ' is-active' : ''}`}
-                  aria-current={isActive ? 'page' : undefined}
-                >
-                  {item.icon}<span>{item.label}</span>
-                </Link>
-              )
-            })}
-          </nav>
+          <Button
+            className="app-nav-toggle"
+            type="text"
+            aria-label={navigationIsOpen ? 'Скрыть боковую панель' : 'Показать боковую панель'}
+            aria-expanded={navigationIsOpen}
+            title={navigationIsOpen ? 'Скрыть боковую панель' : 'Показать боковую панель'}
+            icon={isMobileViewport && mobileNavOpen ? <CloseOutlined /> : <MenuOutlined />}
+            onClick={toggleNavigation}
+          >
+            {navigationIsOpen ? 'Скрыть меню' : 'Показать меню'}
+          </Button>
+          <div className="app-header-page-title">{activeNavItem?.label || 'Рабочий раздел'}</div>
         </div>
 
         <div className="app-header-actions">
+          {hasSavedAdminSession() && (
+            <Button
+              className="app-return-admin"
+              type="primary"
+              icon={<RollbackOutlined />}
+              onClick={restoreAdminSession}
+              aria-label="Вернуться к администратору"
+              title="Вернуться в исходную сессию системного администратора"
+            >
+              Вернуться к администратору
+            </Button>
+          )}
           {/* Быстрый переключатель ролей для тестирования */}
           {isAdminOrDirector && publicUsers.length > 0 && (
             <Select
@@ -234,36 +302,16 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
           <Button className="app-logout" type="text" icon={<LogoutOutlined />} onClick={handleLogout}>
             Выйти
           </Button>
-          <Button
-            className="app-mobile-menu-button"
-            type="text"
-            aria-label={mobileNavOpen ? 'Закрыть меню' : 'Открыть меню'}
-            aria-expanded={mobileNavOpen}
-            icon={mobileNavOpen ? <CloseOutlined /> : <MenuOutlined />}
-            onClick={() => setMobileNavOpen((open) => !open)}
-          />
         </div>
-        {mobileNavOpen && (
-          <nav className="app-mobile-nav" aria-label="Основная навигация">
-            {navItems.map((item) => {
-              const isActive = location.pathname.startsWith(item.path)
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={`app-mobile-nav-link${isActive ? ' is-active' : ''}`}
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => setMobileNavOpen(false)}
-                >
-                  {item.icon}<span>{item.label}</span>
-                </Link>
-              )
-            })}
-          </nav>
-        )}
       </header>
-
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><Suspense fallback={pageLoader}>{children}</Suspense></div>
+      <div className="app-body">
+        {mobileNavOpen && <button className="app-nav-backdrop" aria-label="Закрыть меню" onClick={() => setMobileNavOpen(false)} />}
+        <aside className={`app-sidebar${desktopSidebarVisible ? '' : ' is-hidden'}${mobileNavOpen ? ' is-open' : ''}`}>
+          <div className="app-company-context">{activeCompanyLabel}</div>
+          <nav className="app-sidebar-nav" aria-label="Основная навигация">{renderNavigation(mobileNavOpen)}</nav>
+        </aside>
+        <main className="app-main-content"><Suspense fallback={pageLoader}>{children}</Suspense></main>
+      </div>
     </div>
   )
 }
@@ -272,8 +320,7 @@ export default function App() {
   // Re-read the session user after navigation (including successful login).
   useLocation()
   const currentUser = getCurrentUser()
-  const userRole = getFireAccess(currentUser)?.role || currentUser?.role || 'manager'
-  const canEditPrices = currentUser?.platform_admin || userRole === 'admin' || userRole === 'director' || userRole === 'head_sales' || !!currentUser?.permissions?.edit_prices || hasFirePermission('prices.edit', currentUser)
+  const canEditPrices = currentUser?.platform_admin || hasFirePermission('prices.edit', currentUser)
   const defaultPath = currentUser?.platform_admin && !getFireAccess(currentUser) && !hasEntrancePermission('calculator.entrance.view', currentUser)
     ? '/company-access'
     : hasFirePermission('orders.view', currentUser) ? '/orders'
@@ -303,10 +350,10 @@ export default function App() {
           </ProtectedLayout>
         }
       />
-      <Route path="/company-access" element={<ProtectedLayout>{currentUser?.platform_admin ? <CompanyAccessPage /> : <Navigate to="/orders" replace />}</ProtectedLayout>} />
+      <Route path="/company-access" element={<ProtectedLayout>{currentUser?.platform_admin ? <CompanyAccessPage /> : <Navigate to={defaultPath} replace />}</ProtectedLayout>} />
       <Route path="/analytics" element={<FirePermissionGate permission="analytics.view"><AnalyticsPage /></FirePermissionGate>} />
       <Route path="/prices" element={<Navigate to="/admin" replace />} />
-      <Route path="/naryad" element={hasFirePermission('settings.view', currentUser) || hasFirePermission('calculator.pp.view', currentUser) ? <ProtectedLayout><NaryadEditorPage /></ProtectedLayout> : <Navigate to={defaultPath} replace />} />
+      <Route path="/naryad" element={hasFirePermission('settings.view', currentUser) && hasFirePermission('calculator.pp.view', currentUser) ? <ProtectedLayout><NaryadEditorPage /></ProtectedLayout> : <Navigate to={defaultPath} replace />} />
       <Route path="/door-scheme" element={<FirePermissionGate permission="production.view"><DoorSchemeEditorPage /></FirePermissionGate>} />
       <Route path="/no-access" element={<ProtectedLayout><div style={{ maxWidth: 680, margin: '10vh auto', padding: 24 }}><Alert type="warning" showIcon message="Нет доступных разделов" description="Для этой учётной записи пока не назначены права ни в одном подключённом рабочем разделе." /></div></ProtectedLayout>} />
       <Route path="*" element={<Navigate to={isAuthed() ? defaultPath : '/login'} replace />} />

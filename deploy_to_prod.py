@@ -75,7 +75,10 @@ def main():
         # Корневые файлы
         for f in os.listdir("."):
             if os.path.isfile(f) and f.endswith(included_extensions):
-                if f.endswith(".db") or f in preserve_prod_files:
+                # Production keeps its own secrets/configuration. Never bundle
+                # the developer's local .env into an archive that is unpacked
+                # over the live application directory.
+                if f == ".env" or f.endswith(".db") or f in preserve_prod_files:
                     continue
                 zipf.write(f, f)
                 files_count += 1
@@ -134,8 +137,18 @@ def main():
 
     # 6. Проверка доступности API на сервере
     print("\n[6/6] Проверка статуса сервиса на сервере...")
-    test_res = run_ssh("powershell -Command \"try { (Invoke-WebRequest -Uri 'http://127.0.0.1:8010/api/auth/public-users' -UseBasicParsing).StatusCode } catch { $_.Exception.Message }\"")
-    print(f"  -> Ответ сервера на порту 8010: {test_res.stdout.strip()}")
+    health_cmd = (
+        "powershell -NoProfile -Command \"$ProgressPreference='SilentlyContinue'; "
+        "try { $r=Invoke-WebRequest -Uri 'http://127.0.0.1:8010/openapi.json' "
+        "-UseBasicParsing -TimeoutSec 8; if ($r.StatusCode -ne 200) { exit 1 }; "
+        "Write-Output ('HTTP ' + $r.StatusCode) } "
+        "catch { Write-Output $_.Exception.Message; exit 1 }\""
+    )
+    test_res = run_ssh(health_cmd)
+    print(f"  -> Ответ сервера на порту 8010: {test_res.stdout.strip() or test_res.stderr.strip()}")
+    if test_res.returncode != 0 or "HTTP 200" not in test_res.stdout:
+        print("❌ Healthcheck не подтвердил HTTP 200; проверьте CalcDevServer перед завершением выкладки.")
+        sys.exit(1)
 
     print("\n" + "=" * 60)
     print(f"✅ ДЕПЛОЙ УСПЕШНО ЗАВЕРШЁН!")

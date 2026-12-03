@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import type { ColumnsType } from 'antd/es/table/interface'
 import {
   Table,
   Button,
@@ -53,6 +54,7 @@ import LabelPrintModal from '../components/LabelPrintModal'
 import MaterialsSummaryModal from '../components/MaterialsSummaryModal'
 import ClonePositionModal from '../components/ClonePositionModal'
 import InteractiveNaryadModal from '../components/InteractiveNaryadModal'
+import GlazingPositionDialog, { hasGlazing, type GlassPositionSettings, type GlazingPositionItem } from '../components/GlazingPositionDialog'
 import { CopyOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { api, authApi } from '../api'
@@ -175,6 +177,7 @@ function getDoorDesignation(params: any): string {
 
 export default function OrdersPage() {
   const navigate = useNavigate()
+  const [isMobileOrdersList, setIsMobileOrdersList] = useState(() => window.matchMedia('(max-width: 575px)').matches)
   const orderRequestId = useRef(0)
   const positionTableRef = useRef<HTMLDivElement>(null)
   const [positionTableWidth, setPositionTableWidth] = useState(0)
@@ -201,6 +204,7 @@ export default function OrdersPage() {
   const [isApproveOpen, setIsApproveOpen] = useState(false)
   const [packageDownloading, setPackageDownloading] = useState(false)
   const [naryadsDownloading, setNaryadsDownloading] = useState(false)
+  const [naryadPositionRequest, setNaryadPositionRequest] = useState<{ mode: 'single' | 'batch' | 'package'; items: GlazingPositionItem[] } | null>(null)
   const [pasportsDownloading, setPasportsDownloading] = useState(false)
   const [kpDownloading, setKpDownloading] = useState(false)
   const [bitrixSyncing, setBitrixSyncing] = useState(false)
@@ -226,6 +230,14 @@ export default function OrdersPage() {
 
   const [createForm] = Form.useForm()
   const [approveForm] = Form.useForm()
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 575px)')
+    const update = () => setIsMobileOrdersList(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
 
   useEffect(() => {
     const element = positionTableRef.current
@@ -285,9 +297,13 @@ export default function OrdersPage() {
       const current = JSON.parse(localStorage.getItem('calc_dev_user') || '{}')
       const fireAccess = current.companies?.find((company: any) => company.code === 'fire_doors')
       setCurrentRole(fireAccess?.role || current.role || 'manager')
-      setCompanyPermissions(fireAccess?.permissions || {})
-      setCanManageAssignments(!!fireAccess?.permissions?.['orders.manage'])
-      if (fireAccess?.permissions?.['orders.manage']) {
+      const platformPermissions = current.platform_admin
+        ? Object.fromEntries(['orders.view', 'orders.edit', 'orders.manage', 'production.view', 'production.manage', 'documents.export', 'calculator.pp.calculate', 'prices.view', 'prices.edit'].map((permission) => [permission, true]))
+        : {}
+      const effectivePermissions = current.platform_admin ? platformPermissions : fireAccess?.permissions || {}
+      setCompanyPermissions(effectivePermissions)
+      setCanManageAssignments(!!effectivePermissions['orders.manage'])
+      if (effectivePermissions['orders.manage']) {
         authApi.getCompanyMembers('fire_doors').then((users) => setManagerUsers(users || [])).catch(() => {})
       }
     } catch { /* некорректный кэш пользователя не мешает открыть страницу заказов */ }
@@ -452,8 +468,14 @@ export default function OrdersPage() {
   }
 
   // Скачивание отдельного наряда по позиции
-  const handleDownloadItemNaryad = async (itemId: number, itemNum: number) => {
+  const handleDownloadItemNaryad = async (item: any) => {
     if (!selectedOrder) return
+    const itemId = item.id
+    const itemNum = item.item_number
+    if (hasGlazing(item.params || {})) {
+      setNaryadPositionRequest({ mode: 'single', items: [{ id: itemId, title: `Позиция ${itemNum}`, params: item.params || {} }] })
+      return
+    }
     try {
       message.loading({ content: 'Формирование наряда...', key: 'naryad_dl' })
       const response = await api.get(`/api/orders/${selectedOrder.id}/items/${itemId}/naryad-excel`, { responseType: 'blob' })
@@ -572,6 +594,11 @@ export default function OrdersPage() {
   // Скачивание единого ZIP-пакета всех документов (КП + все наряды + все паспорта)
   const handleDownloadPackageZip = async () => {
     if (!selectedOrder) return
+    const glazedItems = orderItems.filter((item) => hasGlazing(item.params || {}))
+    if (glazedItems.length) {
+      setNaryadPositionRequest({ mode: 'package', items: glazedItems.map((item) => ({ id: item.id, title: `Позиция ${item.item_number}`, params: item.params || {} })) })
+      return
+    }
     setPackageDownloading(true)
     try {
       const response = await api.get(`/api/orders/${selectedOrder.id}/package-zip`, { responseType: 'blob' })
@@ -657,6 +684,11 @@ export default function OrdersPage() {
   // Скачивание единого ZIP-архива со всеми нарядами в цех (.xlsx)
   const handleDownloadNaryadsZip = async () => {
     if (!selectedOrder) return
+    const glazedItems = orderItems.filter((item) => hasGlazing(item.params || {}))
+    if (glazedItems.length) {
+      setNaryadPositionRequest({ mode: 'batch', items: glazedItems.map((item) => ({ id: item.id, title: `Позиция ${item.item_number}`, params: item.params || {} })) })
+      return
+    }
     setNaryadsDownloading(true)
     try {
       const response = await api.get(`/api/orders/${selectedOrder.id}/naryads-zip`, { responseType: 'blob' })
@@ -671,6 +703,48 @@ export default function OrdersPage() {
       message.error(`Ошибка скачивания нарядов: ${e?.message || e}`)
     } finally {
       setNaryadsDownloading(false)
+    }
+  }
+
+  const confirmNaryadPositions = async (settingsById: Record<string, GlassPositionSettings>) => {
+    if (!selectedOrder || !naryadPositionRequest) return
+    const request = naryadPositionRequest
+    setNaryadPositionRequest(null)
+    try {
+      if (request.mode === 'single') {
+        const item = request.items[0]
+        message.loading({ content: 'Формирование наряда...', key: 'naryad_dl' })
+        const response = await api.post(`/api/orders/${selectedOrder.id}/items/${item.id}/naryad-excel`, { settings: settingsById[String(item.id)] }, { responseType: 'blob' })
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(new Blob([response.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
+        link.download = `Наряд_Заказ${selectedOrder.invoice_num || selectedOrder.id}_Поз${item.title.replace('Позиция ', '')}.xlsx`
+        link.click()
+        URL.revokeObjectURL(link.href)
+        message.success({ content: 'Наряд скачан', key: 'naryad_dl' })
+      } else if (request.mode === 'batch') {
+        setNaryadsDownloading(true)
+        const response = await api.post(`/api/orders/${selectedOrder.id}/naryads-zip`, { settings_by_item_id: settingsById }, { responseType: 'blob' })
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(new Blob([response.data], { type: 'application/zip' }))
+        link.download = `Наряды_Заказ_${selectedOrder.invoice_num || selectedOrder.id}.zip`
+        link.click()
+        URL.revokeObjectURL(link.href)
+        message.success('Архив нарядов скачан')
+      } else {
+        setPackageDownloading(true)
+        const response = await api.post(`/api/orders/${selectedOrder.id}/package-zip`, { settings_by_item_id: settingsById }, { responseType: 'blob' })
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(new Blob([response.data], { type: 'application/zip' }))
+        link.download = `Пакет_документов_Заказ_${selectedOrder.invoice_num || selectedOrder.id}.zip`
+        link.click()
+        URL.revokeObjectURL(link.href)
+        message.success('Полный пакет документов сформирован и скачан')
+      }
+    } catch (e: any) {
+      message.error(`Ошибка скачивания наряда: ${e?.response?.data?.detail || e?.message || e}`)
+    } finally {
+      setNaryadsDownloading(false)
+      setPackageDownloading(false)
     }
   }
 
@@ -694,14 +768,14 @@ export default function OrdersPage() {
     }
   }
 
-  const columns = [
+  const columns: ColumnsType<any> = [
     {
       title: '№',
       dataIndex: 'id',
       key: 'id',
-      width: 70,
+      width: isMobileOrdersList ? 52 : 70,
       render: (id: number) => (
-        <Typography.Text strong style={{ color: '#2563eb' }}>
+        <Typography.Text strong style={{ color: '#2563eb', whiteSpace: 'nowrap' }}>
           #{id}
         </Typography.Text>
       ),
@@ -711,6 +785,7 @@ export default function OrdersPage() {
       dataIndex: 'invoice_num',
       key: 'invoice_num',
       width: 110,
+      responsive: ['sm'],
       render: (v: string) => v ? <Tag color="blue">{v}</Tag> : <span style={{ color: '#94a3b8' }}>—</span>,
     },
     {
@@ -718,6 +793,7 @@ export default function OrdersPage() {
       dataIndex: 'bitrix_deal_id',
       key: 'bitrix_deal_id',
       width: 130,
+      responsive: ['md'],
       render: (dealId: string) => dealId ? (
         <a
           href={`https://bdk31.bitrix24.ru/crm/deal/details/${dealId}/`}
@@ -733,6 +809,7 @@ export default function OrdersPage() {
       title: 'Название заказа / Объект',
       dataIndex: 'title',
       key: 'title',
+      width: isMobileOrdersList ? 145 : undefined,
       render: (text: string, r: any) => (
         <a onClick={(event) => { event.stopPropagation(); openOrderDrawer(r.id) }} style={{ fontWeight: 600, color: '#1e293b' }}>
           {text}
@@ -744,16 +821,18 @@ export default function OrdersPage() {
       dataIndex: 'client_display_name',
       key: 'client_display_name',
       width: 170,
+      responsive: ['md'],
     },
     {
       title: 'Ответственный', dataIndex: 'assigned_to_name', key: 'assigned_to_name', width: 150,
+      responsive: ['lg'],
       render: (v: string) => v || <span style={{ color: '#94a3b8' }}>Не назначен</span>,
     },
     {
       title: 'Статус',
       dataIndex: 'stage',
       key: 'stage',
-      width: 140,
+      width: isMobileOrdersList ? 100 : 140,
       render: (st: string) => {
         const info = STAGE_LABELS[st] || { label: st, color: 'default' }
         return <Tag color={info.color}>{info.label}</Tag>
@@ -763,6 +842,7 @@ export default function OrdersPage() {
       title: 'Позиции',
       key: 'positions',
       width: 170,
+      responsive: ['sm'],
       render: (_: any, r: any) => (
         <span>
           <b>{r.total_doors_count || 0}</b> шт ({r.positions_count || 0} поз.)
@@ -774,6 +854,7 @@ export default function OrdersPage() {
       dataIndex: 'total_amount',
       key: 'total_amount',
       width: 130,
+      responsive: ['md'],
       render: (v: number) => (
         <span style={{ fontWeight: 600, color: '#16a34a' }}>
           {(v || 0).toLocaleString()} ₽
@@ -784,6 +865,7 @@ export default function OrdersPage() {
       title: 'Сроки',
       key: 'dates',
       width: 150,
+      responsive: ['lg'],
       render: (_: any, r: any) => (
         <div style={{ fontSize: 11, color: '#64748b' }}>
           {r.launch_date ? <div>Запуск: {r.launch_date}</div> : null}
@@ -796,6 +878,7 @@ export default function OrdersPage() {
       title: 'Действия',
       key: 'actions',
       width: 170,
+      responsive: ['md'],
       render: (_: any, r: any) => (
         <Space size={6}>
           <Button size="small" icon={<EyeOutlined />} onClick={() => openOrderDrawer(r.id)}>Открыть</Button>
@@ -870,9 +953,9 @@ export default function OrdersPage() {
   })
 
   return (
-    <div style={{ padding: '16px 24px', height: '100%', display: 'flex', flexDirection: 'column' }}>
+    <div className="orders-list-page" style={{ padding: '16px 24px', height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* Шапка раздела */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div className="orders-list-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <div>
           <Typography.Title level={4} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
             <ShoppingOutlined style={{ color: '#2563eb' }} />
@@ -988,8 +1071,8 @@ export default function OrdersPage() {
           })}
           loading={loading}
           pagination={{ pageSize: 12, showTotal: (total) => `Заказов: ${total}` }}
-          scroll={{ x: 1450 }}
-          size="middle"
+          scroll={isMobileOrdersList ? undefined : { x: 1450 }}
+          size={isMobileOrdersList ? 'small' : 'middle'}
         />
       </div>
 
@@ -1491,7 +1574,7 @@ export default function OrdersPage() {
                             if (key === 'clone') setCloneModalData({ open: true, item: r })
                             if (key === 'scheme') navigate(`/door-scheme?context=order_item:${r.id}&params=${encodeURIComponent(JSON.stringify(r.params))}&order_id=${selectedOrder.id}`)
                             if (key === 'edit-title') handleOpenKpModal()
-                            if (key === 'naryad') handleDownloadItemNaryad(r.id, r.item_number)
+                            if (key === 'naryad') handleDownloadItemNaryad(r)
                             if (key === 'passport') handleDownloadItemPasport(r.id, r.item_number)
                             if (key === 'label') setLabelModalData({ open: true, item: r, isBatch: false })
                             if (key === 'delete') {
@@ -1793,9 +1876,19 @@ export default function OrdersPage() {
         order={selectedOrder ? { ...selectedOrder, items: orderItems } : null}
         initialItemId={naryadModalData.item?.id}
         initialItemIndex={naryadModalData.index}
+        canExportDocuments={!!companyPermissions['documents.export']}
         onOpenLabelModal={(_orderId, item) => {
           setLabelModalData({ open: true, item, isBatch: false })
         }}
+      />
+
+      <GlazingPositionDialog
+        open={!!naryadPositionRequest}
+        title={naryadPositionRequest?.mode === 'single' ? 'Положение стекла для наряда' : 'Положение стекла для документов'}
+        items={naryadPositionRequest?.items || []}
+        onCancel={() => setNaryadPositionRequest(null)}
+        onConfirm={confirmNaryadPositions}
+        confirmLoading={naryadsDownloading || packageDownloading}
       />
 
     </div>

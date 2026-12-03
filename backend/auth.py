@@ -185,8 +185,8 @@ def require_admin(user: dict = Depends(get_current_user)) -> dict:
 
 
 def require_platform_admin(user: dict = Depends(get_current_user)) -> dict:
-    """Управление пользователями и членством доступно системному администратору, админу и директору."""
-    if not user.get("platform_admin") and user.get("role") not in ("admin", "director"):
+    """Глобальные учётные записи и доступ между компаниями — только платформенному администратору."""
+    if not user.get("platform_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуются права системного администратора")
     return user
 
@@ -208,7 +208,10 @@ def require_company_permission(permission_code: str):
                 raise HTTPException(status_code=400, detail="Выберите компанию в заголовке X-Company-Code")
             company_code = memberships[0]["code"]
         access = db.get_user_company_access(user["id"], company_code)
-        is_super = bool(user.get("platform_admin") or user.get("role") in ("admin", "director"))
+        # Cross-company bypass belongs only to the platform administrator.
+        # Company admins/directors must have active membership and permissions
+        # in the selected company, just like other members.
+        is_super = bool(user.get("platform_admin"))
         if not access:
             if is_super:
                 access = {"code": company_code, "name": company_code, "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}
@@ -226,7 +229,7 @@ def require_company_membership(company_code: str):
     def _check_membership(user: dict = Depends(get_current_user)) -> dict:
         access = db.get_user_company_access(user["id"], company_code)
         if not access:
-            if user.get("platform_admin") or user.get("role") in ("admin", "director"):
+            if user.get("platform_admin"):
                 access = {"code": company_code, "name": company_code, "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}
             else:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к этому рабочему контуру")
@@ -238,7 +241,7 @@ async def get_fire_company_user(user: dict = Depends(get_current_user)) -> dict:
     """Return the signed-in user with role and permissions from Fire membership."""
     access = db.get_user_company_access(user['id'], db.FIRE_COMPANY_CODE)
     if not access:
-        if user.get("platform_admin") or user.get("role") in ("admin", "director"):
+        if user.get("platform_admin"):
             access = {"code": db.FIRE_COMPANY_CODE, "name": "Противопожарные двери", "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}
         else:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к компании")
@@ -265,7 +268,8 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/calc/pp/calculate", {"POST"}, "calculator.pp.calculate"),
         ("/api/calc/pp/export-excel", {"POST"}, "documents.export"),
         ("/api/calc/pp/save", {"POST"}, "calculator.pp.calculate"),
-        ("/api/door-prices", {"GET"}, "prices.view"),
+        # Editing the price list necessarily includes reading its current values.
+        ("/api/door-prices", {"GET"}, ("prices.view", "prices.edit")),
         ("/api/door-prices", {"POST", "PUT", "DELETE"}, "prices.edit"),
         ("/api/door-prices/", {"POST", "PUT", "DELETE"}, "prices.edit"),
         ("/api/naryad/variables", {"GET"}, "settings.view"),
@@ -304,10 +308,10 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/orders/{order_id}/items-titles", {"PUT"}, "orders.edit"),
         ("/api/orders/{order_id}/approve", {"POST"}, "orders.edit"),
         ("/api/orders/{order_id}/kp-excel", {"GET"}, "documents.export"),
-        ("/api/orders/{order_id}/package-zip", {"GET"}, "documents.export"),
-        ("/api/orders/{order_id}/naryads-zip", {"GET"}, "documents.export"),
+        ("/api/orders/{order_id}/package-zip", {"GET", "POST"}, "documents.export"),
+        ("/api/orders/{order_id}/naryads-zip", {"GET", "POST"}, "documents.export"),
         ("/api/orders/{order_id}/pasports-zip", {"GET"}, "documents.export"),
-        ("/api/orders/{order_id}/items/{item_id}/naryad-excel", {"GET"}, "documents.export"),
+        ("/api/orders/{order_id}/items/{item_id}/naryad-excel", {"GET", "POST"}, "documents.export"),
         ("/api/orders/{order_id}/items/{item_id}/pasport-word", {"GET"}, "documents.export"),
         # Labels, Bitrix, glass workflow, and analytics
         ("/api/labels/preview", {"POST"}, "calculator.pp.view"),
@@ -323,7 +327,7 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/bitrix/sync", {"POST"}, "orders.manage"),
         ("/api/bitrix/orders/", {"POST"}, "orders.edit"),
         ("/api/steklo/catalog", {"GET"}, ("glass.request", "production.view")),
-        ("/api/steklo/build-filling", {"POST"}, "glass.request"),
+        ("/api/steklo/build-filling", {"POST"}, ("glass.request", "production.view")),
         ("/api/steklo/calculate", {"POST"}, "production.view"),
         ("/api/steklo/orders/pending", {"GET"}, "production.view"),
         ("/api/steklo/orders/history", {"GET"}, "history.view"),
@@ -355,7 +359,7 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         raise HTTPException(status_code=403, detail="Для этого API-маршрута права ещё не настроены")
     permission = max(matching, key=lambda rule: len(rule[0]))[2]
     access = db.get_user_company_access(user["id"], "fire_doors")
-    is_super = bool(user.get("platform_admin") or user.get("role") in ("admin", "director"))
+    is_super = bool(user.get("platform_admin"))
     if not access:
         if is_super:
             access = {"code": "fire_doors", "name": "Противопожарные двери", "role": "admin", "permissions": {k: True for k in db.COMPANY_PERMISSION_CODES}}

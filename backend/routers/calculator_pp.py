@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database as db
 import calculator as calc
 from spec_generator import generate_door_spec_excel
-from backend.auth import get_current_user, get_optional_user
+from backend.auth import get_current_user, get_fire_company_user, get_optional_user
 
 router = APIRouter(prefix="/api/calc/pp", tags=["calculator_pp"])
 
@@ -242,23 +242,21 @@ DEFAULT_PP_PARAMS = {
     "glazing_type": "none",
     "glass_width": 300,
     "glass_height": 500,
-    "frame": "round_no_zinc",
+    "frame": "volume_no_zinc",
     "has_extra_frame": False,
     "extra_frame": "none",
     "glass_anchor": "center",
-    "glass_pos_bottom_mm": 1000,
-    "frame_position": "flush",
+    "frame_position": "petlevaya",
     # Вторая створка
     "_g2_same": True,
     "glazing2_type": "none",
     "glass2_width": 300,
     "glass2_height": 500,
-    "frame2": "round_no_zinc",
+    "frame2": "volume_no_zinc",
     "has_extra_frame2": False,
     "extra_frame2": "none",
     "glass2_anchor": "center",
-    "glass2_pos_bottom_mm": 1000,
-    "frame2_position": "flush",
+    "frame2_position": "petlevaya",
     # Фрамуга
     "framuga_type": "none",
     "framuga_width_mm": 900,
@@ -296,7 +294,7 @@ DEFAULT_PP_PARAMS = {
 
 
 @router.get("/schema")
-def get_pp_schema():
+def get_pp_schema(user: dict = Depends(get_fire_company_user)):
     """Возвращает справочники и структуру параметров калькулятора ПП дверей."""
     try:
         from backend.routers.door_prices import (
@@ -424,6 +422,10 @@ def get_pp_schema():
         {"key": k, "label": _PP_FRAME_LABELS.get(k, k), "price": float(calc.FRAMES.get(k, 0) or 0), "door_types": [], "leaf_types": []}
         for k in calc.FRAMES.keys() if k != "none"
     ]
+    included_frame_price = float(calc.FRAMES.get("volume_no_zinc", 0) or 0)
+    for frame in frames_opts:
+        frame["included"] = frame.get("key") == "volume_no_zinc"
+        frame["surcharge"] = max(0, float(calc.FRAMES.get(frame.get("key"), frame.get("price", 0)) or 0) - included_frame_price)
 
     # Фрамуги из прайса
     framuga_items = [
@@ -535,6 +537,9 @@ def get_pp_schema():
         })
 
     return {
+        "can_calculate": bool(user.get("company_permissions", {}).get("calculator.pp.calculate")),
+        "can_edit_orders": bool(user.get("company_permissions", {}).get("orders.edit")),
+        "can_export_documents": bool(user.get("company_permissions", {}).get("documents.export")),
         "classes": PP_CLASSES,
         "variants": PP_VARIANTS,
         "door_type_choices": DOOR_TYPE_CHOICES,
@@ -562,9 +567,8 @@ def get_pp_schema():
             {"key": "hinge_side", "label": "Со стороны петель"},
         ],
         "frame_positions": [
-            {"key": "flush", "label": "Заподлицо"},
-            {"key": "outer", "label": "Выступает наружу"},
-            {"key": "inner", "label": "Выступает внутрь"},
+            {"key": "pritvornaya", "label": "Притворная"},
+            {"key": "petlevaya", "label": "Петлевая"},
         ],
         "base_items": BASE_ITEMS,
         "dimension_limits": dimension_limits,

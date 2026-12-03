@@ -325,6 +325,7 @@ class StekloRowItem(BaseModel):
 class CalculateRequest(BaseModel):
     rows: List[StekloRowItem]
     markup_pct: Optional[float] = 0.0
+    combined_batch: bool = False
 
 
 class CreateSalesOrderIn(BaseModel):
@@ -403,6 +404,7 @@ def calculate_steklo(req: CalculateRequest):
             "triplex_batches": [],
             "film_summary": {},
             "missing": [],
+            "batch_summary": None,
         }
 
     # Рассчитываем позиции через sog.compute_rows
@@ -414,6 +416,27 @@ def calculate_steklo(req: CalculateRequest):
         computed_rows, by_filling = sog.compute_rows(raw_rows)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Ошибка расчёта стеклопакетов: {e}")
+
+    batch_summary = None
+    if req.combined_batch and len(computed_rows) > 1:
+        before = round(sum(
+            row.get("cost_sum") or 0
+            for row in computed_rows
+            if row.get("cost_unit") is not None
+        ), 2)
+        batch_result = sog.compute_combined_batch_savings(raw_rows)
+        computed_rows = sog.apply_combined_batch(computed_rows, batch_result)
+        after = round(sum(
+            row.get("cost_sum") or 0
+            for row in computed_rows
+            if row.get("cost_unit") is not None
+        ), 2)
+        batch_summary = {
+            "positions": batch_result.get("positions", len(computed_rows)),
+            "cost_before": before,
+            "cost_after": after,
+            "savings": round(before - after, 2),
+        }
 
     cost_total = 0.0
     price_total = 0.0
@@ -431,13 +454,14 @@ def calculate_steklo(req: CalculateRequest):
         total_area_m2 += area
 
         bd = r.get("cost_bd") or {}
-        unit_cost = bd.get("unit_cost")
+        unit_cost = r.get("cost_unit")
         pwm = r.get("price_with_markup")
-        unit_price = round(pwm / qty) if (pwm and qty) else unit_cost
+        unit_price = round(pwm / qty) if (pwm is not None and qty and unit_cost is not None) else None
         r["cost_price"] = unit_price
 
         if unit_cost is not None:
-            cost_total += unit_cost * qty
+            row_cost = r.get("cost_sum")
+            cost_total += row_cost if row_cost is not None else unit_cost * qty
         else:
             missing.append({
                 "poz": r.get("poz", idx + 1),
@@ -445,10 +469,8 @@ def calculate_steklo(req: CalculateRequest):
                 "cost_note": bd.get("missing_note") or "нет цены на отдельные составляющие",
             })
 
-        if pwm is not None:
+        if pwm is not None and unit_cost is not None:
             price_total += pwm
-        elif unit_cost is not None:
-            price_total += unit_cost * qty
 
         # Подготовка стёкол для раскроя
         glasses = r.get("glasses") or []
@@ -499,6 +521,7 @@ def calculate_steklo(req: CalculateRequest):
             "total_sqm": round(total_film_sqm, 2),
         },
         "missing": missing,
+        "batch_summary": batch_summary,
     }
 
 
@@ -735,13 +758,16 @@ def export_report_xlsx(req: CalculateRequest, user: dict = Depends(get_optional_
 
     order_no = raw_rows[0].get("order_no") or "Заказ"
     nonstd_by_filling = {r["filling"]: bool(r.get("nonstd")) for r in raw_rows}
+    for r in raw_rows:
+        if req.markup_pct is not None and not r.get("markup_pct"):
+            r["markup_pct"] = req.markup_pct
 
     try:
         file_path = sog.generate_steklo_report_excel(
             order_no=order_no,
             rows=raw_rows,
             nonstd_by_filling=nonstd_by_filling,
-            combined_batch=False,
+            combined_batch=req.combined_batch and len(raw_rows) > 1,
         )
         
         # Логируем документ в историю SQLite

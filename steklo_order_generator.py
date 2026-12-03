@@ -652,7 +652,11 @@ def _cost_model_key(packet_type, spacers, glasses=None):
         return "Противопожарный" if n == 1 else None
     if n == 1:
         return "Однокамерный"
-    if n == 2:
+    if n >= 2:
+        # Материальные нормы простого стеклопакета применяются к каждой
+        # дистанционной рамке отдельно; ФОТ ниже дополнительно учитывает
+        # число камер (производительность уменьшается вдвое на каждую).
+        # Поэтому нормы двухкамерного пакета служат базой для всех 2+ камер.
         return "Двухкамерный"
     return None
 
@@ -1246,7 +1250,7 @@ def cost_price_catalog():
              "м²/смену", SIMPLE_PROD_1CAM_M2, "каждая доп. камера — вдвое меньше"),
         _row("norm::Однокамерный::aux_pct", "Простой 1-кам · вспом. материалы", "%",
              COST_MODELS["Однокамерный"]["aux_rate"] * 100),
-        _row("norm::Двухкамерный::aux_pct", "Простой 2-кам · вспом. материалы", "%",
+        _row("norm::Двухкамерный::aux_pct", "Простой · вспом. материалы (2+ камеры)", "%",
              COST_MODELS["Двухкамерный"]["aux_rate"] * 100),
         _row("norm::ППЖ::zp_day", "ППЖ · з/п в день", "₽/день", FIRE_ZP_DAY),
         _row("norm::ППЖ::prod_day_m2", "ППЖ · производительность", "м²/день", FIRE_PROD_DAY_M2),
@@ -1257,7 +1261,7 @@ def cost_price_catalog():
     _p1 = _ovr("norm::Простой::prod_1cam_m2", SIMPLE_PROD_1CAM_M2)
     norm_rows.append(_row("", "Простой 1-кам · ФОТ (расчёт)", "₽/м²",
                           round(_zps / _p1, 2) if _p1 else None, "= з/п за смену ÷ 60"))
-    norm_rows.append(_row("", "Простой 2-кам · ФОТ (расчёт)", "₽/м²",
+    norm_rows.append(_row("", "Простой 2-кам · ФОТ (база для 2+ камер)", "₽/м²",
                           round(_zps / (_p1 / 2), 2) if _p1 else None, "= з/п за смену ÷ 30"))
     _zpd = _ovr("norm::ППЖ::zp_day", FIRE_ZP_DAY)
     _pd = _ovr("norm::ППЖ::prod_day_m2", FIRE_PROD_DAY_M2)
@@ -1691,7 +1695,7 @@ def compute_combined_batch_savings(raw_rows):
     combined_furnace = ((_ceil_rub(combined_zakladki * zp_sh / z_per) or 0) if z_per else 0) \
                        + (_ceil_rub(combined_zakladki * kwt_z * tariff) or 0)
 
-    allocation = {}
+    raw_allocation = {}
     for p in per_position:
         alloc_raskroy = 0.0
         alloc_material = 0.0
@@ -1703,8 +1707,32 @@ def compute_combined_batch_savings(raw_rows):
                 alloc_material += by_mark[mark]["material_cost"] * share
         alloc_furnace = (combined_furnace * (p["triplex_area"] / triplex_area_total)
                          if triplex_area_total else 0.0)
-        allocation[p["poz"]] = {"raskroy": alloc_raskroy, "furnace": alloc_furnace,
-                                "material": alloc_material}
+        raw_allocation[p["poz"]] = {"raskroy": alloc_raskroy, "furnace": alloc_furnace,
+                                    "material": alloc_material}
+
+    # Разносим целые рубли методом наибольших остатков. Округление вверх по
+    # каждой позиции отдельно могло суммарно превысить стоимость общей партии.
+    def _distribute_rubles(total, key):
+        target = max(int(round(total or 0)), 0)
+        exact = {poz: max(float(parts.get(key) or 0), 0.0)
+                 for poz, parts in raw_allocation.items()}
+        result = {poz: math.floor(value) for poz, value in exact.items()}
+        remainder = target - sum(result.values())
+        ranked = sorted(exact, key=lambda poz: (exact[poz] - result[poz], -poz), reverse=True)
+        for poz in ranked[:max(remainder, 0)]:
+            result[poz] += 1
+        return result
+
+    cut_allocations = _distribute_rubles(combined_raskroy, "raskroy")
+    furnace_allocations = _distribute_rubles(combined_furnace, "furnace")
+    allocation = {
+        poz: {
+            "raskroy": cut_allocations.get(poz, 0),
+            "furnace": furnace_allocations.get(poz, 0),
+            "material": parts["material"],
+        }
+        for poz, parts in raw_allocation.items()
+    }
 
     per_row_total = per_row_raskroy + per_row_furnace + per_row_material
     combined_total = combined_raskroy + combined_furnace + combined_material
@@ -1748,10 +1776,10 @@ def apply_combined_batch(rows, batch_result):
         old_raskroy = sum(l["sum"] or 0 for l in lines if l.get("key") == "cut_sheets")
         old_furnace = sum(l["sum"] or 0 for l in lines
                           if l.get("key") in ("triplex_furnace_fot", "triplex_furnace_electro"))
-        new_raskroy = _ceil_rub(a.get("raskroy", 0)) or 0
-        new_furnace = _ceil_rub(a.get("furnace", 0)) or 0
+        new_raskroy = int(a.get("raskroy", 0) or 0)
+        new_furnace = int(a.get("furnace", 0) or 0)
         delta = (new_raskroy + new_furnace) - (old_raskroy + old_furnace)
-        new_cost_sum = d["cost_sum"] + delta
+        new_cost_sum = max(0, d["cost_sum"] + delta)
         qty = d.get("qty") or 1
         area_m2 = (d.get("height_mm", 0) / 1000.0) * (d.get("width_mm", 0) / 1000.0)
         new_cost_unit = round(new_cost_sum / qty, 2) if qty else 0.0

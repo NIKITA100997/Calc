@@ -11,6 +11,7 @@ import {
   LinkOutlined, AimOutlined, DisconnectOutlined
 } from '@ant-design/icons'
 import NaryadGrid from '../components/NaryadGrid'
+import GlazingPositionDialog, { getGlazingPositionPanes, hasGlazing, type GlassPositionSettings } from '../components/GlazingPositionDialog'
 import {
   api, getBindings, getFields, getLabels, getPreview, getVariables, setBinding, setLabel,
   getKpPreview, getKpColumns, getPasportPreview,
@@ -60,6 +61,13 @@ const ADMIN_CELLS: Record<string, { title: string; desc: string }> = {
 }
 
 export default function NaryadEditorPage() {
+  const currentUser = (() => {
+    try { return JSON.parse(localStorage.getItem('calc_dev_user') || '{}') }
+    catch { return {} }
+  })()
+  const firePermissions = currentUser.companies?.find((company: any) => company.code === 'fire_doors')?.permissions || {}
+  const canEditSettings = !!currentUser.platform_admin || !!firePermissions['settings.edit']
+  const canExportDocuments = !!currentUser.platform_admin || !!firePermissions['documents.export']
   const [selectedDoc, setSelectedDoc] = useState<'naryad' | 'kp' | 'pasport'>(() => {
     const q = new URLSearchParams(window.location.search).get('doc')
     if (q === 'kp' || q === 'pasport') return q
@@ -77,6 +85,7 @@ export default function NaryadEditorPage() {
       return null
     }
   })
+  const [glazingDialogOpen, setGlazingDialogOpen] = useState(false)
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [grid, setGrid] = useState<Record<string, any> | null>(null)
@@ -115,6 +124,12 @@ export default function NaryadEditorPage() {
       setKpColumns(kpCols)
 
       if (selectedDoc === 'naryad') {
+        if (activeDoorParams && hasGlazing(activeDoorParams) && getGlazingPositionPanes(activeDoorParams).some((pane) => !activeDoorParams[pane.key === 'glass' ? 'glass_position_mode' : 'glass2_position_mode'])) {
+          setGlazingDialogOpen(true)
+          setGrid(null)
+          setImages([])
+          return
+        }
         const [f, b, l, p] = await Promise.all([
           getFields(), getBindings(), getLabels(), getPreview(activeDoorParams || undefined),
         ])
@@ -148,6 +163,11 @@ export default function NaryadEditorPage() {
   const [downloadingKp, setDownloadingKp] = useState(false)
 
   const handleDownloadNaryadExcel = async () => {
+    if (!canExportDocuments) return
+    if (activeDoorParams && hasGlazing(activeDoorParams) && getGlazingPositionPanes(activeDoorParams).some((pane) => !activeDoorParams[pane.key === 'glass' ? 'glass_position_mode' : 'glass2_position_mode'])) {
+      setGlazingDialogOpen(true)
+      return
+    }
     setDownloadingNaryad(true)
     try {
       const response = await api.post('/api/naryad/download', {
@@ -169,7 +189,15 @@ export default function NaryadEditorPage() {
     }
   }
 
+  const saveGlazingPositions = (settingsById: Record<string, GlassPositionSettings>) => {
+    const next = { ...(activeDoorParams || {}), ...(settingsById.current || {}) }
+    setActiveDoorParams(next)
+    localStorage.setItem('calc_active_door_params', JSON.stringify(next))
+    setGlazingDialogOpen(false)
+  }
+
   const handleDownloadKpExcel = async () => {
+    if (!canExportDocuments) return
     setDownloadingKp(true)
     try {
       const response = await api.post('/api/kp/download', {
@@ -192,6 +220,7 @@ export default function NaryadEditorPage() {
   }
 
   const handleDownloadDocx = async () => {
+    if (!canExportDocuments) return
     setDownloadingDocx(true)
     try {
       const response = await api.post('/api/pasport/download', {
@@ -260,7 +289,7 @@ export default function NaryadEditorPage() {
     const ref = cellRef(row0, col0)
     setSelected({ ref, row0, col0 })
 
-    if (pendingVarToBind) {
+    if (pendingVarToBind && canEditSettings) {
       try {
         await setBinding(ref, pendingVarToBind.key)
         message.success(`Переменная «${pendingVarToBind.label}» успешно привязана к ячейке ${ref}!`)
@@ -273,6 +302,7 @@ export default function NaryadEditorPage() {
   }
 
   const handleQuickBind = async (variable: VariableEntry, targetCellRef?: string) => {
+    if (!canEditSettings) return
     const targetRef = targetCellRef || selected?.ref
     if (!targetRef) {
       setPendingVarToBind(variable)
@@ -290,6 +320,7 @@ export default function NaryadEditorPage() {
   }
 
   const handleUnbind = async (cell_ref: string, var_label?: string) => {
+    if (!canEditSettings) return
     try {
       await setBinding(cell_ref, null)
       message.success(var_label ? `Переменная «${var_label}» отвязана от ячейки ${cell_ref}` : `Привязка для ячейки ${cell_ref} сброшена`)
@@ -300,6 +331,7 @@ export default function NaryadEditorPage() {
   }
 
   const handleSaveVariable = async (targetCell: string, variableKey: string | null) => {
+    if (!canEditSettings) return
     await setBinding(targetCell, variableKey)
     if (variableKey) {
       message.success(`Ячейка ${targetCell} привязана к ${variableKey}`)
@@ -310,7 +342,7 @@ export default function NaryadEditorPage() {
   }
 
   const handleSaveLabel = async () => {
-    if (!selectedField?.label_cell) return
+    if (!canEditSettings || !selectedField?.label_cell) return
     await setLabel(selectedField.label_cell, labelDraft)
     message.success('Название сохранено')
     refresh()
@@ -430,6 +462,7 @@ export default function NaryadEditorPage() {
       key: 'action',
       width: 180,
       render: (_: any, record: VariableEntry) => {
+        if (!canEditSettings) return <Tag>Только просмотр</Tag>
         const isBound = record.bound_cells && record.bound_cells.length > 0
         if (!isBound) {
           return (
@@ -470,7 +503,16 @@ export default function NaryadEditorPage() {
   const currentBoundKey = selected && selectedDoc === 'naryad' ? currentBindingFor(selected.ref) : null
 
   return (
-    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
+    <div className="naryad-editor-page" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
+      {(!canEditSettings || !canExportDocuments) && (
+        <Alert
+          banner
+          type="info"
+          message={canEditSettings
+            ? 'Редактирование шаблонов доступно. Экспорт документов требует права «Экспорт документов».'
+            : 'Режим просмотра шаблонов. Для изменения привязок и подписей запросите право «Настройки: редактирование».'}
+        />
+      )}
       {/* Шапка страницы */}
       {activeDoorParams && (
         <div style={{
@@ -489,17 +531,18 @@ export default function NaryadEditorPage() {
         </div>
       )}
 
-      <div style={{
+      <div className="naryad-toolbar" style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
         padding: '10px 20px', borderBottom: '1px solid #eee', flexShrink: 0,
       }}>
-        <Space size={16} align="center">
+        <Space className="naryad-toolbar-main" size={16} align="center">
           <Select
             value={selectedDoc}
             onChange={(val) => {
               setSelectedDoc(val)
               setSelected(null)
             }}
+            className="naryad-document-select"
             style={{ width: 310 }}
             options={[
               { label: '📋 Наряд на производство (Excel)', value: 'naryad' },
@@ -518,7 +561,7 @@ export default function NaryadEditorPage() {
             />
           )}
         </Space>
-        <Space>
+        <Space className="naryad-toolbar-actions" wrap>
           {selectedDoc !== 'pasport' ? (
             <>
               <Tag color="geekblue">Привязано в наряде: {boundVars} / {totalVars}</Tag>
@@ -527,7 +570,7 @@ export default function NaryadEditorPage() {
           ) : (
             <Tag color="purple">ГОСТ / ТУ шаблон предприятия</Tag>
           )}
-          {selectedDoc === 'naryad' && (
+          {canExportDocuments && selectedDoc === 'naryad' && (
             <Button
               type="primary"
               icon={<DownloadOutlined />}
@@ -537,7 +580,7 @@ export default function NaryadEditorPage() {
               Скачать Наряд (.xlsx)
             </Button>
           )}
-          {selectedDoc === 'kp' && (
+          {canExportDocuments && selectedDoc === 'kp' && (
             <Button
               type="primary"
               icon={<DownloadOutlined />}
@@ -552,6 +595,14 @@ export default function NaryadEditorPage() {
       </div>
 
       {/* Режим 3: Паспорт изделия (Word / ТУ) */}
+      <GlazingPositionDialog
+        open={glazingDialogOpen}
+        title="Положение стекла для наряда"
+        items={activeDoorParams && hasGlazing(activeDoorParams) ? [{ id: 'current', title: `${activeDoorParams.width || 900}×${activeDoorParams.height || 2100} мм`, params: activeDoorParams }] : []}
+        onCancel={() => setGlazingDialogOpen(false)}
+        onConfirm={saveGlazingPositions}
+      />
+
       {selectedDoc === 'pasport' && (
         <div style={{ flex: 1, overflowY: 'auto', padding: 24, background: '#f5f5f5' }}>
           {loading ? (
@@ -565,8 +616,7 @@ export default function NaryadEditorPage() {
                     <span style={{ fontSize: 17 }}>Паспорт противопожарной двери (Word / ТУ)</span>
                   </Space>
                 }
-                extra={
-                  <Button
+                extra={canExportDocuments ? <Button
                     type="primary"
                     icon={<DownloadOutlined />}
                     size="large"
@@ -574,8 +624,7 @@ export default function NaryadEditorPage() {
                     onClick={handleDownloadDocx}
                   >
                     Скачать в Word (.docx)
-                  </Button>
-                }
+                  </Button> : null}
               >
                 <Row gutter={[24, 24]}>
                   <Col span={14}>
@@ -641,12 +690,12 @@ export default function NaryadEditorPage() {
 
       {/* Режим 1: Сетка документа + инспектор ячейки */}
       {selectedDoc !== 'pasport' && activeTab === 'grid' && (
-        <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="naryad-workspace" style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+          <div className="naryad-grid-container" style={{ flex: 1, minWidth: 0 }}>
             <NaryadGrid data={grid} images={images} onCellSelected={onCellSelected} />
           </div>
 
-          <div style={{
+          <div className="naryad-inspector" style={{
             width: PANEL_WIDTH, flexShrink: 0, borderLeft: '1px solid #eee',
             padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 16,
           }}>
@@ -726,7 +775,7 @@ export default function NaryadEditorPage() {
                       ) : null}
                     </Space>
                   </div>
-                  {currentBoundKey && selected && (
+                  {canEditSettings && currentBoundKey && selected && (
                     <Button
                       size="small"
                       danger
@@ -832,6 +881,7 @@ export default function NaryadEditorPage() {
                                       type="primary"
                                       size="small"
                                       icon={<LinkOutlined />}
+                                      disabled={!canEditSettings}
                                       onClick={() => handleQuickBind(v, selected.ref)}
                                       title={`Привязать «${v.label}» к ячейке ${selected.ref}`}
                                     >
@@ -849,6 +899,7 @@ export default function NaryadEditorPage() {
                                     <Button
                                       size="small"
                                       icon={<AimOutlined />}
+                                      disabled={!canEditSettings}
                                       onClick={() => handleQuickBind(v)}
                                       title="Нажмите, затем кликните нужную ячейку в таблице"
                                     >
@@ -915,10 +966,11 @@ export default function NaryadEditorPage() {
                                 <Space.Compact style={{ width: '100%' }}>
                                   <Input
                                     value={labelDraft}
+                                    disabled={!canEditSettings}
                                     onChange={(e) => setLabelDraft(e.target.value)}
                                     onPressEnter={handleSaveLabel}
                                   />
-                                  <Button type="primary" onClick={handleSaveLabel}>Сохранить</Button>
+                                  <Button type="primary" disabled={!canEditSettings} onClick={handleSaveLabel}>Сохранить</Button>
                                 </Space.Compact>
                               </div>
                             )}
@@ -931,6 +983,7 @@ export default function NaryadEditorPage() {
                                 </Typography.Text>
                                 <Select
                                   style={{ width: '100%', marginBottom: 8 }}
+                                  disabled={!canEditSettings}
                                   showSearch
                                   placeholder="Выберите переменную"
                                   options={varOptions}
@@ -942,6 +995,7 @@ export default function NaryadEditorPage() {
                                 <Space style={{ width: '100%', justifyContent: 'space-between' }}>
                                   <Button
                                     type="primary"
+                                    disabled={!canEditSettings}
                                     onClick={() => handleSaveVariable(selected.ref, customVarDraft)}
                                   >
                                     Сохранить привязку
@@ -949,6 +1003,7 @@ export default function NaryadEditorPage() {
                                   {currentBoundKey && (
                                     <Button
                                       danger
+                                      disabled={!canEditSettings}
                                       onClick={() => handleSaveVariable(selected.ref, null)}
                                     >
                                       Сбросить
@@ -987,6 +1042,7 @@ export default function NaryadEditorPage() {
                               </Typography.Text>
                               <Select
                                 style={{ width: '100%', marginBottom: 8 }}
+                                disabled={!canEditSettings}
                                 showSearch
                                 allowClear
                                 placeholder="Выберите переменную для привязки"
@@ -999,7 +1055,7 @@ export default function NaryadEditorPage() {
                               <Space style={{ width: '100%', justifyContent: 'space-between' }}>
                                 <Button
                                   type="primary"
-                                  disabled={!customVarDraft}
+                                  disabled={!canEditSettings || !customVarDraft}
                                   onClick={() => handleSaveVariable(selected.ref, customVarDraft)}
                                 >
                                   Привязать к {selected.ref}
@@ -1007,6 +1063,7 @@ export default function NaryadEditorPage() {
                                 {currentBoundKey && (
                                   <Button
                                     danger
+                                    disabled={!canEditSettings}
                                     onClick={() => handleSaveVariable(selected.ref, null)}
                                   >
                                     Сбросить

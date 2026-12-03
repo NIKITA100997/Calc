@@ -25,6 +25,7 @@ import {
 
 import { api } from '../api'
 import LabelPrintModal from '../components/LabelPrintModal'
+import GlazingPositionDialog, { type GlassPositionSettings } from '../components/GlazingPositionDialog'
 
 
 
@@ -914,6 +915,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 
   const [calcResult, setCalcResult] = useState<Record<string, any> | null>(null)
+  const [glazingDialogOpen, setGlazingDialogOpen] = useState(false)
 
   // Загрузка позиции заказа при редактировании/пересчёте (?order_id=...&item_id=...)
   useEffect(() => {
@@ -925,7 +927,12 @@ const [activeTab, setActiveTab] = useState('dimensions')
           if (it) {
             setEditingItem(it)
             if (it.params && Object.keys(it.params).length > 0) {
-              setParams(it.params)
+              const restored = { ...it.params }
+              delete restored.glass_pos_bottom_mm
+              delete restored.glass2_pos_bottom_mm
+              if (!['pritvornaya', 'petlevaya'].includes(restored.frame_position)) restored.frame_position = 'petlevaya'
+              if (!['pritvornaya', 'petlevaya'].includes(restored.frame2_position)) restored.frame2_position = 'petlevaya'
+              setParams(restored)
             }
             if (it.quantity) setDoorQuantity(it.quantity)
             if (it.unit_price) setDoorCustomPrice(it.unit_price)
@@ -999,7 +1006,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
         initialParams.width = 900
         initialParams.height = 400
       }
-      setParams(initialParams)
+      if (!queryItemId) setParams(initialParams)
 
     } catch (e: any) {
 
@@ -1017,7 +1024,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
     }
 
-  }, [])
+  }, [queryItemId])
 
 
 
@@ -1032,6 +1039,13 @@ const [activeTab, setActiveTab] = useState('dimensions')
   // Пересчёт себестоимости при каждом изменении параметров (debounce 150ms)
 
   useEffect(() => {
+
+    if (schema && !schema.can_calculate) {
+      setCalcResult(null)
+      return
+    }
+
+    if (!schema) return
 
     if (!params.width || !params.height || !params.pp_class) return
 
@@ -1061,7 +1075,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
     return () => clearTimeout(timer)
 
-  }, [params])
+  }, [params, schema?.can_calculate])
 
 
 
@@ -1087,6 +1101,15 @@ const [activeTab, setActiveTab] = useState('dimensions')
       return true
     })
   }, [params.pp_class, params.pp_variant, params.panels, schema?.variants])
+
+  const frameOptions = (options: any[], includedAvailable = true, replacement = true) => filterOptionsByDoorType(options || []).map((frame: any) => {
+    const isIncluded = includedAvailable && replacement && frame.included
+    const amount = replacement && includedAvailable ? (frame.surcharge ?? 0) : (frame.price ?? 0)
+    return {
+      value: frame.key,
+      label: isIncluded ? `${frame.label} — комплектная, включена` : `${frame.label} — доплата ${Number(amount).toLocaleString()} ₽`,
+    }
+  })
 
   const glazingOptionsForClass = useCallback(() => {
     if (!schema) return []
@@ -1592,6 +1615,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
   const handleSaveCalculation = async () => {
 
+    if (!schema?.can_calculate) {
+      message.info('У вашей роли нет права сохранять расчёты.')
+      return
+    }
+
     if (!checklist.isComplete) {
 
       message.error(`Необходимо заполнить все обязательные поля (${checklist.filledCount} из ${checklist.total}) перед сохранением!`)
@@ -1655,6 +1683,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
     // Открытие модалки добавления двери в заказ
 
   const handleOpenAddToOrder = async () => {
+
+    if (!schema?.can_edit_orders || (!schema?.can_calculate && !queryItemId)) {
+      message.info('Недостаточно прав для изменения этой позиции заказа.')
+      return
+    }
 
     if (!checklist.isComplete) {
 
@@ -1880,11 +1913,18 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
     }
 
+    if ((params.glazing_type && params.glazing_type !== 'none') || (params.glazing2_type && params.glazing2_type !== 'none')) setGlazingDialogOpen(true)
+    else void confirmNaryadGlazingPosition({ current: {} })
+  }
+
+  const confirmNaryadGlazingPosition = async (settingsById: Record<string, GlassPositionSettings>) => {
+    const naryadParams = { ...params, ...(settingsById.current || {}) }
+    setGlazingDialogOpen(false)
     setLoading(true)
 
     try {
 
-      const response = await api.post('/api/naryad/download', { params }, { responseType: 'blob' })
+      const response = await api.post('/api/naryad/download', { params: naryadParams }, { responseType: 'blob' })
 
       const blob = new Blob([response.data], {
 
@@ -2282,6 +2322,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                   style={{ background: '#10b981', borderColor: '#10b981' }}
                   icon={<SaveOutlined />}
                   loading={addingToOrder}
+                  disabled={!schema?.can_edit_orders || (!schema?.can_calculate && !queryItemId)}
                   onClick={handleConfirmAddToOrder}
                 >
                   Сохранить изменения в заказе
@@ -2476,13 +2517,13 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       {/* 2. ДВУХКОЛОНОЧНЫЙ РАБОЧИЙ ЭКРАН */}
 
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+      <div className="pp-calculator-workspace" style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
 
 
 
         {/* ЛЕВАЯ КОЛОНКА (50% ЭКРАНА): ВКЛАДКИ КОНФИГУРАТОРА */}
 
-        <div style={{
+        <div className="pp-configurator-pane" style={{
 
           flex: '0 0 50%',
 
@@ -2912,7 +2953,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                               <Select
                                 value={params.frame}
                                 onChange={(v) => updateParam('frame', v)}
-                                options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                options={frameOptions(schema.frames || [])}
                                 style={{ width: '100%' }}
                               />
                             </Form.Item>
@@ -2922,7 +2963,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                 const checked = e.target.checked
                                 updateParam('has_extra_frame', checked)
                                 if (checked && (!params.extra_frame || params.extra_frame === 'none')) {
-                                  updateParam('extra_frame', params.frame || 'round_no_zinc')
+                                  updateParam('extra_frame', params.frame || 'volume_no_zinc')
                                 }
                               }}
                               style={{ marginBottom: 6 }}
@@ -2933,7 +2974,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                               <Select
                                 value={params.extra_frame || params.frame}
                                 onChange={(v) => updateParam('extra_frame', v)}
-                                options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                options={frameOptions(schema.frames || [], true, false)}
                                 style={{ width: '100%', marginBottom: 6 }}
                               />
                             )}
@@ -3115,7 +3156,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                   )}
 
                   {!isFramuga && (
-                    <Card size="small" title="Тип открывания, позиционирование и порог">
+                    <Card className="pp-opening-threshold-card" size="small" title="Тип открывания, позиционирование и порог">
                       <Row gutter={12}>
                         <Col span={8}>
                           <Form.Item className={requiredFieldClass('opening')} label={requiredLabel('opening', 'Тип открывания')} style={{ marginBottom: 6 }}>
@@ -3188,7 +3229,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-                  <Card size="small" title="Металл и утепление">
+                  <Card className="pp-metal-insulation-card" size="small" title="Металл и утепление">
 
                     <Row gutter={12} align="middle">
 
@@ -3976,7 +4017,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                                   onChange={(v) => updateParam('frame', v)}
 
-                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  options={frameOptions(schema.frames || [])}
 
                                   style={{ width: '100%' }}
 
@@ -3990,7 +4031,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                   const checked = e.target.checked
                                   updateParam('has_extra_frame', checked)
                                   if (checked && (!params.extra_frame || params.extra_frame === 'none')) {
-                                    updateParam('extra_frame', params.frame || 'round_no_zinc')
+                                    updateParam('extra_frame', params.frame || 'volume_no_zinc')
                                   }
                                 }}
                                 style={{ marginBottom: 6 }}
@@ -4001,7 +4042,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                 <Select
                                   value={params.extra_frame || params.frame}
                                   onChange={(v) => updateParam('extra_frame', v)}
-                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  options={frameOptions(schema.frames || [], true, false)}
                                   style={{ width: '100%', marginBottom: 6 }}
                                 />
                               )}
@@ -4019,32 +4060,6 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                   onChange={(v) => updateParam('frame_position', v)}
 
                                   options={(schema.frame_positions || []).map((fp: any) => ({ value: fp.key, label: fp.label }))}
-
-                                  style={{ width: '100%' }}
-
-                                />
-
-                              </Form.Item>
-
-                            </Col>
-
-                            <Col span={8}>
-
-                              <Form.Item label="От пола, мм">
-
-                                <InputNumber
-
-                                  min={100}
-
-                                  max={2500}
-
-                                  step={10}
-
-                                  addonAfter="мм"
-
-                                  value={params.glass_pos_bottom_mm ?? 1000}
-
-                                  onChange={(v) => updateParam('glass_pos_bottom_mm', v !== null && v !== undefined ? v : 1000)}
 
                                   style={{ width: '100%' }}
 
@@ -4195,7 +4210,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                 <Select
                                   value={params.frame2 || params.frame}
                                   onChange={(v) => updateParam('frame2', v)}
-                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  options={frameOptions(schema.frames || [], params.glazing_type === 'none')}
                                   style={{ width: '100%' }}
                                 />
                               </Form.Item>
@@ -4215,23 +4230,10 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                 <Select
                                   value={params.extra_frame2 || params.frame2 || params.frame}
                                   onChange={(v) => updateParam('extra_frame2', v)}
-                                  options={filterOptionsByDoorType(schema.frames || []).map((f: any) => ({ value: f.key, label: f.label }))}
+                                  options={frameOptions(schema.frames || [], true, false)}
                                   style={{ width: '100%', marginTop: 4 }}
                                 />
                               )}
-                            </Col>
-                            <Col span={12}>
-                              <Form.Item label="От пола (ств. 2), мм" style={{ marginBottom: 6 }}>
-                                <InputNumber
-                                  min={100}
-                                  max={2500}
-                                  step={10}
-                                  addonAfter="мм"
-                                  value={params.glass2_pos_bottom_mm ?? 1000}
-                                  onChange={(v) => updateParam('glass2_pos_bottom_mm', v !== null && v !== undefined ? v : 1000)}
-                                  style={{ width: '100%' }}
-                                />
-                              </Form.Item>
                             </Col>
                           </Row>
                         )}
@@ -5254,7 +5256,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
         {/* ПРАВАЯ КОЛОНКА (50% ЭКРАНА): ИТОГИ, ПАНЕЛЬ КНОПОК, ЧЕРТЁЖ И СЕБЕСТОИМОСТЬ */}
-        <div style={{
+        <div className="pp-results-pane" style={{
           flex: '0 0 50%',
           width: '50%',
           maxWidth: '50%',
@@ -5286,10 +5288,10 @@ const [activeTab, setActiveTab] = useState('dimensions')
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <div>
                   <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.8, color: 'rgba(255,255,255,0.75)' }}>
-                    Итоговая цена клиенту
+                    {schema?.can_calculate ? 'Итоговая цена клиенту' : 'Стоимость недоступна для этой роли'}
                   </div>
                   <div style={{ fontSize: 28, fontWeight: 800, lineHeight: 1.15, margin: '2px 0 4px', color: '#ffffff' }}>
-                    {calcResult ? `${calcResult.selling_price.toLocaleString()} ₽` : '...'}
+                    {!schema?.can_calculate ? '—' : calcResult ? `${calcResult.selling_price.toLocaleString()} ₽` : '...'}
                   </div>
                 </div>
 
@@ -5355,7 +5357,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                 icon={<ShoppingOutlined />}
                 onClick={handleOpenAddToOrder}
                 loading={loading}
-                disabled={!checklist.isComplete}
+                disabled={!checklist.isComplete || !schema?.can_edit_orders || (!schema?.can_calculate && !queryItemId)}
                 style={{
                   flex: 2,
                   height: 38,
@@ -5370,11 +5372,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
               </Button>
 
               {/* Выпадающее меню документов */}
-              <Dropdown menu={{ items: documentMenuItems }} trigger={['click']} disabled={!checklist.isComplete}>
+              <Dropdown menu={{ items: documentMenuItems }} trigger={['click']} disabled={!checklist.isComplete || !schema?.can_export_documents}>
                 <Button
                   size="middle"
                   icon={<FileExcelOutlined style={{ color: checklist.isComplete ? '#16a34a' : '#94a3b8' }} />}
-                  disabled={!checklist.isComplete}
+                  disabled={!checklist.isComplete || !schema?.can_export_documents}
                   style={{
                     height: 38,
                     fontSize: 12,
@@ -5407,7 +5409,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                 icon={<SaveOutlined />}
                 onClick={handleSaveCalculation}
                 loading={loading}
-                disabled={!checklist.isComplete}
+                disabled={!checklist.isComplete || !schema?.can_calculate}
                 style={{ height: 38, fontSize: 12, color: '#475569', borderRadius: 6 }}
                 title="Сохранить расчет в базу расчетов"
               >
@@ -5476,7 +5478,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
                   <CheckCircleOutlined />
-                  <span>Все обязательные параметры заполнены (12 из 12) — готово к заказу</span>
+                  <span>Все обязательные параметры заполнены ({checklist.filledCount} из {checklist.total}) — готово к заказу</span>
                 </div>
                 <Tag color="success" style={{ margin: 0, fontWeight: 600, fontSize: 11 }}>100% заполнено</Tag>
               </div>
@@ -5699,6 +5701,8 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
         confirmLoading={addingToOrder}
 
+        okButtonProps={{ disabled: !schema?.can_edit_orders || (!schema?.can_calculate && !queryItemId) }}
+
         okText="Добавить в заказ"
 
         cancelText="Отмена"
@@ -5822,6 +5826,14 @@ const [activeTab, setActiveTab] = useState('dimensions')
         </div>
 
       </Modal>
+
+      <GlazingPositionDialog
+        open={glazingDialogOpen}
+        title="Положение стекла для наряда"
+        items={[{ id: 'current', title: `${params.width || 900}×${params.height || 2100} мм`, params }]}
+        onCancel={() => setGlazingDialogOpen(false)}
+        onConfirm={confirmNaryadGlazingPosition}
+      />
 
       <LabelPrintModal
         open={isLabelModalOpen}

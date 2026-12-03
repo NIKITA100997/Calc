@@ -9,7 +9,7 @@ import os
 import sys
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Response, HTTPException
 from pydantic import BaseModel
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,6 +19,7 @@ import door_scheme
 from openpyxl.utils import get_column_letter
 
 from backend.auth import get_current_user, get_optional_user
+from backend.naryad_glazing import validate_glazing_position
 
 router = APIRouter(prefix="/api/naryad", tags=["naryad"])
 
@@ -303,6 +304,10 @@ class PreviewIn(BaseModel):
 @router.post("/preview")
 def generate_preview(payload: Optional[PreviewIn] = None, user: Optional[dict] = Depends(get_optional_user)):
     door_params = (payload.params if payload and payload.params else None) or _naryad_sample_params()
+    try:
+        validate_glazing_position(door_params)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     
     scheme_img = None
     try:
@@ -365,6 +370,10 @@ def generate_preview(payload: Optional[PreviewIn] = None, user: Optional[dict] =
 @router.post("/download")
 def download_naryad(payload: Optional[PreviewIn] = None):
     door_params = (payload.params if payload and payload.params else None) or _naryad_sample_params()
+    try:
+        validate_glazing_position(door_params)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     scheme_img = None
     try:
         scheme_img, _ = door_scheme.render_scheme(door_params)

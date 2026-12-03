@@ -23,6 +23,7 @@ import {
 } from '@ant-design/icons'
 import DoorBlueprint, { RAL_HEX_MAP } from './DoorBlueprint'
 import { api } from '../api'
+import GlazingPositionDialog, { hasGlazing, type GlassPositionSettings } from './GlazingPositionDialog'
 
 export interface NaryadOrderItem {
   id: number
@@ -62,6 +63,7 @@ interface Props {
   initialItemId?: number
   initialItemIndex?: number
   onOpenLabelModal?: (orderId: number, item: NaryadOrderItem) => void
+  canExportDocuments?: boolean
 }
 
 const STAGE_TITLES: Record<string, { label: string; color: string }> = {
@@ -81,10 +83,12 @@ export default function InteractiveNaryadModal({
   initialItemId,
   initialItemIndex = 0,
   onOpenLabelModal,
+  canExportDocuments = true,
 }: Props) {
   const [items, setItems] = useState<NaryadOrderItem[]>([])
   const [selectedIndex, setSelectedIndex] = useState<number>(0)
   const [downloading, setDownloading] = useState(false)
+  const [glazingDialogOpen, setGlazingDialogOpen] = useState(false)
 
   // Инициализация позиций
   useEffect(() => {
@@ -126,10 +130,22 @@ export default function InteractiveNaryadModal({
 
   // Скачивание наряда
   const handleDownloadNaryad = async () => {
-    if (!order || !currentItem) return
+    if (!canExportDocuments || !order || !currentItem) return
+    if (items.some((item) => hasGlazing(item.params || {}))) {
+      setGlazingDialogOpen(true)
+      return
+    }
+    await downloadNaryadZip({})
+  }
+
+  const downloadNaryadZip = async (settingsById: Record<string, GlassPositionSettings>) => {
+    if (!canExportDocuments || !order || !currentItem) return
     try {
       setDownloading(true)
-      const res = await api.get(`/api/naryad/export-zip/${order.id}`, { responseType: 'blob' })
+      const glazed = items.filter((item) => hasGlazing(item.params || {}))
+      const res = glazed.length
+        ? await api.post(`/api/orders/${order.id}/naryads-zip`, { settings_by_item_id: settingsById }, { responseType: 'blob' })
+        : await api.get(`/api/orders/${order.id}/naryads-zip`, { responseType: 'blob' })
       const blob = new Blob([res.data], { type: 'application/zip' })
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -145,6 +161,11 @@ export default function InteractiveNaryadModal({
     } finally {
       setDownloading(false)
     }
+  }
+
+  const confirmGlazingPositions = async (settingsById: Record<string, GlassPositionSettings>) => {
+    setGlazingDialogOpen(false)
+    await downloadNaryadZip(settingsById)
   }
 
   // Печать карточки
@@ -171,6 +192,7 @@ export default function InteractiveNaryadModal({
   const secLeafW = isDouble ? (leafW - workLeafW) : 0
 
   return (
+    <>
     <Modal
       open={open}
       onCancel={onClose}
@@ -563,7 +585,7 @@ export default function InteractiveNaryadModal({
           gap: 10,
         }}>
           <Space wrap>
-            <Button
+            {canExportDocuments && <Button
               type="primary"
               icon={<FileExcelOutlined />}
               onClick={handleDownloadNaryad}
@@ -571,9 +593,9 @@ export default function InteractiveNaryadModal({
               style={{ background: '#16a34a', borderColor: '#16a34a', fontWeight: 600 }}
             >
               📋 Скачать наряд (.zip)
-            </Button>
+            </Button>}
 
-            {onOpenLabelModal && (
+            {canExportDocuments && onOpenLabelModal && (
               <Button
                 icon={<TagOutlined style={{ color: '#d97706' }} />}
                 onClick={() => onOpenLabelModal(order.id, currentItem)}
@@ -597,5 +619,14 @@ export default function InteractiveNaryadModal({
         </div>
       </div>
     </Modal>
+      <GlazingPositionDialog
+        open={glazingDialogOpen}
+        title="Положение стекла для нарядов"
+        items={items.filter((item) => hasGlazing(item.params || {})).map((item) => ({ id: item.id, title: `Позиция ${item.item_number}`, params: item.params || {} }))}
+        onCancel={() => setGlazingDialogOpen(false)}
+        onConfirm={confirmGlazingPositions}
+        confirmLoading={downloading}
+      />
+    </>
   )
 }

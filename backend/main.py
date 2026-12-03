@@ -256,7 +256,7 @@ def list_my_companies(current_user: dict = Depends(get_current_user)):
 def list_company_members(company_code: str, current_user: dict = Depends(get_current_user)):
     """List only same-company users for assignment controls."""
     access = db.get_user_company_access(current_user['id'], company_code)
-    if not access or not access['permissions'].get('orders.manage'):
+    if not current_user.get('platform_admin') and (not access or not access['permissions'].get('orders.manage')):
         raise HTTPException(status_code=403, detail="Недостаточно прав для назначения ответственных")
     return db.get_company_members(company_code)
 

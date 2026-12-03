@@ -352,10 +352,12 @@ def get_auto_params(params):
 
         auto['frame_zinc'] = 'оцинк' if 'zinc' in params.get('frame', '') else 'без цинка'
 
+        _g1_mode = params.get('glass_position_mode')
         _g1_bot = params.get('glass_pos_bottom_mm')
         auto['glass_anchor_text'] = (
-            f"От пола {int(_g1_bot)} мм" if _g1_bot is not None
-            else _anchor_labels.get(params.get('glass_anchor', 'center'), '')
+            f"От пола {int(_g1_bot)} мм" if _g1_mode == 'custom' and _g1_bot is not None
+            else 'Стандарт — по решению конструктора' if _g1_mode == 'standard'
+            else ''
         )
 
 
@@ -385,12 +387,15 @@ def get_auto_params(params):
 
         auto['frame2_type'] = 'объемная' if ('round' in frame2 or 'volume' in frame2) else 'плоская'
 
+        _g2_mode = params.get('glass2_position_mode')
         _g2_bot = params.get('glass2_pos_bottom_mm')
-        if _g2_bot is None and params.get('_g2_same'):
-            _g2_bot = params.get('glass_pos_bottom_mm')
+        if params.get('_g2_same'):
+            _g2_mode = _g2_mode or params.get('glass_position_mode')
+            _g2_bot = _g2_bot if _g2_bot is not None else params.get('glass_pos_bottom_mm')
         auto['glass2_anchor_text'] = (
-            f"От пола {int(_g2_bot)} мм" if _g2_bot is not None
-            else _anchor_labels.get(params.get('glass2_anchor', 'center'), '')
+            f"От пола {int(_g2_bot)} мм" if _g2_mode == 'custom' and _g2_bot is not None
+            else 'Стандарт — по решению конструктора' if _g2_mode == 'standard'
+            else ''
         )
 
 
@@ -2242,6 +2247,30 @@ def generate_naryad_excel(naryad_data, output_filename=None):
         for _col in ('G', 'H', 'I', 'J'):
 
             _ensure_font(ws, f'{_col}{width_row}', bold=True, size=14)
+
+        if obn_type == 'pritvor':
+            # На внутреннем открывании маркируем стороны, где размер ОБН задан.
+            # В этой строке цеху нужен признак наличия, не размер детали.
+            _side_widths = (
+                ('G', 'nalichnik_width_zamkovaya'),
+                ('H', 'nalichnik_width_verhniy'),
+                ('I', 'nalichnik_width_petlevaya'),
+                ('J', 'nalichnik_width_nizhniy'),
+            )
+            for _col, _key in _side_widths:
+                if _col == 'J' and not has_nizhnik:
+                    ws[f'{_col}8'] = None
+                    continue
+                _value = params.get(_key, 60)
+                ws[f'{_col}8'] = 'ДА' if float(_value or 0) > 0 else None
+                if ws[f'{_col}8'] is not None:
+                    _ensure_font(ws, f'{_col}8', bold=True, size=14)
+
+    else:
+        # Отдельная строка базового исполнения: без ОБН по всем сторонам.
+        for _col in ('G', 'H', 'I', 'J'):
+            ws[f'{_col}9'] = 'ДА'
+            _ensure_font(ws, f'{_col}9', bold=True, size=14)
 
 
 
