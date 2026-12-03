@@ -345,8 +345,8 @@ def generate_single_label_png(fields: Dict[str, str], orientation: str = "vertic
 
 
 def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: int = 150) -> bytes:
-    """Генерирует лист(ы) А4 PDF (2 колонки, 16 дверей/лист): крупные QR-коды 22x22 мм с большим
-    вертикальным зазором (~12 мм) между кодами для безошибочного сканирования."""
+    """Генерирует лист(ы) А4 PDF (3 колонки, 24 двери/лист): крупные QR-коды 22x22 мм с большим
+    зазором (~11 мм по вертикали и >40 мм по горизонтали) для безошибочного сканирования."""
     import qrcode
     from PIL import Image, ImageDraw
 
@@ -356,18 +356,19 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
     # A4 portrait at 150 DPI: 210x297 mm -> 1240x1754 px
     page_w = int(round(210 / 25.4 * dpi))
     page_h = int(round(297 / 25.4 * dpi))
-    margin = int(round(8.5 / 25.4 * dpi))  # ~50 px
-    col_gap = 24
-    col_w = (page_w - margin * 2 - col_gap) // 2
+    margin = int(round(7.5 / 25.4 * dpi))  # ~44 px
+    cols_count = 3
+    col_gap = 18
+    col_w = (page_w - margin * 2 - col_gap * (cols_count - 1)) // cols_count  # ~372 px
 
     f_title = _get_font(bold=True, size=24)
     f_sub = _get_font(bold=False, size=15)
-    f_num = _get_font(bold=True, size=20)
-    f_door = _get_font(bold=True, size=15)
-    f_meta = _get_font(bold=False, size=14)
-    f_code = _get_font(bold=True, size=13)
+    f_num = _get_font(bold=True, size=18)
+    f_door = _get_font(bold=True, size=12)
+    f_meta = _get_font(bold=False, size=11)
+    f_code = _get_font(bold=True, size=11)
 
-    def _wrap_text(draw_obj, text: str, font, max_w: int, max_lines: int = 3) -> List[str]:
+    def _wrap_text(draw_obj, text: str, font, max_w: int, max_lines: int = 4) -> List[str]:
         words = (text or "").split()
         if not words:
             return []
@@ -399,11 +400,11 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
             lines[-1] = last + "…"
         return lines
 
-    header_h = 68
-    row_h = 198
-    card_h = 178
-    rows_per_col = max(1, (page_h - margin * 2 - header_h) // row_h)  # 8 рядов = 16 на лист
-    items_per_page = rows_per_col * 2
+    header_h = 66
+    row_h = 196
+    card_h = 174
+    rows_per_col = max(1, (page_h - margin * 2 - header_h) // row_h)  # 8 рядов = 24 на лист
+    items_per_page = rows_per_col * cols_count
 
     pages: List[Image.Image] = []
     total_pages = (len(items) + items_per_page - 1) // items_per_page
@@ -420,16 +421,16 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
             fill="#444444",
             font=f_sub,
         )
-        draw.line([(margin, y_top + 58), (page_w - margin, y_top + 58)], fill="#1677ff", width=2)
+        draw.line([(margin, y_top + 56), (page_w - margin, y_top + 56)], fill="#1677ff", width=2)
 
         chunk = items[p_idx * items_per_page : (p_idx + 1) * items_per_page]
-        qr_size = 132  # ~22.3 x 22.3 мм
-        text_pad = 10
+        qr_size = 130  # ~22 x 22 мм (не меняем размер кода)
+        text_pad = 7
         text_max_w = col_w - qr_size - text_pad * 3
 
         for idx_in_page, it in enumerate(chunk):
-            col_i = idx_in_page % 2
-            row_i = idx_in_page // 2
+            col_i = idx_in_page % cols_count
+            row_i = idx_in_page // cols_count
             x0 = margin + col_i * (col_w + col_gap)
             y0 = margin + header_h + row_i * row_h
 
@@ -445,26 +446,27 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
 
             # 1-я строка: № двери + маркировка
             hdr_left = f"№{door_num}" + (f" ({marking})" if marking else "")
-            draw.text((x0 + text_pad, y0 + 10), hdr_left[:26], fill="#000000", font=f_num)
+            hdr_lines = _wrap_text(draw, hdr_left, f_num, text_max_w, max_lines=1)
+            draw.text((x0 + text_pad, y0 + 8), hdr_lines[0] if hdr_lines else hdr_left, fill="#000000", font=f_num)
 
-            # 2-4 строки: полное название двери с переносом (до 3 строк)
-            title_lines = _wrap_text(draw, title, f_door, text_max_w, max_lines=3)
-            ty = y0 + 38
+            # Полное название двери с переносом до 4 строк
+            title_lines = _wrap_text(draw, title, f_door, text_max_w, max_lines=4)
+            ty = y0 + 32
             for tl in title_lines:
                 draw.text((x0 + text_pad, ty), tl, fill="#111111", font=f_door)
-                ty += 20
+                ty += 16
 
             # Размеры / цвет
             meta_str = f"{dims} · {color}".strip(" ·")
             meta_lines = _wrap_text(draw, meta_str, f_meta, text_max_w, max_lines=2)
-            my = max(ty + 4, y0 + card_h - 48)
+            my = max(ty + 4, y0 + card_h - 46)
             for ml in meta_lines[:1]:
                 draw.text((x0 + text_pad, my), ml, fill="#444444", font=f_meta)
 
             # Код под текстом
-            draw.text((x0 + text_pad, y0 + card_h - 24), scan_code, fill="#1677ff", font=f_code)
+            draw.text((x0 + text_pad, y0 + card_h - 22), scan_code, fill="#1677ff", font=f_code)
 
-            # Крупный QR-код справа с отступами сверху/снизу по 23 px (итого ~66 px до соседнего QR)
+            # Крупный QR-код справа (130x130 px, зазор по вертикали ~66 px)
             qr = qrcode.QRCode(version=1, box_size=5, border=2)
             qr.add_data(scan_code)
             qr.make(fit=True)
