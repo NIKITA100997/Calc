@@ -363,7 +363,8 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
 
     f_title = _get_font(bold=True, size=24)
     f_sub = _get_font(bold=False, size=15)
-    f_num = _get_font(bold=True, size=18)
+    f_num = _get_font(bold=True, size=28)
+    f_mark = _get_font(bold=True, size=13)
     f_door = _get_font(bold=True, size=12)
     f_meta = _get_font(bold=False, size=11)
     f_code = _get_font(bold=True, size=11)
@@ -444,17 +445,23 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
 
             draw.rectangle([x0, y0, x0 + col_w, y0 + card_h], outline="#444444", width=2)
 
-            # 1-я строка: № двери + маркировка
-            hdr_left = f"№{door_num}" + (f" ({marking})" if marking else "")
-            hdr_lines = _wrap_text(draw, hdr_left, f_num, text_max_w, max_lines=1)
-            draw.text((x0 + text_pad, y0 + 8), hdr_lines[0] if hdr_lines else hdr_left, fill="#000000", font=f_num)
+            # 1-я строка: КРУПНЫЙ № двери + маркировка справа/рядом
+            num_txt = f"№{door_num}"
+            draw.text((x0 + text_pad, y0 + 4), num_txt, fill="#000000", font=f_num)
+            num_bbox = draw.textbbox((0, 0), num_txt, font=f_num)
+            num_w = num_bbox[2] - num_bbox[0]
+            if marking:
+                mark_avail_w = max(40, text_max_w - num_w - 8)
+                mark_lines = _wrap_text(draw, f"({marking})", f_mark, mark_avail_w, max_lines=1)
+                if mark_lines:
+                    draw.text((x0 + text_pad + num_w + 6, y0 + 15), mark_lines[0], fill="#222222", font=f_mark)
 
             # Полное название двери с переносом до 4 строк
             title_lines = _wrap_text(draw, title, f_door, text_max_w, max_lines=4)
-            ty = y0 + 32
+            ty = y0 + 38
             for tl in title_lines:
                 draw.text((x0 + text_pad, ty), tl, fill="#111111", font=f_door)
-                ty += 16
+                ty += 15
 
             # Размеры / цвет
             meta_str = f"{dims} · {color}".strip(" ·")
