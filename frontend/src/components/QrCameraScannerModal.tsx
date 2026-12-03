@@ -152,34 +152,125 @@ export default function QrCameraScannerModal({ open, onClose, onDetected }: QrCa
     }
   }, [open, continuousMode])
 
+  const tryJsQrOnRegion = (
+    source: CanvasImageSource,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    maxSide: number,
+    enhanceContrast: boolean = false
+  ): string | null => {
+    const scale = Math.min(1, maxSide / Math.max(sw, sh))
+    const cw = Math.max(1, Math.round(sw * scale))
+    const ch = Math.max(1, Math.round(sh * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = cw
+    canvas.height = ch
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return null
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch)
+    const imgData = ctx.getImageData(0, 0, cw, ch)
+    if (enhanceContrast) {
+      const d = imgData.data
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
+        const v = lum < 128 ? Math.max(0, lum * 0.6) : Math.min(255, 255 - (255 - lum) * 0.6)
+        d[i] = v
+        d[i + 1] = v
+        d[i + 2] = v
+      }
+    }
+    const qr = jsQR(imgData.data, cw, ch, { inversionAttempts: 'attemptBoth' })
+    return qr?.data ? qr.data : null
+  }
+
+  const decodeQrFromFile = async (file: File): Promise<string | null> => {
+    let source: CanvasImageSource
+    let width = 0
+    let height = 0
+    let bitmap: ImageBitmap | null = null
+    let objectUrl: string | null = null
+
+    try {
+      if (typeof createImageBitmap === 'function') {
+        bitmap = await createImageBitmap(file)
+        source = bitmap
+        width = bitmap.width
+        height = bitmap.height
+      } else {
+        objectUrl = URL.createObjectURL(file)
+        const img = new Image()
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve()
+          img.onerror = () => reject(new Error('Не удалось загрузить изображение'))
+          img.src = objectUrl!
+        })
+        source = img
+        width = img.naturalWidth || img.width
+        height = img.naturalHeight || img.height
+      }
+
+      if (!width || !height) return null
+
+      // 1. Сначала пробуем нативный BarcodeDetector на полном разрешении
+      if ('BarcodeDetector' in window) {
+        try {
+          const detector = new (window as any).BarcodeDetector({ formats: ['qr_code'] })
+          const codes = await detector.detect(source)
+          if (codes && codes.length > 0) {
+            const valid = codes.filter((c: any) => c?.rawValue)
+            if (valid.length === 1) return valid[0].rawValue
+            if (valid.length > 1) {
+              const cx = width / 2
+              const cy = height / 2
+              valid.sort((a: any, b: any) => {
+                const ba = a.boundingBox || { x: cx, y: cy, width: 0, height: 0 }
+                const bb = b.boundingBox || { x: cx, y: cy, width: 0, height: 0 }
+                const da = Math.hypot(ba.x + ba.width / 2 - cx, ba.y + ba.height / 2 - cy)
+                const db = Math.hypot(bb.x + bb.width / 2 - cx, bb.y + bb.height / 2 - cy)
+                return da - db
+              })
+              return valid[0].rawValue
+            }
+          }
+        } catch {
+          // fallback to jsQR below
+        }
+      }
+
+      // 2. Фоллбэк на jsQR: центральные кропы + разные масштабы + контраст
+      const attempts: Array<() => string | null> = [
+        () => tryJsQrOnRegion(source, Math.round(width * 0.2), Math.round(height * 0.2), Math.round(width * 0.6), Math.round(height * 0.6), 1600, false),
+        () => tryJsQrOnRegion(source, Math.round(width * 0.3), Math.round(height * 0.3), Math.round(width * 0.4), Math.round(height * 0.4), 1200, false),
+        () => tryJsQrOnRegion(source, 0, 0, width, height, 2200, false),
+        () => tryJsQrOnRegion(source, 0, 0, width, height, 1200, false),
+        () => tryJsQrOnRegion(source, 0, 0, width, height, 800, false),
+        () => tryJsQrOnRegion(source, Math.round(width * 0.2), Math.round(height * 0.2), Math.round(width * 0.6), Math.round(height * 0.6), 1400, true),
+        () => tryJsQrOnRegion(source, 0, 0, width, height, 1600, true),
+      ]
+
+      for (const run of attempts) {
+        const found = run()
+        if (found) return found
+      }
+      return null
+    } finally {
+      if (bitmap) bitmap.close()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }
+
   const handlePhotoCapture = async (file: File | undefined) => {
     if (!file) return
     setDecodingPhoto(true)
     setCameraError('')
     try {
-      const imgUrl = URL.createObjectURL(file)
-      const img = new Image()
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve()
-        img.onerror = () => reject(new Error('Не удалось загрузить изображение'))
-        img.src = imgUrl
-      })
-      const canvas = document.createElement('canvas')
-      const maxSide = 1200
-      const scale = Math.min(1, maxSide / Math.max(img.width, img.height))
-      canvas.width = Math.round(img.width * scale)
-      canvas.height = Math.round(img.height * scale)
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('Canvas недоступен')
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-      URL.revokeObjectURL(imgUrl)
-
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-      const qr = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' })
-      if (qr && qr.data) {
-        handleCodeFound(qr.data)
+      const found = await decodeQrFromFile(file)
+      if (found) {
+        handleCodeFound(found)
       } else {
-        setCameraError('QR-код на фото не распознан. Попробуйте поднести камеру ближе и сфокусироваться на одном коде.')
+        setCameraError('QR-код на фото не распознан. Сфотографируйте один QR-код крупнее и чётче (чтобы он занимал хотя бы четверть кадра).')
       }
     } catch (err: any) {
       setCameraError(err?.message || 'Ошибка обработки фото')
@@ -191,6 +282,8 @@ export default function QrCameraScannerModal({ open, onClose, onDetected }: QrCa
   const renderPhotoCaptureButton = (label: string, primary: boolean = false, useCapture: boolean = true) => (
     <label
       style={{
+        position: 'relative',
+        overflow: 'hidden',
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -219,12 +312,13 @@ export default function QrCameraScannerModal({ open, onClose, onDetected }: QrCa
           void handlePhotoCapture(f)
         }}
         style={{
-          position: 'fixed',
-          left: -9999,
-          top: -9999,
-          width: 1,
-          height: 1,
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
           opacity: 0,
+          cursor: decodingPhoto ? 'wait' : 'pointer',
+          margin: 0,
         }}
       />
     </label>
