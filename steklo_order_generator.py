@@ -70,21 +70,24 @@ PRETEMPERED_GLASSES = {"6мм закалённое"}
 
 def glass_options(packet_type):
     if packet_type == "Противопожарный":
-        return list(FIRE_GLASSES)
+        return get_fire_glasses()
+    groups = get_simple_glass_groups()
+    simple_all = get_simple_glasses()
     if packet_type == TRIPLEX_ONLY_TYPE:
-        return list(SIMPLE_GLASS_GROUPS["Триплекс"])   # только 3.1.3 / 4.1.4
+        return list(groups.get("Триплекс", []))   # только 3.1.3 / 4.1.4 + пользовательский триплекс
     if packet_type == GLASS_ONLY_TYPE:
         # Листовые стёкла в нарезку (без триплекса)
-        return [g for g in SIMPLE_GLASSES if g not in SIMPLE_GLASS_GROUPS["Триплекс"]]
-    return list(SIMPLE_GLASSES)
+        tri = set(groups.get("Триплекс", []))
+        return [g for g in simple_all if g not in tri]
+    return simple_all
 
 
 def spacer_options(packet_type):
     if packet_type == "Противопожарный":
-        return list(FIRE_SPACERS)
+        return get_fire_spacers()
     if packet_type in (TRIPLEX_ONLY_TYPE, GLASS_ONLY_TYPE):
         return []                                       # рамки нет — это не стеклопакет
-    return list(SIMPLE_SPACERS)
+    return get_simple_spacers()
 
 
 # Два вида закалки — решение пользователя 2026-09-14 (разные поставщики/цены:
@@ -129,7 +132,7 @@ def temper_kind(t):
 
 
 def _glass_token(g, temper="", facet=False):
-    t = _GLASS_TOKEN.get(g, g)
+    t = get_glass_token_map().get(g, g)
     kind = temper_kind(temper)
     has_facet = bool(facet and is_facet_eligible(g))
 
@@ -178,20 +181,36 @@ def _spacer_mm(s):
     return int(m.group()) if m else 0
 
 
-def build_filling(packet_type, glasses, spacers, tempers=None, facets=None, gel_type=None):
+def _normalize_edges(packet_type, glasses, edges=None):
+    """Кромка обязательна для ППЖ; для остальных типов выбирается по каждому стеклу."""
+    n = len(glasses or [])
+    if packet_type == "Противопожарный":
+        return [True] * n
+    if edges is None:
+        return [False] * n
+    return [bool(e) for e in (list(edges) + [False] * n)[:n]]
+
+
+def build_filling(packet_type, glasses, spacers, tempers=None, facets=None, gel_type=None, edges=None):
     """glasses — список марок (>=2); spacers — список рамок (len = len(glasses)-1);
     tempers — список '' | 'regular' | 'energy' на каждое стекло (в формуле
     «(зак)»/«(энергозак)»; для триплекса метка ставится на обоих внешних
     стёклах); также принимает старый формат bool (True = 'regular').
-    facets — список bool (True = фацет на стекло, доступен только для 5М1 и 6 comfort gray).
-    gel_type — марка противопожарного геля ('refra01' | 'dvr') для ППЖ.
-    Возвращает {'formula', 'thickness_mm', 'nonstd'(bool), 'packet_type', 'facets', 'gel_type'}."""
+    facets — список bool (True = фацет на стекло).
+    edges — список bool (True = кромка на стекло; для ППЖ всегда True).
+    gel_type — марка противопожарного геля ('refra01' | 'dvr' | custom) для ППЖ.
+    Возвращает {'formula', 'thickness_mm', 'nonstd'(bool), 'packet_type', 'facets', 'edges', 'gel_type'}."""
+    pretempered = get_pretempered_glasses()
+    glass_mm = get_glass_mm_map()
+    nonstd_set = get_nonstd_glasses()
     tempers = [temper_kind(t) for t in (list(tempers or []) + [""] * len(glasses))[:len(glasses)]]
-    tempers = ["" if g in PRETEMPERED_GLASSES else t for g, t in zip(glasses, tempers)]
+    tempers = ["" if g in pretempered else t for g, t in zip(glasses, tempers)]
     facets = [(bool(f) and is_facet_eligible(g)) for f, g in zip(
         (list(facets or []) + [False] * len(glasses))[:len(glasses)],
         glasses
     )]
+    edges_norm = _normalize_edges(packet_type, glasses, edges)
+    edges_norm = _normalize_edges(packet_type, glasses, edges)
     parts = []
     for i, g in enumerate(glasses):
         parts.append(_glass_token(g, tempers[i], facets[i]))
@@ -199,15 +218,15 @@ def build_filling(packet_type, glasses, spacers, tempers=None, facets=None, gel_
             parts.append(_spacer_token(spacers[i]))
     formula = "-".join(parts)
 
-    thickness = sum(_GLASS_MM.get(g, 4) for g in glasses) + sum(_spacer_mm(s) for s in spacers)
+    thickness = sum(glass_mm.get(g, 4) for g in glasses) + sum(_spacer_mm(s) for s in spacers)
     nonstd = (packet_type == "Противопожарный"
-              or any(g in _NONSTD_GLASSES for g in glasses)
+              or any(g in nonstd_set for g in glasses)
               or any(tempers)
               or any(facets))
     return {"formula": formula, "thickness_mm": thickness,
             "nonstd": bool(nonstd), "packet_type": packet_type,
             "glasses": list(glasses), "spacers": list(spacers),
-            "tempers": tempers, "facets": facets,
+            "tempers": tempers, "facets": facets, "edges": edges_norm,
             "gel_type": normalize_fire_gel(gel_type) if packet_type == "Противопожарный" else None}
 
 
@@ -341,10 +360,12 @@ FACET_ELIGIBLE_GLASSES = {"5М1", "6 comfort gray"}
 
 def is_facet_eligible(g: str) -> bool:
     """Проверяет, разрешён ли фацет для данной марки стекла.
-    Разрешён только для 6 comfort grey / 6 comfort gray и 5М1 / 5м1.
+    Разрешён для 6 comfort gray / 5М1 и пользовательских стёкол с флагом facet_eligible.
     """
     if not g:
         return False
+    if g in get_facet_eligible_glasses():
+        return True
     s = str(g).strip().lower().replace("grey", "gray")
     if s in ("5m1", "5м1"):
         return True
@@ -377,13 +398,20 @@ FIRE_GEL_DEFAULT = "refra01"
 
 
 def normalize_fire_gel(val):
-    """Нормализует марку противопожарного геля к ключу FIRE_GELS ('refra01' | 'dvr')."""
+    """Нормализует марку противопожарного геля к ключу get_fire_gels()."""
     if not val:
         return FIRE_GEL_DEFAULT
-    s = str(val).strip().lower()
+    all_gels = get_fire_gels()
+    raw = str(val).strip()
+    if raw in all_gels:
+        return raw
+    s = raw.lower()
+    for code, meta in all_gels.items():
+        if s == code.lower() or s == (meta.get("label") or "").lower():
+            return code
     if "двр" in s or "dvr" in s:
         return "dvr"
-    return "refra01"
+    return FIRE_GEL_DEFAULT
 
 
 def _panes_to_cut(g):
@@ -593,6 +621,296 @@ def save_price_overrides(mapping):
     return PRICE_OVERRIDE_PATH
 
 
+# --- Пользовательский расширяемый каталог (стёкла, рамки, плёнки, гели) ----
+CATALOG_CUSTOM_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "steklo_catalog_custom.json")
+_custom_cat_cache = {"mtime": None, "data": None}
+_EMPTY_CUSTOM_CATALOG = {"glasses": [], "frames": [], "films": [], "gels": []}
+
+
+def _empty_custom_catalog():
+    return {"glasses": [], "frames": [], "films": [], "gels": []}
+
+
+def load_custom_catalog():
+    """Читает steklo_catalog_custom.json с кешированием по mtime."""
+    try:
+        mtime = os.stat(CATALOG_CUSTOM_PATH).st_mtime
+    except OSError:
+        _custom_cat_cache["mtime"], _custom_cat_cache["data"] = None, _empty_custom_catalog()
+        return _empty_custom_catalog()
+    if _custom_cat_cache["mtime"] != mtime or _custom_cat_cache["data"] is None:
+        try:
+            with open(CATALOG_CUSTOM_PATH, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if not isinstance(loaded, dict):
+                loaded = _empty_custom_catalog()
+        except (OSError, ValueError):
+            loaded = _empty_custom_catalog()
+        data = _empty_custom_catalog()
+        for k in data:
+            if isinstance(loaded.get(k), list):
+                data[k] = loaded[k]
+        _custom_cat_cache["data"] = data
+        _custom_cat_cache["mtime"] = mtime
+    return _custom_cat_cache["data"]
+
+
+def save_custom_catalog(data):
+    """Сохраняет пользовательский каталог в steklo_catalog_custom.json."""
+    clean = _empty_custom_catalog()
+    for k in clean:
+        if isinstance((data or {}).get(k), list):
+            clean[k] = data[k]
+    with open(CATALOG_CUSTOM_PATH, "w", encoding="utf-8") as f:
+        json.dump(clean, f, ensure_ascii=False, indent=2)
+    _custom_cat_cache["mtime"] = None
+    _custom_cat_cache["data"] = None
+    return CATALOG_CUSTOM_PATH
+
+
+def add_custom_catalog_item(kind, item):
+    """Добавляет или обновляет позицию в пользовательском каталоге ('glasses'|'frames'|'films'|'gels')."""
+    cat = load_custom_catalog()
+    if kind not in cat:
+        raise ValueError(f"Неизвестный тип каталога: {kind}")
+    if kind == "glasses":
+        name = str(item.get("name") or "").strip()
+        if not name:
+            raise ValueError("Укажите название стекла")
+        entry = {
+            "id": name,
+            "name": name,
+            "group": str(item.get("group") or "Обычные").strip() or "Обычные",
+            "thickness_mm": int(item.get("thickness_mm") or 4),
+            "token": str(item.get("token") or name).strip() or name,
+            "price_m2": float(item["price_m2"]) if item.get("price_m2") not in (None, "") else None,
+            "nonstd": bool(item.get("nonstd", True)),
+            "pretempered": bool(item.get("pretempered", False)),
+            "facet_eligible": bool(item.get("facet_eligible", False)),
+            "in_fire": bool(item.get("in_fire", False)),
+            "in_simple": bool(item.get("in_simple", True)),
+        }
+        cat["glasses"] = [x for x in cat["glasses"] if x.get("name") != name] + [entry]
+    elif kind == "frames":
+        material = str(item.get("material") or "алюм").strip()
+        if material not in ("алюм", "ПВХ", "спец."):
+            raise ValueError("Материал рамки должен быть: алюм, ПВХ или спец.")
+        width_mm = int(item.get("width_mm") or 0)
+        if width_mm <= 0:
+            raise ValueError("Ширина рамки должна быть больше 0")
+        fid = f"{material}::{width_mm}"
+        entry = {
+            "id": fid,
+            "material": material,
+            "width_mm": width_mm,
+            "price_m": float(item["price_m"]) if item.get("price_m") not in (None, "") else None,
+        }
+        cat["frames"] = [x for x in cat["frames"] if x.get("id") != fid] + [entry]
+    elif kind == "films":
+        code = str(item.get("code") or "").strip()
+        label = str(item.get("label") or "").strip()
+        if not code:
+            code = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_").lower() or f"film_{len(cat['films'])+1}"
+        if not label:
+            raise ValueError("Укажите название плёнки")
+        entry = {
+            "id": code,
+            "code": code,
+            "label": label,
+            "price": float(item.get("price") or 0),
+            "roll_mm": int(item.get("roll_mm") or 1800),
+            "look": "матовая" if item.get("look") == "матовая" else "глянцевая",
+        }
+        cat["films"] = [x for x in cat["films"] if x.get("code") != code] + [entry]
+    elif kind == "gels":
+        code = str(item.get("code") or "").strip()
+        label = str(item.get("label") or "").strip()
+        if not code:
+            code = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_").lower() or f"gel_{len(cat['gels'])+1}"
+        if not label:
+            raise ValueError("Укажите название геля")
+        entry = {
+            "id": code,
+            "code": code,
+            "label": label,
+            "full_name": str(item.get("full_name") or f"{label}, кг").strip(),
+            "price": float(item.get("price") or 0),
+            "factor": float(item.get("factor") or GEL_FACTOR),
+        }
+        cat["gels"] = [x for x in cat["gels"] if x.get("code") != code] + [entry]
+    save_custom_catalog(cat)
+    return entry
+
+
+def delete_custom_catalog_item(kind, item_id):
+    """Удаляет позицию из пользовательского каталога."""
+    cat = load_custom_catalog()
+    if kind not in cat:
+        raise ValueError(f"Неизвестный тип каталога: {kind}")
+    before = len(cat[kind])
+    cat[kind] = [x for x in cat[kind] if x.get("id") != item_id and x.get("name") != item_id and x.get("code") != item_id]
+    save_custom_catalog(cat)
+    return len(cat[kind]) < before
+
+
+def get_simple_glass_groups():
+    groups = {k: list(v) for k, v in SIMPLE_GLASS_GROUPS.items()}
+    for g in load_custom_catalog()["glasses"]:
+        if not g.get("in_simple", True):
+            continue
+        grp = g.get("group") or "Обычные"
+        lst = groups.setdefault(grp, [])
+        if g["name"] not in lst:
+            lst.append(g["name"])
+    return groups
+
+
+def get_simple_glasses():
+    return [x for lst in get_simple_glass_groups().values() for x in lst]
+
+
+def get_fire_glasses():
+    res = list(FIRE_GLASSES)
+    for g in load_custom_catalog()["glasses"]:
+        if g.get("in_fire") and g["name"] not in res:
+            res.append(g["name"])
+    return res
+
+
+def get_fire_spacers():
+    res = list(FIRE_SPACERS)
+    for f in load_custom_catalog()["frames"]:
+        if f.get("material") == "спец.":
+            ws = str(f["width_mm"])
+            if ws not in res:
+                res.append(ws)
+    return sorted(res, key=lambda x: int(x))
+
+
+def get_simple_spacers_alu():
+    res = list(SIMPLE_SPACERS_ALU)
+    for f in load_custom_catalog()["frames"]:
+        if f.get("material") == "алюм":
+            ws = str(f["width_mm"])
+            if ws not in res:
+                res.append(ws)
+    return sorted(res, key=lambda x: int(x))
+
+
+def get_simple_spacers_pvc():
+    res = list(SIMPLE_SPACERS_PVC)
+    for f in load_custom_catalog()["frames"]:
+        if f.get("material") == "ПВХ":
+            ws = str(f["width_mm"])
+            if ws not in res:
+                res.append(ws)
+    return sorted(res, key=lambda x: int(x))
+
+
+def get_simple_spacers():
+    return [f"{s} алюм" for s in get_simple_spacers_alu()] + [f"{s} ПВХ" for s in get_simple_spacers_pvc()]
+
+
+def get_glass_price_map():
+    res = dict(GLASS_PRICE_M2)
+    for g in load_custom_catalog()["glasses"]:
+        if g.get("price_m2") is not None:
+            res[g["name"]] = float(g["price_m2"])
+    return res
+
+
+def get_glass_mm_map():
+    res = dict(_GLASS_MM)
+    for g in load_custom_catalog()["glasses"]:
+        if g.get("thickness_mm"):
+            res[g["name"]] = int(g["thickness_mm"])
+    return res
+
+
+def get_glass_token_map():
+    res = dict(_GLASS_TOKEN)
+    for g in load_custom_catalog()["glasses"]:
+        res[g["name"]] = g.get("token") or g["name"]
+    return res
+
+
+def get_nonstd_glasses():
+    res = set(_NONSTD_GLASSES)
+    for g in load_custom_catalog()["glasses"]:
+        if g.get("nonstd"):
+            res.add(g["name"])
+    return res
+
+
+def get_pretempered_glasses():
+    res = set(PRETEMPERED_GLASSES)
+    for g in load_custom_catalog()["glasses"]:
+        if g.get("pretempered"):
+            res.add(g["name"])
+    return res
+
+
+def get_facet_eligible_glasses():
+    res = set(FACET_ELIGIBLE_GLASSES)
+    for g in load_custom_catalog()["glasses"]:
+        if g.get("facet_eligible"):
+            res.add(g["name"])
+    return res
+
+
+def get_frame_price_by_width():
+    res = dict(FRAME_PRICE_BY_WIDTH)
+    for f in load_custom_catalog()["frames"]:
+        if f.get("material") in ("алюм", "ПВХ") and f.get("price_m") is not None:
+            res[int(f["width_mm"])] = float(f["price_m"])
+    return res
+
+
+def get_fire_frame_price():
+    res = dict(FIRE_FRAME_PRICE)
+    for f in load_custom_catalog()["frames"]:
+        if f.get("material") == "спец." and f.get("price_m") is not None:
+            res[int(f["width_mm"])] = float(f["price_m"])
+    return res
+
+
+def get_triplex_film_types():
+    res = {k: dict(v) for k, v in TRIPLEX_FILM_TYPES.items()}
+    for fl in load_custom_catalog()["films"]:
+        code = fl.get("code")
+        if code:
+            res[code] = {
+                "label": fl.get("label") or code,
+                "price": float(fl.get("price") or 0),
+                "roll_mm": int(fl.get("roll_mm") or 1800),
+            }
+    return res
+
+
+def get_triplex_film_look_map():
+    res = dict(TRIPLEX_FILM_LOOK)
+    for fl in load_custom_catalog()["films"]:
+        if fl.get("code"):
+            res[fl["code"]] = fl.get("look") or "глянцевая"
+    return res
+
+
+def get_fire_gels():
+    res = {k: dict(v) for k, v in FIRE_GELS.items()}
+    for gl in load_custom_catalog()["gels"]:
+        code = gl.get("code")
+        if code:
+            res[code] = {
+                "id": code,
+                "label": gl.get("label") or code,
+                "full_name": gl.get("full_name") or f"{gl.get('label') or code}, кг",
+                "price": float(gl.get("price") or 0),
+                "factor": float(gl.get("factor") or GEL_FACTOR),
+            }
+    return res
+
+
 def _ovr(key, default):
     """Значение пользовательской цены по ключу или default (может быть None)."""
     v = load_price_overrides().get(key)
@@ -663,7 +981,7 @@ def _cost_model_key(packet_type, spacers, glasses=None):
 
 def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
                    tempers=None, temper_prices=None, temper_prices2=None, qty=1,
-                   film_types=None, facets=None, gel_type=None):
+                   film_types=None, facets=None, gel_type=None, edges=None):
     """Покомпонентная себестоимость для ФАКТИЧЕСКОГО размера.
     tempers — список '' | 'regular' | 'energy' «вид закалки» на каждый лист
     (отдельная статья; также принимает старый bool). temper_prices —
@@ -697,16 +1015,19 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
     missing [формулировки]."""
     glasses = list(glasses or [])
     spacers = list(spacers or [])
+    pretempered = get_pretempered_glasses()
+    all_film_types = get_triplex_film_types()
     tempers = [temper_kind(t) for t in (list(tempers or []) + [""] * len(glasses))[:len(glasses)]]
-    tempers = ["" if g in PRETEMPERED_GLASSES else t for g, t in zip(glasses, tempers)]
+    tempers = ["" if g in pretempered else t for g, t in zip(glasses, tempers)]
     facets = [(bool(f) and is_facet_eligible(g)) for f, g in zip(
         (list(facets or []) + [False] * len(glasses))[:len(glasses)],
         glasses
     )]
+    edges_norm = _normalize_edges(packet_type, glasses, edges)
     temper_prices = (list(temper_prices or []) + [None] * len(glasses))[:len(glasses)]
     temper_prices2 = (list(temper_prices2 or []) + [None] * len(glasses))[:len(glasses)]
     film_types = (list(film_types or []) + [TRIPLEX_FILM_TYPE_DEFAULT] * len(glasses))[:len(glasses)]
-    film_types = [ft if ft in TRIPLEX_FILM_TYPES else TRIPLEX_FILM_TYPE_DEFAULT for ft in film_types]
+    film_types = [ft if ft in all_film_types else TRIPLEX_FILM_TYPE_DEFAULT for ft in film_types]
     width_mm = int(width_mm or 0) or 1000
     height_mm = int(height_mm or 0) or 1000
     qty = max(int(qty or 1), 1)
@@ -771,7 +1092,7 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
         # строка «Стекло {g}» добавляется ТОЛЬКО когда лист НЕ закалён (тогда
         # он реально режется из своего листа и стоит отдельно от закалки).
         if not kind:
-            p = _ovr(f"glass::{g}", GLASS_PRICE_M2.get(g))
+            p = _ovr(f"glass::{g}", get_glass_price_map().get(g))
             _add(f"Стекло {g}", area, "м²", p, formula="площадь × цена",
                  subst=f"{_S} × {_g(p) if p is not None else '—'} ₽/м²",
                  key=f"glass::{g}", label=f"Стекло {g}")
@@ -843,8 +1164,8 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
     frame_len_total = 0.0
     for s, w in zip(spacers, spacer_w):
         contour = _frame_contour(packet_type, s)
-        base = (FIRE_FRAME_PRICE if packet_type == "Противопожарный"
-                else FRAME_PRICE_BY_WIDTH).get(w)
+        base = (get_fire_frame_price() if packet_type == "Противопожарный"
+                else get_frame_price_by_width()).get(w)
         p = _ovr(_frame_key(contour, w), base)
         frame_len_total += frame_len_one
         _add(f"Рамка {w} мм ({contour})", frame_len_one, "пог.м", p,
@@ -950,6 +1271,21 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
             if price is None:
                 out["missing"].append(f"цена «{name}» ({mkey})")
 
+    if packet_type == "Противопожарный" and active_gel not in ("refra01", "dvr"):
+        gel_meta = get_fire_gels().get(active_gel)
+        if gel_meta:
+            gw = spacer_w[0] if spacer_w else 0
+            g_rate = float(gel_meta.get("factor") or GEL_FACTOR)
+            g_price = _ovr(f"cons::{mkey}::{gel_meta['full_name']}", gel_meta.get("price"))
+            g_qty = area * gw * g_rate
+            _add(gel_meta["full_name"], g_qty, "кг", g_price,
+                 formula=f"площадь × дистанция(мм) × {_g(g_rate)} × цена",
+                 subst=f"{_S} × {_g(gw)} мм × {_g(g_rate)} = {g_qty:.3f} кг × {_g(g_price)} ₽/кг",
+                 key=f"cons::{mkey}::{gel_meta['full_name']}",
+                 label=f"{gel_meta['full_name']} [{mkey}]")
+            if g_price is None:
+                out["missing"].append(f"цена «{gel_meta['full_name']}» ({mkey})")
+
     # --- вспомогательные материалы (% от материалов) ---
     aux_rate = _ovr(f"norm::{mkey}::aux_pct", m["aux_rate"] * 100.0) / 100.0
     materials = sum(l["sum"] for l in lines if l["priced"])
@@ -988,23 +1324,25 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
 
     tariff = _ovr("norm::elektro_tariff", ELEKTRO_TARIFF)
 
-    # --- кромкооблицовка: по периметру каждого стекла в формуле, ₽/пог.м ---
-    e_mmin = _ovr("norm::Кромка::m_per_min", EDGE_M_PER_MIN)
-    e_zp = _ovr("norm::Кромка::zp_shift", EDGE_ZP_SHIFT)
-    e_wh = _ovr("norm::Кромка::work_h", EDGE_WORK_H)
-    e_kwt = _ovr("norm::Кромка::kwt_h", EDGE_KWT_H)
-    e_cap_m = e_mmin * 60.0 * e_wh
-    e_rate = ((e_zp + e_kwt * e_wh * tariff) / e_cap_m) if e_cap_m else 0.0
-    krom_m = len(glasses) * pkt_perim_mm / 1000.0
-    lines.append({
-        "name": f"Кромкооблицовка ({e_rate:.2f} ₽/пог.м)",
-        "qty": round(krom_m, 3), "unit": "пог.м", "price": round(e_rate, 4),
-        "sum": _ceil_rub(e_rate * krom_m), "priced": True,
-        "formula": "число стёкол · периметр стекла × (з/п смены + кВт·ч·часы·тариф) ÷ (м/мин·60·часы)",
-        "subst": (f"{len(glasses)} стек. · {_g(pkt_perim_mm)}/1000 = {krom_m:.2f} пог.м  ×  "
-                  f"[({_g(e_zp)}+{_g(e_kwt)}·{_g(e_wh)}·{_g(tariff)}) ÷ ({_g(e_mmin)}·60·{_g(e_wh)})"
-                  f" = {e_rate:.3f}]"),
-        "key": "krom", "label": "Кромкооблицовка", "per_unit": True})
+    # --- кромкооблицовка: по периметру выбранных стёкол (на ППЖ обязательна на все стёкла), ₽/пог.м ---
+    edge_panes = sum(1 for e in edges_norm if e)
+    if edge_panes > 0:
+        e_mmin = _ovr("norm::Кромка::m_per_min", EDGE_M_PER_MIN)
+        e_zp = _ovr("norm::Кромка::zp_shift", EDGE_ZP_SHIFT)
+        e_wh = _ovr("norm::Кромка::work_h", EDGE_WORK_H)
+        e_kwt = _ovr("norm::Кромка::kwt_h", EDGE_KWT_H)
+        e_cap_m = e_mmin * 60.0 * e_wh
+        e_rate = ((e_zp + e_kwt * e_wh * tariff) / e_cap_m) if e_cap_m else 0.0
+        krom_m = edge_panes * pkt_perim_mm / 1000.0
+        lines.append({
+            "name": f"Кромкооблицовка ({e_rate:.2f} ₽/пог.м)",
+            "qty": round(krom_m, 3), "unit": "пог.м", "price": round(e_rate, 4),
+            "sum": _ceil_rub(e_rate * krom_m), "priced": True,
+            "formula": "число стёкол с кромкой · периметр стекла × (з/п смены + кВт·ч·часы·тариф) ÷ (м/мин·60·часы)",
+            "subst": (f"{edge_panes} стек. · {_g(pkt_perim_mm)}/1000 = {krom_m:.2f} пог.м  ×  "
+                      f"[({_g(e_zp)}+{_g(e_kwt)}·{_g(e_wh)}·{_g(tariff)}) ÷ ({_g(e_mmin)}·60·{_g(e_wh)})"
+                      f" = {e_rate:.3f}]"),
+            "key": "krom", "label": "Кромкооблицовка", "per_unit": True})
 
     # --- фацет стекла: по периметру каждого стекла с фацетом (только 6 comfort gray и 5М1), ₽/пог.м ---
     facet_panes = sum(1 for f in facets if f)
@@ -1074,7 +1412,7 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
         for i in tri_idx:
             by_type[film_types[i]] = by_type.get(film_types[i], 0) + 1
         for ft, n_pieces in by_type.items():
-            meta = TRIPLEX_FILM_TYPES[ft]
+            meta = all_film_types[ft]
             L_ft = n_pieces * qty
             film_price = _ovr(f"cons::triplex_film::{ft}", meta["price"])
             roll_mm = meta["roll_mm"]
@@ -1148,37 +1486,70 @@ def cost_breakdown(packet_type, glasses, spacers, width_mm=1000, height_mm=1000,
 def cost_price_catalog():
     """Полный перечень составных элементов себестоимости (все марки стекла, все
     ширины рамок, расходники, нормативы участка) с ТЕКУЩИМ значением (код + правки
-    пользователя). Возвращает [{title, rows}] где row = {key, "Элемент", "Ед.",
-    "Значение"(число|None), "Примечание"}. key пустой → строка справочная (не
-    редактируется). Собирается из констант, поэтому не расходится с расчётом."""
-    _grp = {g: name for name, lst in SIMPLE_GLASS_GROUPS.items() for g in lst}
-    _basis_ru = {"area": "на м²", "perim": "на периметр", "unit": "на изделие"}
+    пользователя) и пользовательскими позициями из steklo_catalog_custom.json."""
+    simple_groups = get_simple_glass_groups()
+    simple_glasses = get_simple_glasses()
+    fire_glasses = get_fire_glasses()
+    fire_spacers = get_fire_spacers()
+    alu_spacers = get_simple_spacers_alu()
+    pvc_spacers = get_simple_spacers_pvc()
+    glass_prices = get_glass_price_map()
+    frame_prices = get_frame_price_by_width()
+    fire_frame_prices = get_fire_frame_price()
+    film_types = get_triplex_film_types()
+    all_gels = get_fire_gels()
+    custom_cat = load_custom_catalog()
+    custom_glass_names = {g.get("name") for g in custom_cat["glasses"]}
+    custom_frame_ids = {f.get("id") for f in custom_cat["frames"]}
+    custom_film_codes = {fl.get("code") for fl in custom_cat["films"]}
+    custom_gel_codes = {gl.get("code") for gl in custom_cat["gels"]}
+    overrides = load_price_overrides()
 
-    def _row(key, elem, unit, default, note=""):
+    _grp = {g: name for name, lst in simple_groups.items() for g in lst}
+
+    def _row(key, elem, unit, default, note="", custom_kind=None, custom_id=None):
         val = _ovr(key, default) if key else default
         if key and val is None:
             note = (note + ", " if note else "") + "❗ впишите цену"
-        return {"key": key, "Элемент": elem, "Ед.": unit,
-                "Значение": val, "Примечание": note}
+        r = {"key": key, "Элемент": elem, "Ед.": unit,
+             "Значение": val, "Примечание": note,
+             "default_value": default,
+             "is_overridden": bool(key and key in overrides)}
+        if custom_kind and custom_id:
+            r["custom"] = True
+            r["custom_kind"] = custom_kind
+            r["custom_id"] = custom_id
+        return r
 
     glass_rows = [
-        _row(f"glass::{g}", g, "₽/м²", GLASS_PRICE_M2.get(g), _grp.get(g, ""))
-        for g in list(FIRE_GLASSES) + [x for x in SIMPLE_GLASSES if x not in FIRE_GLASSES]
+        _row(f"glass::{g}", g, "₽/м²", glass_prices.get(g), _grp.get(g, ""),
+             custom_kind=("glasses" if g in custom_glass_names else None),
+             custom_id=(g if g in custom_glass_names else None))
+        for g in list(fire_glasses) + [x for x in simple_glasses if x not in fire_glasses]
     ]
 
     frame_rows = []
-    for w in FIRE_SPACERS:
+    for w in fire_spacers:
         wi = int(w)
+        fid = f"спец.::{wi}"
         frame_rows.append(_row(_frame_key("спец.", wi), f"Противопожарная {wi} мм",
-                               "₽/пог.м", FIRE_FRAME_PRICE.get(wi)))
-    for w in SIMPLE_SPACERS_ALU:
+                               "₽/пог.м", fire_frame_prices.get(wi),
+                               custom_kind=("frames" if fid in custom_frame_ids else None),
+                               custom_id=(fid if fid in custom_frame_ids else None)))
+    for w in alu_spacers:
         wi = int(w)
+        fid = f"алюм::{wi}"
         frame_rows.append(_row(_frame_key("алюм", wi), f"Алюминиевая {wi} мм",
-                               "₽/пог.м", FRAME_PRICE_BY_WIDTH.get(wi)))
-    for w in SIMPLE_SPACERS_PVC:
+                               "₽/пог.м", frame_prices.get(wi),
+                               custom_kind=("frames" if fid in custom_frame_ids else None),
+                               custom_id=(fid if fid in custom_frame_ids else None)))
+    for w in pvc_spacers:
         wi = int(w)
+        fid = f"ПВХ::{wi}"
         frame_rows.append(_row(_frame_key("ПВХ", wi), f"ПВХ {wi} мм",
-                               "₽/пог.м", FRAME_PRICE_BY_WIDTH.get(wi)))
+                               "₽/пог.м", frame_prices.get(wi),
+                               custom_kind=("frames" if fid in custom_frame_ids else None),
+                               custom_id=(fid if fid in custom_frame_ids else None)))
 
     _basis_note = {
         "area": "× площадь", "unit": "шт на изделие",
@@ -1198,14 +1569,23 @@ def cost_price_catalog():
             cons_rows.append(_row(
                 f"cons::{mkey}::{name}", f"{name}  [{mkey}]", f"₽/{unit}", price,
                 _basis_note.get(basis, basis)))
+    for code, gl in all_gels.items():
+        if code in custom_gel_codes:
+            cons_rows.append(_row(
+                f"cons::Противопожарный::{gl['full_name']}",
+                f"{gl['full_name']}  [Противопожарный]", "₽/кг", gl["price"],
+                f"площадь × дистанция(мм) × {gl['factor']}",
+                custom_kind="gels", custom_id=code))
 
     # 5. Триплекс, закалка, печь
     _widths = sorted({int(x) for x in
-                      list(SIMPLE_SPACERS_ALU) + list(SIMPLE_SPACERS_PVC)} | set(SIEVE_G_PER_CM))
+                      list(alu_spacers) + list(pvc_spacers)} | set(SIEVE_G_PER_CM))
     triplex_rows = [
         _row(f"cons::triplex_film::{ft}", f"Плёнка триплекса · {meta['label']}", "₽/м²",
-             meta["price"], f"рулон {meta['roll_mm']} мм; расход в пог.м, отход в счёт")
-        for ft, meta in TRIPLEX_FILM_TYPES.items()
+             meta["price"], f"рулон {meta['roll_mm']} мм; расход в пог.м, отход в счёт",
+             custom_kind=("films" if ft in custom_film_codes else None),
+             custom_id=(ft if ft in custom_film_codes else None))
+        for ft, meta in film_types.items()
     ] + [
         _row("cons::triplex_film_cut_mm", "Плёнка триплекса · припуск на резку", "мм/полосу",
              TRIPLEX_FILM_CUT_MM, "добавляется к длине полосы вдоль рулона; общий для всех видов плёнки"),
@@ -1471,7 +1851,8 @@ def compute_rows(raw_rows, nonstd_by_filling=None):
                             temper_prices2=r.get("temper_prices2"),
                             film_types=r.get("film_types"), qty=qty,
                             facets=r.get("facets"),
-                            gel_type=r.get("gel_type"))
+                            gel_type=r.get("gel_type"),
+                            edges=r.get("edges"))
         unit_cost = bd["unit_cost"]
         cost_m2 = bd["cost_m2"]
         cost_sum = bd["row_cost"]          # уже с учётом qty и партии триплекса
@@ -1611,7 +1992,7 @@ def compute_combined_batch_savings(raw_rows):
         row_area_by_mark = {}
 
         def _mark_price(mark):
-            return _ovr(f"glass::{mark}", GLASS_PRICE_M2.get(mark))
+            return _ovr(f"glass::{mark}", get_glass_price_map().get(mark))
 
         panes_this_row = 0
         for i, g in enumerate(glasses):
@@ -1670,7 +2051,7 @@ def compute_combined_batch_savings(raw_rows):
     combined_raskroy = 0
     combined_material = 0
     for mark, area in area_by_mark.items():
-        price = _ovr(f"glass::{mark}", GLASS_PRICE_M2.get(mark))
+        price = _ovr(f"glass::{mark}", get_glass_price_map().get(mark))
         if mark in PRETEMPERED_GLASSES:
             # Поставщик уже режет и закаливает этот материал; округляем только
             # сумму за фактическую площадь, без целых исходных листов/раскроя.
@@ -1792,45 +2173,53 @@ def apply_combined_batch(rows, batch_result):
     return new_rows
 
 
-def compute_materials_summary(computed_rows):
-    """Сводная ведомость материалов/работ по НЕСКОЛЬКИМ уже просчитанным позициям
-    (обычно — объединённые несколько заказов, решение пользователя 2026-09-15:
-    «нужна функция, чтобы несколько заказов можно было объединить и сделать
-    ведомость материалов работ — для производства и закупок»). computed_rows —
-    список строк, как возвращает compute_rows() (каждая несёт cost_bd с lines).
+def _classify_and_normalize_summary_line(ln):
+    """Определяет категорию строки ('material' | 'work'), нормализованный ключ и чистое название
+    без лишних тегов [Однокамерный]/[Двухкамерный] для одинаковых материалов."""
+    key = ln.get("key") or ""
+    label = ln.get("label") or ln.get("name") or ""
 
-    Группировка — по СТАБИЛЬНОМУ line['key'] (не по line['name']!): name — для
-    человека, содержит партийные числа КОНКРЕТНОЙ позиции («Раскрой стекла [9
-    лист(ов)...]», «...[партия 22 шт]», «— цена вписана вручную» и т.п.) и
-    поэтому две позиции с одним и тем же материалом дали бы РАЗНЫЕ строки при
-    группировке по тексту вместо сложения в одну — key от этого не зависит.
+    # Работы и услуги
+    if (
+        key.startswith("fot_assembly::")
+        or key == "cut_sheets"
+        or key in ("krom", "facet")
+        or key.startswith("temper::")
+        or key in ("triplex_furnace_fot", "triplex_furnace_electro")
+    ):
+        clean_label = label
+        if key.startswith("fot_assembly::"):
+            mkey = key.split("::", 1)[1]
+            clean_label = f"Сборка ({mkey}) — ФОТ"
+        elif key.startswith("temper::"):
+            clean_label = label.replace("Закалка стекла", "Закалка")
+        return "work", key, clean_label
 
-    ВАЖНО про арифметику: у cost_breakdown часть строк (стекло/рамка/расходники/
-    вспом./ФОТ сборки/кромка — line['per_unit']=True) посчитана НА ОДНО ИЗДЕЛИЕ
-    позиции — их нужно умножить на qty позиции. Другая часть (раскрой стекла,
-    плёнка/печь триплекса — per_unit=False) уже посчитана НА ВСЮ позицию (qty
-    учтён внутри cost_breakdown при подсчёте панелей/закладок) — их прибавляем
-    как есть. Смешать эти два случая — значит либо занизить закупку вдвое-
-    впятеро (не умножить per_unit), либо задвоить её (умножить не то, что надо).
+    # Материалы: объединяем одинаковые расходники и вспомогательные материалы
+    # независимо от 1-кам / 2-кам / ППЖ
+    if key.startswith("cons::"):
+        parts = key.split("::", 2)
+        if len(parts) == 3 and parts[1] in COST_MODELS:
+            raw_name = parts[2]
+            return "material", f"mat::cons::{raw_name}", raw_name
+    if key.startswith("aux_pct::"):
+        return "material", "mat::aux_pct", "Вспомогательные материалы"
 
-    ТАКЖЕ ВАЖНО: раскрой стекла и печь триплекса считаются (округление вверх до
-    целых листов/закладок) НЕЗАВИСИМО для каждой позиции — эта функция суммирует
-    уже округлённые по позициям числа, а не пересчитывает общий оптимальный
-    раскрой по всем позициям сразу (это отдельная, намного более сложная задача
-    раскроя/нестинга). Итог поэтому может быть НЕМНОГО ВЫШЕ теоретического
-    минимума — безопасный перебор в бОльшую сторону для закупки, никогда не
-    ниже.
+    return "material", key, label
 
-    Возвращает (materials, meta): materials — список словарей {key, label, qty,
-    unit, sum, priced_full, orders}, отсортированный по label; meta —
-    {positions, total_sum, total_sum_known, all_priced} для шапки документа.
-    orders — строка с № заказов, из которых сложилась строка материала (см.
-    compute_cutting_list — тот же приём трассировки, решение пользователя
-    2026-09-21)."""
-    totals = {}
+
+def compute_materials_and_works_summary(computed_rows):
+    """Сводная ведомость с разделением на Материалы (закупка/склад) и Работы/услуги,
+    без дублирования одинаковых расходников по признаку [Однокамерный]/[Двухкамерный].
+    Возвращает (materials, works, meta)."""
+    mat_totals = {}
+    work_totals = {}
     positions = 0
     total_sum_known = 0.0
+    mat_sum_known = 0.0
+    work_sum_known = 0.0
     all_priced = True
+
     for r in computed_rows or []:
         bd = r.get("cost_bd") or {}
         lines = bd.get("lines") or []
@@ -1842,14 +2231,22 @@ def compute_materials_summary(computed_rows):
         if bd.get("row_cost") is None:
             all_priced = False
         for ln in lines:
-            key = ln.get("key")
-            if not key:
+            raw_key = ln.get("key")
+            if not raw_key:
                 continue
+            kind, norm_key, norm_label = _classify_and_normalize_summary_line(ln)
+            bucket = work_totals if kind == "work" else mat_totals
             mult = row_qty if ln.get("per_unit", True) else 1
-            t = totals.setdefault(key, {
-                "key": key, "label": ln.get("label") or ln.get("name"),
-                "unit": ln.get("unit") or "", "qty": 0.0, "has_qty": False,
-                "sum": 0.0, "priced_full": True, "orders": set(),
+            t = bucket.setdefault(norm_key, {
+                "key": norm_key,
+                "kind": kind,
+                "label": norm_label,
+                "unit": ln.get("unit") or "",
+                "qty": 0.0,
+                "has_qty": False,
+                "sum": 0.0,
+                "priced_full": True,
+                "orders": set(),
             })
             t["orders"].add(order_no)
             if ln.get("qty") is not None:
@@ -1859,17 +2256,38 @@ def compute_materials_summary(computed_rows):
                 line_sum = ln["sum"] * mult
                 t["sum"] += line_sum
                 total_sum_known += line_sum
+                if kind == "work":
+                    work_sum_known += line_sum
+                else:
+                    mat_sum_known += line_sum
             else:
                 t["priced_full"] = False
-    materials = sorted(totals.values(), key=lambda t: t["label"])
-    for t in materials:
-        t["qty"] = round(t["qty"], 3) if t["has_qty"] else None
-        t["sum"] = round(t["sum"], 2)
-        del t["has_qty"]
-        t["orders"] = ", ".join(sorted(t["orders"]))
-    meta = {"positions": positions, "total_sum_known": round(total_sum_known, 2),
-            "all_priced": all_priced}
-    return materials, meta
+
+    def _finalize(bucket):
+        items = sorted(bucket.values(), key=lambda t: t["label"])
+        for t in items:
+            t["qty"] = round(t["qty"], 3) if t["has_qty"] else None
+            t["sum"] = round(t["sum"], 2)
+            del t["has_qty"]
+            t["orders"] = ", ".join(sorted(t["orders"]))
+        return items
+
+    materials = _finalize(mat_totals)
+    works = _finalize(work_totals)
+    meta = {
+        "positions": positions,
+        "total_sum_known": round(total_sum_known, 2),
+        "materials_sum_known": round(mat_sum_known, 2),
+        "works_sum_known": round(work_sum_known, 2),
+        "all_priced": all_priced,
+    }
+    return materials, works, meta
+
+
+def compute_materials_summary(computed_rows):
+    """Обратная совместимость: возвращает (materials + works, meta)."""
+    materials, works, meta = compute_materials_and_works_summary(computed_rows)
+    return materials + works, meta
 
 
 def compute_cutting_list(raw_rows):
@@ -2043,25 +2461,248 @@ def compute_temper_list(raw_rows):
     return rows
 
 
-def generate_materials_summary_excel(computed_rows, raw_rows, orders_label=None, output_filename=None):
-    """Ведомость материалов/работ по объединённым позициям (обычно — из
-    нескольких заказов) → .xlsx из 3 листов: свод по материалам (для закупок),
-    раскрой стекла по маркам/размерам и отдельно список на закалку (для
-    производства — что именно резать/заказывать/отправлять на закалку и какого
-    размера). computed_rows — вывод compute_rows(); raw_rows — исходные
-    позиции (те же, что передавались в compute_rows) — нужны для листов
-    раскроя/закалки, там есть height_mm/width_mm/glasses/tempers, которых уже
-    нет в агрегированных cost_bd['lines'].
+def _write_materials_and_works_sheet(wb, computed_rows, hdr_text, sheet_title="Материалы и работы", ws=None):
+    """Записывает лист ведомости с чётким разделением на Материалы и Работы."""
+    materials, works, meta = compute_materials_and_works_summary(computed_rows)
+    if ws is None:
+        ws = wb.create_sheet(sheet_title)
+    else:
+        ws.title = sheet_title
+    _configure_a4_work_order_sheet(ws)
 
-    orders_label — необязательная ДОПОЛНИТЕЛЬНАЯ пометка в шапке (например,
-    комментарий менеджера); сами номера заказов ВСЕГДА считаются автоматически
-    из фактического order_no каждой позиции (orders_header_text) — решение
-    пользователя 2026-09-21: раньше шапку целиком строил вызывающий код
-    (app.py) из ОДНОГО текущего значения поля «№ заказа», и если в ведомость
-    объединяли несколько разных заказов (импорт из очереди продажников,
-    повторное добавление старых), в шапке всё равно был виден только текущий
-    один номер — вводило в заблуждение. Теперь шапка всегда верна независимо
-    от того, что передал вызывающий код."""
+    ws["A1"] = "ВЕДОМОСТЬ МАТЕРИАЛОВ И РАБОТ"
+    ws["A1"].font = Font(bold=True, size=15, color="1F4E78")
+    ws.row_dimensions[1].height = 24
+    ws["A2"] = hdr_text
+    ws["A2"].font = Font(bold=True, size=11)
+    ws.row_dimensions[2].height = 18
+    ws["A3"] = f"Позиций: {meta['positions']}  |  Сформировано: {datetime.now().strftime('%d.%m.%Y %H:%M')}  |  Без НДС и наценки"
+    ws["A3"].font = Font(size=9, italic=True, color="555555")
+
+    hdr_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    mat_sec_fill = PatternFill(start_color="E2EFDA", end_color="E2EFDA", fill_type="solid")
+    wrk_sec_fill = PatternFill(start_color="FCE4D6", end_color="FCE4D6", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F7F9FC", end_color="F7F9FC", fill_type="solid")
+    sub_fill = PatternFill(start_color="EDF2F8", end_color="EDF2F8", fill_type="solid")
+
+    def _write_section(start_row, section_title, sec_fill, items, subtotal_label):
+        ws.merge_cells(f"A{start_row}:E{start_row}")
+        sc = ws.cell(row=start_row, column=1, value=section_title)
+        sc.font = Font(bold=True, size=12, color="1F2937")
+        for ci in range(1, 6):
+            cell = ws.cell(row=start_row, column=ci)
+            cell.fill = sec_fill
+            cell.border = _BORDER
+        ws.row_dimensions[start_row].height = 24
+
+        h_row = start_row + 1
+        ws.row_dimensions[h_row].height = 24
+        for ci, title in enumerate(["Наименование", "Кол-во", "Ед.", "Сумма, ₽", "Заказы"], start=1):
+            c = ws.cell(row=h_row, column=ci, value=title)
+            c.font = Font(bold=True, size=10, color="FFFFFF")
+            c.fill = hdr_fill
+            c.border = _BORDER
+            c.alignment = Alignment(horizontal="center", vertical="center")
+
+        r = h_row + 1
+        sec_sum = 0.0
+        if not items:
+            ws.cell(row=r, column=1, value="Нет позиций").font = Font(italic=True, size=10)
+            for ci in range(1, 6):
+                ws.cell(row=r, column=ci).border = _BORDER
+            r += 1
+        else:
+            for idx, t in enumerate(items):
+                ws.row_dimensions[r].height = 20
+                vals = [
+                    t["label"] + ("" if t["priced_full"] else " ⚠️ неполная цена"),
+                    (round(t["qty"], 2) if t["qty"] is not None else "—"),
+                    t["unit"],
+                    round(t["sum"]),
+                    t["orders"],
+                ]
+                for ci, v in enumerate(vals, start=1):
+                    cell = ws.cell(row=r, column=ci, value=v)
+                    cell.border = _BORDER
+                    cell.font = Font(size=10)
+                    if idx % 2 == 1:
+                        cell.fill = zebra_fill
+                    if ci == 2 and isinstance(v, (int, float)):
+                        cell.number_format = "#,##0.###"
+                        cell.alignment = Alignment(horizontal="right", vertical="center")
+                    elif ci == 2:
+                        cell.alignment = Alignment(horizontal="center", vertical="center")
+                    elif ci == 3:
+                        cell.alignment = Alignment(horizontal="center", vertical="center")
+                    elif ci == 4:
+                        cell.number_format = "#,##0"
+                        cell.alignment = Alignment(horizontal="right", vertical="center")
+                    else:
+                        cell.alignment = Alignment(horizontal="left", vertical="center")
+                sec_sum += t["sum"]
+                r += 1
+
+        ws.row_dimensions[r].height = 22
+        for ci in range(1, 6):
+            c = ws.cell(row=r, column=ci)
+            c.fill = sub_fill
+            c.border = _BORDER
+        ws.cell(row=r, column=1, value=subtotal_label).font = Font(bold=True, size=10)
+        scell = ws.cell(row=r, column=4, value=round(sec_sum))
+        scell.font = Font(bold=True, size=11)
+        scell.number_format = "#,##0"
+        scell.alignment = Alignment(horizontal="right", vertical="center")
+        return r + 2, sec_sum
+
+    next_r, mat_sum = _write_section(5, "1. МАТЕРИАЛЫ (для закупки и склада)", mat_sec_fill, materials, "ИТОГО МАТЕРИАЛЫ, ₽")
+    next_r, wrk_sum = _write_section(next_r, "2. РАБОТЫ И УСЛУГИ (производство и подряд)", wrk_sec_fill, works, "ИТОГО РАБОТЫ, ₽")
+
+    ws.row_dimensions[next_r].height = 26
+    tot_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    for ci in range(1, 6):
+        c = ws.cell(row=next_r, column=ci)
+        c.fill = tot_fill
+        c.border = _BORDER
+    ws.cell(row=next_r, column=1, value="ОБЩИЙ ИТОГ (МАТЕРИАЛЫ + РАБОТЫ), ₽" + ("" if meta["all_priced"] else " (по известным ценам)")).font = Font(bold=True, size=11)
+    tc = ws.cell(row=next_r, column=4, value=round(mat_sum + wrk_sum))
+    tc.font = Font(bold=True, size=12, color="1F4E78")
+    tc.number_format = "#,##0"
+    tc.alignment = Alignment(horizontal="right", vertical="center")
+
+    for col, wd in zip("ABCDE", [48, 14, 10, 16, 26]):
+        ws.column_dimensions[col].width = wd
+
+
+def _write_cutting_and_temper_sheet(wb, raw_rows, hdr_text, sheet_title="Раскрой и закалка"):
+    """Записывает компактный и читаемый лист с раскроем стекла, сборкой триплекса и закалкой."""
+    cutting = compute_cutting_list(raw_rows)
+    assembly = compute_triplex_assembly_list(raw_rows)
+    temper = compute_temper_list(raw_rows)
+
+    ws = wb.create_sheet(sheet_title)
+    _configure_a4_work_order_sheet(ws)
+    ws["A1"] = "РАСКРОЙ СТЕКЛА, СБОРКА ТРИПЛЕКСА И ЗАКАЛКА"
+    ws["A1"].font = Font(bold=True, size=15, color="1F4E78")
+    ws.row_dimensions[1].height = 24
+    ws["A2"] = hdr_text
+    ws["A2"].font = Font(bold=True, size=11)
+    ws.row_dimensions[2].height = 18
+
+    hdr_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    sec_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+
+    # 1. Раскрой
+    r = 4
+    ws.merge_cells(f"A{r}:G{r}")
+    ws.cell(row=r, column=1, value="1. РАСКРОЙ СТЕКЛА ПО МАРКАМ И РАЗМЕРАМ").font = Font(bold=True, size=11)
+    for ci in range(1, 8):
+        ws.cell(row=r, column=ci).fill = sec_fill
+        ws.cell(row=r, column=ci).border = _BORDER
+    r += 1
+    for ci, title in enumerate(["Источник", "Марка стекла", "Высота, мм", "Ширина, мм", "Кол-во, шт", "Площадь, м²", "Заказы"], start=1):
+        c = ws.cell(row=r, column=ci, value=title)
+        c.font = Font(bold=True, size=10, color="FFFFFF")
+        c.fill = hdr_fill
+        c.border = _BORDER
+        c.alignment = Alignment(horizontal="center", vertical="center")
+    r += 1
+    tot_p, tot_a = 0, 0.0
+    if not cutting:
+        ws.cell(row=r, column=1, value="Нет позиций").font = Font(italic=True, size=10)
+        r += 1
+    else:
+        for t in cutting:
+            vals = [t["origin"], t["glass"], t["height_mm"], t["width_mm"], t["qty"], t["area_m2"], t["orders"]]
+            for ci, v in enumerate(vals, start=1):
+                c = ws.cell(row=r, column=ci, value=v)
+                c.border = _BORDER
+                c.font = Font(size=10)
+                if ci in (3, 4, 5):
+                    c.alignment = Alignment(horizontal="center")
+                elif ci == 6:
+                    c.number_format = "0.000"
+                    c.alignment = Alignment(horizontal="right")
+            tot_p += t["qty"]
+            tot_a += t["area_m2"]
+            r += 1
+        ws.cell(row=r, column=1, value="ИТОГО").font = Font(bold=True, size=10)
+        ws.cell(row=r, column=5, value=tot_p).font = Font(bold=True, size=10)
+        ws.cell(row=r, column=5).alignment = Alignment(horizontal="center")
+        ca = ws.cell(row=r, column=6, value=round(tot_a, 3))
+        ca.font = Font(bold=True, size=10)
+        ca.number_format = "0.000"
+        r += 1
+    r += 1
+
+    # 2. Сборка триплекса (если есть)
+    if assembly:
+        ws.merge_cells(f"A{r}:E{r}")
+        ws.cell(row=r, column=1, value="2. СБОРКА ТРИПЛЕКСА").font = Font(bold=True, size=11)
+        for ci in range(1, 6):
+            ws.cell(row=r, column=ci).fill = sec_fill
+            ws.cell(row=r, column=ci).border = _BORDER
+        r += 1
+        for ci, title in enumerate(["Марка (сборка)", "Высота, мм", "Ширина, мм", "Кол-во изделий, шт", "Заказы"], start=1):
+            c = ws.cell(row=r, column=ci, value=title)
+            c.font = Font(bold=True, size=10, color="FFFFFF")
+            c.fill = hdr_fill
+            c.border = _BORDER
+            c.alignment = Alignment(horizontal="center", vertical="center")
+        r += 1
+        for a in assembly:
+            vals = [a["glass"], a["height_mm"], a["width_mm"], a["qty"], a["orders"]]
+            for ci, v in enumerate(vals, start=1):
+                c = ws.cell(row=r, column=ci, value=v)
+                c.border = _BORDER
+                c.font = Font(size=10)
+                if ci in (2, 3, 4):
+                    c.alignment = Alignment(horizontal="center")
+            r += 1
+        r += 1
+
+    # 3. Закалка (если есть)
+    if temper:
+        ws.merge_cells(f"A{r}:G{r}")
+        ws.cell(row=r, column=1, value="3. СПИСОК НА ЗАКАЛКУ").font = Font(bold=True, size=11)
+        for ci in range(1, 8):
+            ws.cell(row=r, column=ci).fill = sec_fill
+            ws.cell(row=r, column=ci).border = _BORDER
+        r += 1
+        for ci, title in enumerate(["Вид закалки", "Марка стекла", "Высота, мм", "Ширина, мм", "Кол-во, шт", "Площадь, м²", "Заказы"], start=1):
+            c = ws.cell(row=r, column=ci, value=title)
+            c.font = Font(bold=True, size=10, color="FFFFFF")
+            c.fill = hdr_fill
+            c.border = _BORDER
+            c.alignment = Alignment(horizontal="center", vertical="center")
+        r += 1
+        tp_cnt, tp_area = 0, 0.0
+        for t in temper:
+            vals = [t["kind_label"], t["glass"], t["height_mm"], t["width_mm"], t["qty"], t["area_m2"], t["orders"]]
+            for ci, v in enumerate(vals, start=1):
+                c = ws.cell(row=r, column=ci, value=v)
+                c.border = _BORDER
+                c.font = Font(size=10)
+                if ci in (3, 4, 5):
+                    c.alignment = Alignment(horizontal="center")
+                elif ci == 6:
+                    c.number_format = "0.000"
+                    c.alignment = Alignment(horizontal="right")
+            tp_cnt += t["qty"]
+            tp_area += t["area_m2"]
+            r += 1
+        ws.cell(row=r, column=1, value="ИТОГО").font = Font(bold=True, size=10)
+        ws.cell(row=r, column=5, value=tp_cnt).font = Font(bold=True, size=10)
+        ws.cell(row=r, column=5).alignment = Alignment(horizontal="center")
+        ca = ws.cell(row=r, column=6, value=round(tp_area, 3))
+        ca.font = Font(bold=True, size=10)
+        ca.number_format = "0.000"
+
+    for col, wd in zip("ABCDEFG", [24, 18, 13, 13, 18, 14, 26]):
+        ws.column_dimensions[col].width = wd
+
+
+def generate_materials_summary_excel(computed_rows, raw_rows, orders_label=None, output_filename=None):
+    """Ведомость материалов и работ (раздельно Материалы / Работы + лист раскроя и закалки)."""
     if not os.path.exists(OUTPUT_DIR):
         os.makedirs(OUTPUT_DIR)
     if output_filename is None:
@@ -2069,171 +2710,381 @@ def generate_materials_summary_excel(computed_rows, raw_rows, orders_label=None,
         output_filename = f"Ведомость_материалов_{ts}.xlsx"
     output_path = os.path.join(OUTPUT_DIR, output_filename)
 
-    materials, meta = compute_materials_summary(computed_rows)
     _hdr = orders_header_text(computed_rows) + (f"  ·  {orders_label}" if orders_label else "")
+    wb = Workbook()
+    _write_materials_and_works_sheet(wb, computed_rows, _hdr, sheet_title="Материалы и работы", ws=wb.active)
+    _write_cutting_and_temper_sheet(wb, raw_rows, _hdr, sheet_title="Раскрой и закалка")
+    wb.save(output_path)
+    return output_path
+
+
+def compute_cutting_work_order(raw_rows):
+    """Наряд на нарезку: только стёкла собственного раскроя ('Наше').
+    Припуск +1 мм к В и Ш добавляется ТОЛЬКО при наличии обработки (кромка или фацет)."""
+    pretempered = get_pretempered_glasses()
+    totals = {}
+    for r in raw_rows or []:
+        h = int(r.get("height_mm") or 0)
+        w = int(r.get("width_mm") or 0)
+        qty = int(r.get("qty") or 0)
+        if h <= 0 or w <= 0 or qty <= 0:
+            continue
+        order_no = (r.get("order_no") or "").strip() or "—"
+        ptype = r.get("packet_type") or "Простой"
+        glasses = list(r.get("glasses") or [])
+        tempers = [
+            "" if g in pretempered else temper_kind(t)
+            for g, t in zip(
+                glasses,
+                (list(r.get("tempers") or []) + [""] * len(glasses))[:len(glasses)],
+            )
+        ]
+        facets = [
+            (bool(f) and is_facet_eligible(g))
+            for f, g in zip(
+                (list(r.get("facets") or []) + [False] * len(glasses))[:len(glasses)],
+                glasses,
+            )
+        ]
+        edges = _normalize_edges(ptype, glasses, r.get("edges"))
+        for g, kind, has_facet, has_edge in zip(glasses, tempers, facets, edges):
+            if kind or g in pretempered:
+                continue  # заказное закалённое стекло у нас не режется
+            allowance = 1 if (has_edge or has_facet) else 0
+            panes_marks = _triplex_panes(g) if (g in TRIPLEX_GLASSES and g not in READY_TRIPLEX) else (g,)
+            for pane_mark in panes_marks:
+                key = (pane_mark, h, w, allowance)
+                t = totals.setdefault(key, {
+                    "glass": pane_mark,
+                    "base_height_mm": h,
+                    "base_width_mm": w,
+                    "allowance_mm": allowance,
+                    "cut_height_mm": h + allowance,
+                    "cut_width_mm": w + allowance,
+                    "qty": 0,
+                    "orders": set(),
+                })
+                t["qty"] += qty
+                t["orders"].add(order_no)
+    rows = sorted(totals.values(), key=lambda x: (x["glass"], x["cut_height_mm"], x["cut_width_mm"], -x["allowance_mm"]))
+    for t in rows:
+        t["area_m2"] = round((t["cut_height_mm"] / 1000.0) * (t["cut_width_mm"] / 1000.0) * t["qty"], 3)
+        t["orders"] = ", ".join(sorted(t["orders"]))
+    return rows
+
+
+def compute_edge_facet_work_order(raw_rows):
+    """Наряд на фацет и кромку: учитывает обязательную кромку на ППЖ и выбранные кромку/фацет на простых."""
+    pretempered = get_pretempered_glasses()
+    totals = {}
+    for r in raw_rows or []:
+        h = int(r.get("height_mm") or 0)
+        w = int(r.get("width_mm") or 0)
+        qty = int(r.get("qty") or 0)
+        if h <= 0 or w <= 0 or qty <= 0:
+            continue
+        order_no = (r.get("order_no") or "").strip() or "—"
+        ptype = r.get("packet_type") or "Простой"
+        glasses = list(r.get("glasses") or [])
+        facets = [
+            (bool(f) and is_facet_eligible(g))
+            for f, g in zip(
+                (list(r.get("facets") or []) + [False] * len(glasses))[:len(glasses)],
+                glasses,
+            )
+        ]
+        edges = _normalize_edges(ptype, glasses, r.get("edges"))
+        for g, has_facet, has_edge in zip(glasses, facets, edges):
+            procs = []
+            if has_facet:
+                procs.append("Фацет")
+            if has_edge:
+                procs.append("Кромка")
+            if not procs:
+                continue
+            panes_marks = _triplex_panes(g) if (g in TRIPLEX_GLASSES and g not in READY_TRIPLEX) else (g,)
+            for proc in procs:
+                for pane_mark in panes_marks:
+                    key = (proc, pane_mark, h, w)
+                    t = totals.setdefault(key, {
+                        "process": proc,
+                        "glass": pane_mark,
+                        "height_mm": h,
+                        "width_mm": w,
+                        "qty": 0,
+                        "orders": set(),
+                    })
+                    t["qty"] += qty
+                    t["orders"].add(order_no)
+    proc_order = {"Фацет": 0, "Кромка": 1}
+    rows = sorted(totals.values(), key=lambda x: (proc_order.get(x["process"], 9), x["glass"], x["height_mm"], x["width_mm"]))
+    for t in rows:
+        t["perim_m"] = round(2.0 * (t["height_mm"] + t["width_mm"]) / 1000.0 * t["qty"], 2)
+        t["orders"] = ", ".join(sorted(t["orders"]))
+    return rows
+
+
+def _configure_a4_work_order_sheet(ws):
+    """Настраивает лист Excel для крупной печати на листе А4 (альбомная, по ширине в 1 страницу)."""
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.page_margins.left = 0.25
+    ws.page_margins.right = 0.25
+    ws.page_margins.top = 0.35
+    ws.page_margins.bottom = 0.35
+    ws.page_margins.header = 0.15
+    ws.page_margins.footer = 0.15
+
+
+def generate_work_orders_excel(raw_rows, orders_label=None, output_filename=None):
+    """Единый файл производственных нарядов (3 листа, формат печати А4, крупный шрифт):
+    1) Наряд на сборку (характеристики и кол-во)
+    2) Наряд на нарезку (стёкла собственного раскроя; +1 мм только при кромке/фацете)
+    3) Фацет и кромка (вид обработки, кол-во и размеры по стёклам)
+    """
+    if not os.path.exists(OUTPUT_DIR):
+        os.makedirs(OUTPUT_DIR)
+    if output_filename is None:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output_filename = f"Наряды_в_производство_{ts}.xlsx"
+    output_path = os.path.join(OUTPUT_DIR, output_filename)
+
+    computed_rows, _ = compute_rows(raw_rows)
+    _hdr = orders_header_text(computed_rows) + (f"  ·  {orders_label}" if orders_label else "")
+    _ts_str = datetime.now().strftime("%d.%m.%Y %H:%M")
 
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Ведомость материалов"
 
-    ws["A1"] = "ВЕДОМОСТЬ МАТЕРИАЛОВ И РАБОТ"
-    ws["A1"].font = Font(bold=True, size=13)
-    ws["A2"] = _hdr
-    ws["A2"].font = Font(size=10)
-    ws["A3"] = (f"Позиций объединено: {meta['positions']}  |  "
-               f"Сформировано: {datetime.now().strftime('%d.%m.%Y %H:%M')}")
-    ws["A3"].font = Font(size=9, italic=True)
-    ws["A4"] = ("Раскрой стекла и печь триплекса считаются по каждой позиции отдельно "
-               "(округление вверх до целых листов/закладок) и суммируются как есть — "
-               "итог может быть немного выше теоретического минимума при совместном "
-               "раскрое, но не ниже (безопасный перебор для закупки). Без НДС и наценки.")
-    ws["A4"].font = Font(size=8, italic=True, color="666666")
+    # --- Лист 1: Наряд на сборку ---
+    ws1 = wb.active
+    ws1.title = "Наряд на сборку"
+    _configure_a4_work_order_sheet(ws1)
+    ws1["A1"] = "НАРЯД ДЛЯ СБОРЩИКОВ (ОБЩИЙ СПИСОК)"
+    ws1["A1"].font = Font(bold=True, size=20)
+    ws1.row_dimensions[1].height = 30
+    ws1["A2"] = _hdr
+    ws1["A2"].font = Font(bold=True, size=14)
+    ws1.row_dimensions[2].height = 22
+    ws1["A3"] = f"Позиций: {len(computed_rows)}  |  Сформировано: {_ts_str}"
+    ws1["A3"].font = Font(size=12, italic=True, color="444444")
+    ws1.row_dimensions[3].height = 20
 
-    header_row = 6
-    headers = ["Материал / работа", "Кол-во", "Ед.", "Сумма, ₽", "Заказы"]
-    for col, title in enumerate(headers, start=1):
-        c = ws.cell(row=header_row, column=col, value=title)
-        c.font = Font(bold=True, size=10)
+    h1_row = 5
+    h1_cols = ["№ поз", "№ заказа", "Тип изделия", "Формула / характеристики",
+               "Толщ., мм", "Высота, мм", "Ширина, мм", "Кол-во, шт",
+               "Площадь, м²", "Нестанд.", "Примечание"]
+    ws1.row_dimensions[h1_row].height = 38
+    for ci, title in enumerate(h1_cols, start=1):
+        c = ws1.cell(row=h1_row, column=ci, value=title)
+        c.font = Font(bold=True, size=13)
         c.fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-        c.alignment = Alignment(horizontal="center")
+        c.border = _BORDER
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    row = header_row + 1
-    total_sum = 0.0
-    for t in materials:
-        ws.cell(row=row, column=1, value=t["label"] + ("" if t["priced_full"] else " ⚠️ неполная цена")
-                ).font = Font(size=10)
-        ws.cell(row=row, column=2,
-                value=(round(t["qty"], 2) if t["qty"] is not None else "—")
-                ).alignment = Alignment(horizontal="right")
-        ws.cell(row=row, column=3, value=t["unit"]).alignment = Alignment(horizontal="center")
-        ws.cell(row=row, column=4, value=round(t["sum"])).alignment = Alignment(horizontal="right")
-        ws.cell(row=row, column=5, value=t["orders"]).font = Font(size=9)
-        total_sum += t["sum"]
-        row += 1
+    film_types_map = get_triplex_film_types()
+    gels_map = get_fire_gels()
+    r1 = h1_row + 1
+    tot_qty1, tot_area1 = 0, 0.0
+    for d in computed_rows:
+        pt = d.get("packet_type") or "Простой"
+        specs = []
+        if pt == "Противопожарный":
+            gel_key = normalize_fire_gel(d.get("gel_type"))
+            gel_lbl = (gels_map.get(gel_key) or {}).get("label")
+            if gel_lbl:
+                specs.append(gel_lbl)
+        glasses = d.get("glasses") or []
+        fts = d.get("film_types") or []
+        for idx_g, g in enumerate(glasses):
+            if g in TRIPLEX_GLASSES and g not in READY_TRIPLEX:
+                ft = fts[idx_g] if idx_g < len(fts) else TRIPLEX_FILM_TYPE_DEFAULT
+                fl_lbl = (film_types_map.get(ft) or {}).get("label")
+                if fl_lbl and fl_lbl not in specs:
+                    specs.append(f"плёнка: {fl_lbl}")
+        if d.get("note"):
+            specs.append(str(d["note"]))
+        note_str = "; ".join(specs)
 
-    ws.cell(row=row, column=1, value="ИТОГО" + ("" if meta["all_priced"] else " (по известным ценам)")
-            ).font = Font(bold=True, size=10)
-    ws.cell(row=row, column=4, value=round(total_sum)).font = Font(bold=True, size=10)
+        qty_i = int(d.get("qty") or 0)
+        sum_area = round(float(d.get("sum_area") or 0), 3)
+        tot_qty1 += qty_i
+        tot_area1 += sum_area
 
-    ws.column_dimensions['A'].width = 46
-    ws.column_dimensions['B'].width = 12
-    ws.column_dimensions['C'].width = 8
-    ws.column_dimensions['D'].width = 14
-    ws.column_dimensions['E'].width = 24
+        vals = [
+            d.get("poz"),
+            d.get("order_no") or "—",
+            pt,
+            d.get("filling") or "",
+            d.get("thickness_mm") or "",
+            int(d.get("height_mm") or 0),
+            int(d.get("width_mm") or 0),
+            qty_i,
+            sum_area,
+            "X" if d.get("nonstd") else "",
+            note_str,
+        ]
+        formula_len = len(str(vals[3]))
+        note_len = len(note_str)
+        ws1.row_dimensions[r1].height = max(32, 22 * max(1, (formula_len // 32) + 1, (note_len // 26) + 1))
+        for ci, v in enumerate(vals, start=1):
+            cell = ws1.cell(row=r1, column=ci, value=v)
+            cell.border = _BORDER
+            cell.font = Font(size=(15 if ci in (4, 6, 7, 8) else 14), bold=(ci in (4, 6, 7, 8)))
+            if ci in (1, 2, 5, 6, 7, 8, 10):
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif ci == 9:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        r1 += 1
 
-    # --- лист 2: раскрой стекла по маркам/размерам/источнику (наше/заказное) ---
-    cutting = compute_cutting_list(raw_rows)
-    assembly = compute_triplex_assembly_list(raw_rows)
-    ws2 = wb.create_sheet("Раскрой стекла")
-    ws2["A1"] = "РАСКРОЙ СТЕКЛА ПО МАРКАМ И РАЗМЕРАМ"
-    ws2["A1"].font = Font(bold=True, size=13)
+    ws1.row_dimensions[r1].height = 34
+    ws1.cell(row=r1, column=1, value="ИТОГО").font = Font(bold=True, size=15)
+    c_q1 = ws1.cell(row=r1, column=8, value=tot_qty1)
+    c_q1.font = Font(bold=True, size=16)
+    c_q1.alignment = Alignment(horizontal="center", vertical="center")
+    c_a1 = ws1.cell(row=r1, column=9, value=round(tot_area1, 3))
+    c_a1.font = Font(bold=True, size=15)
+    c_a1.alignment = Alignment(horizontal="right", vertical="center")
+    for col, wd in zip("ABCDEFGHIJK", [9, 15, 22, 42, 12, 14, 14, 14, 16, 11, 34]):
+        ws1.column_dimensions[col].width = wd
+
+    # --- Лист 2: Наряд на нарезку (+1 мм только при кромке/фацете) ---
+    cutting_rows = compute_cutting_work_order(raw_rows)
+    ws2 = wb.create_sheet("Наряд на нарезку")
+    _configure_a4_work_order_sheet(ws2)
+    ws2["A1"] = "НАРЯД НА НАРЕЗКУ СТЕКЛА"
+    ws2["A1"].font = Font(bold=True, size=20)
+    ws2.row_dimensions[1].height = 30
     ws2["A2"] = _hdr
-    ws2["A2"].font = Font(size=10)
-    ws2["A3"] = ("«Наше» — режем сами из своего листа. «Заказное (закалённое)» — приходит "
-                "от поставщика уже нарезанным и закалённым, свой лист/резку под него не "
-                "покупаем (цена — в листе «Закалка»). Для сборного триплекса (4.1.4) здесь "
-                "указана БАЗОВАЯ марка стекла (4М1, ×2 листа на изделие) — «4.1.4» сам по "
-                "себе не сырьё, а обозначение сборки; сколько триплексов из этого стекла "
-                "нужно СОБРАТЬ — см. таблицу «Сборка триплекса» ниже.")
-    ws2["A3"].font = Font(size=8, italic=True, color="666666")
-    hdr2 = 5
-    for col, title in enumerate(
-            ["Источник", "Марка стекла", "Высота, мм", "Ширина, мм", "Кол-во, шт", "Площадь, м²",
-             "Заказы"], start=1):
-        c = ws2.cell(row=hdr2, column=col, value=title)
-        c.font = Font(bold=True, size=10)
-        c.fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-        c.alignment = Alignment(horizontal="center")
-    row2 = hdr2 + 1
-    total_pieces, total_area = 0, 0.0
-    if not cutting:
-        ws2.cell(row=row2, column=1, value="Нет позиций").font = Font(italic=True, size=10)
-        row2 += 1
-    for t in cutting:
-        ws2.cell(row=row2, column=1, value=t["origin"]).font = Font(size=10)
-        ws2.cell(row=row2, column=2, value=t["glass"]).font = Font(size=10)
-        ws2.cell(row=row2, column=3, value=t["height_mm"]).alignment = Alignment(horizontal="right")
-        ws2.cell(row=row2, column=4, value=t["width_mm"]).alignment = Alignment(horizontal="right")
-        ws2.cell(row=row2, column=5, value=t["qty"]).alignment = Alignment(horizontal="right")
-        ws2.cell(row=row2, column=6, value=t["area_m2"]).alignment = Alignment(horizontal="right")
-        ws2.cell(row=row2, column=7, value=t["orders"]).font = Font(size=9)
-        total_pieces += t["qty"]
-        total_area += t["area_m2"]
-        row2 += 1
-    ws2.cell(row=row2, column=1, value="ИТОГО").font = Font(bold=True, size=10)
-    ws2.cell(row=row2, column=5, value=total_pieces).font = Font(bold=True, size=10)
-    ws2.cell(row=row2, column=6, value=round(total_area, 2)).font = Font(bold=True, size=10)
-    row2 += 2
+    ws2["A2"].font = Font(bold=True, size=14)
+    ws2.row_dimensions[2].height = 22
+    ws2["A3"] = ("Только стёкла собственного раскроя. Припуск +1 мм по В и Ш добавлен только при наличии кромки или фацета.")
+    ws2["A3"].font = Font(size=12, italic=True, color="444444")
+    ws2.row_dimensions[3].height = 20
 
-    # --- сборка триплекса (трассировка: сколько готовых изделий из этого стекла) ---
-    ws2.cell(row=row2, column=1, value="СБОРКА ТРИПЛЕКСА").font = Font(bold=True, size=11)
-    row2 += 1
-    hdr2b = row2
-    for col, title in enumerate(
-            ["Марка (сборка)", "Высота, мм", "Ширина, мм", "Кол-во изделий, шт", "Заказы"],
-            start=1):
-        c = ws2.cell(row=hdr2b, column=col, value=title)
-        c.font = Font(bold=True, size=10)
+    h2_row = 5
+    h2_cols = ["Марка стекла", "Чистый размер В×Ш, мм", "Припуск",
+               "Высота резки, мм", "Ширина резки, мм", "Кол-во стёкол, шт", "Площадь резки, м²", "Заказы"]
+    ws2.row_dimensions[h2_row].height = 38
+    for ci, title in enumerate(h2_cols, start=1):
+        c = ws2.cell(row=h2_row, column=ci, value=title)
+        c.font = Font(bold=True, size=13)
         c.fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-        c.alignment = Alignment(horizontal="center")
-    row2 = hdr2b + 1
-    if not assembly:
-        ws2.cell(row=row2, column=1, value="Нет позиций с триплексом").font = Font(italic=True, size=10)
-        row2 += 1
-    for a in assembly:
-        ws2.cell(row=row2, column=1, value=a["glass"]).font = Font(size=10)
-        ws2.cell(row=row2, column=2, value=a["height_mm"]).alignment = Alignment(horizontal="right")
-        ws2.cell(row=row2, column=3, value=a["width_mm"]).alignment = Alignment(horizontal="right")
-        ws2.cell(row=row2, column=4, value=a["qty"]).alignment = Alignment(horizontal="right")
-        ws2.cell(row=row2, column=5, value=a["orders"]).font = Font(size=9)
-        row2 += 1
-    for col, wd in zip("ABCDEFG", [22, 14, 12, 16, 12, 14, 24]):
+        c.border = _BORDER
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    r2 = h2_row + 1
+    tot_qty2, tot_area2 = 0, 0.0
+    if not cutting_rows:
+        ws2.cell(row=r2, column=1, value="Нет стёкол для собственной нарезки").font = Font(italic=True, size=14)
+        ws2.row_dimensions[r2].height = 30
+        r2 += 1
+    else:
+        for t in cutting_rows:
+            ws2.row_dimensions[r2].height = 32
+            vals = [
+                t["glass"],
+                f"{t['base_height_mm']}×{t['base_width_mm']}",
+                ("+1 мм" if t["allowance_mm"] else "без прип."),
+                t["cut_height_mm"],
+                t["cut_width_mm"],
+                t["qty"],
+                t["area_m2"],
+                t["orders"],
+            ]
+            for ci, v in enumerate(vals, start=1):
+                cell = ws2.cell(row=r2, column=ci, value=v)
+                cell.border = _BORDER
+                cell.font = Font(size=(16 if ci in (1, 4, 5, 6) else 14), bold=(ci in (1, 4, 5, 6)))
+                if ci in (2, 3, 4, 5, 6):
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                elif ci == 7:
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                else:
+                    cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            tot_qty2 += t["qty"]
+            tot_area2 += t["area_m2"]
+            r2 += 1
+        ws2.row_dimensions[r2].height = 34
+        ws2.cell(row=r2, column=1, value="ИТОГО").font = Font(bold=True, size=15)
+        c_q2 = ws2.cell(row=r2, column=6, value=tot_qty2)
+        c_q2.font = Font(bold=True, size=16)
+        c_q2.alignment = Alignment(horizontal="center", vertical="center")
+        c_a2 = ws2.cell(row=r2, column=7, value=round(tot_area2, 3))
+        c_a2.font = Font(bold=True, size=15)
+        c_a2.alignment = Alignment(horizontal="right", vertical="center")
+    for col, wd in zip("ABCDEFGH", [24, 24, 14, 20, 20, 20, 20, 26]):
         ws2.column_dimensions[col].width = wd
 
-
-    # --- лист 3: список на закалку ---
-    temper = compute_temper_list(raw_rows)
-    ws3 = wb.create_sheet("Закалка")
-    ws3["A1"] = "СПИСОК НА ЗАКАЛКУ"
-    ws3["A1"].font = Font(bold=True, size=13)
+    # --- Лист 3: Фацет и кромка ---
+    edge_rows = compute_edge_facet_work_order(raw_rows)
+    ws3 = wb.create_sheet("Фацет и кромка")
+    _configure_a4_work_order_sheet(ws3)
+    ws3["A1"] = "НАРЯД НА ФАЦЕТ И КРОМКУ"
+    ws3["A1"].font = Font(bold=True, size=20)
+    ws3.row_dimensions[1].height = 30
     ws3["A2"] = _hdr
-    ws3["A2"].font = Font(size=10)
-    ws3["A3"] = ("Марка — базовая (для сборного триплекса 4.1.4 это 4М1, «4.1.4» — "
-                "обозначение сборки, не сырьё). Для энергозакалки триплекса — раздельно: "
-                "лист энергозакалки и лист обычной закалки на каждое изделие (реальная "
-                "практика, второй лист триплекса не энергосберегающий). Это заказное "
-                "стекло — его цена уже включает стоимость самого стекла (в «Ведомости "
-                "материалов»/себестоимости отдельной строки за стекло для него нет).")
-    ws3["A3"].font = Font(size=8, italic=True, color="666666")
-    hdr3 = 5
-    for col, title in enumerate(
-            ["Вид закалки", "Марка стекла", "Высота, мм", "Ширина, мм", "Кол-во, шт", "Площадь, м²",
-             "Заказы"], start=1):
-        c = ws3.cell(row=hdr3, column=col, value=title)
-        c.font = Font(bold=True, size=10)
+    ws3["A2"].font = Font(bold=True, size=14)
+    ws3.row_dimensions[2].height = 22
+    ws3["A3"] = ("Указание вида обработки (Фацет / Кромка), марки стекла, размеров и количества стёкол.")
+    ws3["A3"].font = Font(size=12, italic=True, color="444444")
+    ws3.row_dimensions[3].height = 20
+
+    h3_row = 5
+    h3_cols = ["Вид обработки", "Марка стекла", "Высота, мм", "Ширина, мм",
+               "Кол-во стёкол, шт", "Периметр, пог.м", "Заказы"]
+    ws3.row_dimensions[h3_row].height = 38
+    for ci, title in enumerate(h3_cols, start=1):
+        c = ws3.cell(row=h3_row, column=ci, value=title)
+        c.font = Font(bold=True, size=13)
         c.fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-        c.alignment = Alignment(horizontal="center")
-    row3 = hdr3 + 1
-    if not temper:
-        ws3.cell(row=row3, column=1, value="Нет позиций с закалкой").font = Font(italic=True, size=10)
-        row3 += 1
+        c.border = _BORDER
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    r3 = h3_row + 1
+    tot_qty3, tot_perim3 = 0, 0.0
+    if not edge_rows:
+        ws3.cell(row=r3, column=1, value="Нет стёкол для обработки").font = Font(italic=True, size=14)
+        ws3.row_dimensions[r3].height = 30
+        r3 += 1
     else:
-        t_pieces, t_area = 0, 0.0
-        for t in temper:
-            ws3.cell(row=row3, column=1, value=t["kind_label"]).font = Font(size=10)
-            ws3.cell(row=row3, column=2, value=t["glass"]).font = Font(size=10)
-            ws3.cell(row=row3, column=3, value=t["height_mm"]).alignment = Alignment(horizontal="right")
-            ws3.cell(row=row3, column=4, value=t["width_mm"]).alignment = Alignment(horizontal="right")
-            ws3.cell(row=row3, column=5, value=t["qty"]).alignment = Alignment(horizontal="right")
-            ws3.cell(row=row3, column=6, value=t["area_m2"]).alignment = Alignment(horizontal="right")
-            ws3.cell(row=row3, column=7, value=t["orders"]).font = Font(size=9)
-            t_pieces += t["qty"]
-            t_area += t["area_m2"]
-            row3 += 1
-        ws3.cell(row=row3, column=1, value="ИТОГО").font = Font(bold=True, size=10)
-        ws3.cell(row=row3, column=5, value=t_pieces).font = Font(bold=True, size=10)
-        ws3.cell(row=row3, column=6, value=round(t_area, 2)).font = Font(bold=True, size=10)
-    for col, wd in zip("ABCDEFG", [20, 18, 12, 12, 12, 14, 24]):
+        for t in edge_rows:
+            ws3.row_dimensions[r3].height = 32
+            vals = [
+                t["process"],
+                t["glass"],
+                t["height_mm"],
+                t["width_mm"],
+                t["qty"],
+                t["perim_m"],
+                t["orders"],
+            ]
+            for ci, v in enumerate(vals, start=1):
+                cell = ws3.cell(row=r3, column=ci, value=v)
+                cell.border = _BORDER
+                cell.font = Font(size=(16 if ci in (1, 2, 3, 4, 5) else 14), bold=(ci in (1, 3, 4, 5)))
+                if ci in (3, 4, 5):
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                elif ci == 6:
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                else:
+                    cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            tot_qty3 += t["qty"]
+            tot_perim3 += t["perim_m"]
+            r3 += 1
+        ws3.row_dimensions[r3].height = 34
+        ws3.cell(row=r3, column=1, value="ИТОГО").font = Font(bold=True, size=15)
+        c_q3 = ws3.cell(row=r3, column=5, value=tot_qty3)
+        c_q3.font = Font(bold=True, size=16)
+        c_q3.alignment = Alignment(horizontal="center", vertical="center")
+        c_p3 = ws3.cell(row=r3, column=6, value=round(tot_perim3, 2))
+        c_p3.font = Font(bold=True, size=15)
+        c_p3.alignment = Alignment(horizontal="right", vertical="center")
+    for col, wd in zip("ABCDEFG", [20, 24, 16, 16, 20, 20, 26]):
         ws3.column_dimensions[col].width = wd
 
     wb.save(output_path)
@@ -2263,14 +3114,16 @@ def generate_steklo_report_excel(order_no, raw_rows, nonstd_by_filling=None, out
     wb = Workbook()
     ws = wb.active
     ws.title = "Отчёт по заполнениям"
+    _configure_a4_work_order_sheet(ws)
     ncols = len(COLUMNS)
 
     ws.merge_cells(f"A1:{get_column_letter(ncols)}1")
-    ws["A1"] = "Отчёт по заполнениям"
-    ws["A1"].font = Font(bold=True, size=13)
+    ws["A1"] = "ОТЧЁТ ПО ЗАПОЛНЕНИЯМ И СЕБЕСТОИМОСТИ"
+    ws["A1"].font = Font(bold=True, size=15, color="1F4E78")
     ws["A1"].alignment = Alignment(horizontal="center")
+    ws.row_dimensions[1].height = 24
     ws["A2"] = orders_header_text(rows, fallback=order_no)
-    ws["A2"].font = Font(bold=True, size=10)
+    ws["A2"].font = Font(bold=True, size=11)
     hr = 3
     note_text = orders_note_text(rows)
     if note_text:
@@ -2289,9 +3142,12 @@ def generate_steklo_report_excel(order_no, raw_rows, nonstd_by_filling=None, out
         hr += 1
     hr += 1
 
+    hdr_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    ws.row_dimensions[hr].height = 28
     for col, title in enumerate(COLUMNS, start=1):
         c = ws.cell(row=hr, column=col, value=title)
-        c.font = Font(bold=True, size=10)
+        c.font = Font(bold=True, size=10, color="FFFFFF")
+        c.fill = hdr_fill
         c.border = _BORDER
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
@@ -2391,6 +3247,9 @@ def generate_steklo_report_excel(order_no, raw_rows, nonstd_by_filling=None, out
                     "Наценка, %": 11, "Цена с наценкой, ₽": 20}.items():
         ws.column_dimensions[get_column_letter(_COL[col])].width = wd
 
+    _hdr_text = orders_header_text(rows, fallback=order_no)
+    _write_materials_and_works_sheet(wb, rows, _hdr_text, sheet_title="Материалы и работы")
+    _write_cutting_and_temper_sheet(wb, raw_rows, _hdr_text, sheet_title="Раскрой и закалка")
     _write_cost_sheet(wb, rows)
     _write_raw_data_sheet(wb, raw_rows)
     wb.save(output_path)
@@ -2617,9 +3476,10 @@ def generate_cost_check_excel(raw_rows=None, order_no="—", output_filename=Non
                           int(r.get("qty") or 1),
                           list(r.get("film_types") or [TRIPLEX_FILM_TYPE_DEFAULT] * len(gl)),
                           (r.get("order_no") or "").strip(),
-                          list(r.get("facets") or [False] * len(gl))))
+                          list(r.get("facets") or [False] * len(gl)),
+                          r.get("edges")))
     else:
-        items = [t + ([TRIPLEX_FILM_TYPE_DEFAULT] * len(t[1]), "", [False] * len(t[1])) for t in _CHECK_SAMPLES]
+        items = [t + ([TRIPLEX_FILM_TYPE_DEFAULT] * len(t[1]), "", [False] * len(t[1]), None) for t in _CHECK_SAMPLES]
 
     wb = Workbook()
     ws = wb.active
@@ -2634,9 +3494,9 @@ def generate_cost_check_excel(raw_rows=None, order_no="—", output_filename=Non
     ws["A2"].font = Font(size=9, italic=True)
 
     r = 4
-    for pt, gl, sp, tp, tpz, tpz2, w, h, q, ftl, item_order_no, fct in items:
+    for pt, gl, sp, tp, tpz, tpz2, w, h, q, ftl, item_order_no, fct, edg in items:
         bd = cost_breakdown(pt, gl, sp, w, h, tempers=tp, temper_prices=tpz, temper_prices2=tpz2,
-                            qty=q, film_types=ftl, facets=fct)
+                            qty=q, film_types=ftl, facets=fct, edges=edg)
         title = (f"{'-'.join(gl)}  |  дистанции {', '.join(sp) or '—'}  |  {w}×{h} мм  "
                  f"({bd.get('area_m2', 0):.3f} м²)  ×{q} шт  |  "
                  f"{bd.get('model_key') or '— тип не определён'}"
@@ -2767,7 +3627,7 @@ def build_kp_items(rows):
             if glasses and is_assembled_triplex(glasses[0]):
                 film_types = r.get("film_types") or []
                 ft = film_types[0] if film_types else TRIPLEX_FILM_TYPE_DEFAULT
-                look = TRIPLEX_FILM_LOOK.get(ft)
+                look = get_triplex_film_look_map().get(ft)
                 if look:
                     name += f" {look}"
         items.append({
@@ -2883,7 +3743,7 @@ def _parse_cost_sheet(ws):
     glasses, spacers, tempers, temper_prices, temper_prices2, film_types}} —
     лист сам дедуплицирует блоки по этому ключу (см. _write_cost_sheet, seen),
     то же сопоставление используется для раскладки обратно на строки листа 1."""
-    _film_label_rev = {meta["label"]: key for key, meta in TRIPLEX_FILM_TYPES.items()}
+    _film_label_rev = {meta["label"]: key for key, meta in get_triplex_film_types().items()}
     result = {}
     rows = [row[0] for row in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=1)]
     i = 0

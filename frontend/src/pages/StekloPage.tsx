@@ -56,6 +56,15 @@ import './StekloPage.css'
 
 const { Title, Text, Paragraph } = Typography
 
+const STEKLO_PROD_STATUSES: { value: string; label: string; color: string }[] = [
+  { value: 'queued', label: 'В очереди', color: 'gold' },
+  { value: 'in_calc', label: 'В расчёте', color: 'blue' },
+  { value: 'cutting', label: 'Нарезка / обработка', color: 'cyan' },
+  { value: 'assembly', label: 'Сборка', color: 'purple' },
+  { value: 'ready', label: 'Готов к отгрузке', color: 'green' },
+  { value: 'shipped', label: 'Отгружен', color: 'default' },
+]
+
 export default function StekloPage() {
   const [searchParams] = useSearchParams()
   const [activeTab, setActiveTab] = useState(() => {
@@ -99,6 +108,7 @@ export default function StekloPage() {
   const [cSpacers, setCSpacers] = useState<string[]>(['16'])
   const [cTempers, setCTempers] = useState<string[]>(['', ''])
   const [cFacets, setCFacets] = useState<boolean[]>([false, false])
+  const [cEdges, setCEdges] = useState<boolean[]>([true, true])
   const [cGelType, setCGelType] = useState<string>('refra01')
   const [cWidth, setCWidth] = useState<number>(330)
   const [cHeight, setCHeight] = useState<number>(1430)
@@ -113,6 +123,7 @@ export default function StekloPage() {
   const hasStekloPermission = (permission: string) => !!currentUser?.platform_admin || !!stekloCompany?.permissions?.[permission]
   const canRequestGlass = hasStekloPermission('glass.request')
   const canViewProdCalc = hasStekloPermission('production.view')
+  const canManageProd = hasStekloPermission('production.manage')
   const canViewHistory = hasStekloPermission('history.view')
   const canViewSettings = hasStekloPermission('settings.view')
   const canEditSettings = hasStekloPermission('settings.edit')
@@ -145,9 +156,42 @@ export default function StekloPage() {
   const [savingSettings, setSavingSettings] = useState(false)
   const [settingsDirty, setSettingsDirty] = useState(false)
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('')
+  const [settingsCategoryFilter, setSettingsCategoryFilter] = useState<string>('all')
+  const [isAddCatalogModalOpen, setIsAddCatalogModalOpen] = useState(false)
+  const [addCatalogKind, setAddCatalogKind] = useState<'glasses' | 'frames' | 'films' | 'gels'>('glasses')
+  const [addingCatalogItem, setAddingCatalogItem] = useState(false)
+  const [newGlassForm, setNewGlassForm] = useState({
+    name: '',
+    group: 'Обычные',
+    thickness_mm: 4,
+    token: '',
+    price_m2: 500,
+    nonstd: true,
+    pretempered: false,
+    facet_eligible: false,
+    in_simple: true,
+    in_fire: false,
+  })
+  const [newFrameForm, setNewFrameForm] = useState({
+    material: 'алюм' as 'алюм' | 'ПВХ' | 'спец.',
+    width_mm: 20,
+    price_m: 45,
+  })
+  const [newFilmForm, setNewFilmForm] = useState({
+    label: '',
+    price: 380,
+    roll_mm: 1800,
+    look: 'глянцевая' as 'глянцевая' | 'матовая',
+  })
+  const [newGelForm, setNewGelForm] = useState({
+    label: '',
+    price: 180,
+    factor: 1.25,
+  })
 
   // --- Состояние вкладки «Раскрой» ---
   const [selectedSheetIndex, setSelectedSheetIndex] = useState(0)
+  const [packingMarkFilter, setPackingMarkFilter] = useState<string>('all')
 
   // --- Состояние вкладки «История и архив» ---
   const [reportsHistory, setReportsHistory] = useState<any[]>([])
@@ -155,6 +199,10 @@ export default function StekloPage() {
   const [ordersArchive, setOrdersArchive] = useState<any[]>([])
   const [loadingOrdersArchive, setLoadingOrdersArchive] = useState(false)
   const [archiveSearchQuery, setArchiveSearchQuery] = useState('')
+  const [archiveStatusFilter, setArchiveStatusFilter] = useState<string>('all')
+  const [selectedArchiveOrderIds, setSelectedArchiveOrderIds] = useState<number[]>([])
+  const [updatingProdStatusId, setUpdatingProdStatusId] = useState<number | null>(null)
+  const [bitrixStatus, setBitrixStatus] = useState<any>(null)
   const [viewOrderModal, setViewOrderModal] = useState<any | null>(null)
 
   // Загрузка начальных данных
@@ -164,6 +212,7 @@ export default function StekloPage() {
       if (canRequestGlass || canViewProdCalc) {
         const cat = await stekloApi.getCatalog()
         setCatalog(cat)
+        stekloApi.getBitrixStatus().then(setBitrixStatus).catch(() => {})
       }
       if (canViewProdCalc) await loadPendingOrders()
       if (canViewSettings) await loadSettings()
@@ -273,6 +322,7 @@ export default function StekloPage() {
           spacers: cSpacers,
           tempers: cTempers,
           facets: cFacets,
+          edges: packetType === 'Противопожарный' ? cGlasses.map(() => true) : cEdges,
         })
         setCurrentFormula(res.formula || '')
       } catch (e) {
@@ -280,11 +330,11 @@ export default function StekloPage() {
       }
     }
     updateFormula()
-  }, [packetType, cGlasses, cSpacers, cTempers, cFacets])
+  }, [packetType, cGlasses, cSpacers, cTempers, cFacets, cEdges])
 
   useEffect(() => {
     setStandaloneResult(null)
-  }, [packetType, cGlasses, cSpacers, cTempers, cFacets, cGelType, cWidth, cHeight, cQty])
+  }, [packetType, cGlasses, cSpacers, cTempers, cFacets, cEdges, cGelType, cWidth, cHeight, cQty])
 
   // Переключение типа стеклопакета в конструкторе
   const handlePacketTypeChange = (newType: string) => {
@@ -294,21 +344,25 @@ export default function StekloPage() {
       setCSpacers(['16'])
       setCTempers(['', ''])
       setCFacets([false, false])
+      setCEdges([true, true])
     } else if (newType === 'Триплекс (отдельно)') {
       setCGlasses(['3.1.3'])
       setCSpacers([])
       setCTempers([''])
       setCFacets([false])
+      setCEdges([false])
     } else if (newType === 'Стекло (отдельно)') {
       setCGlasses(['4М1'])
       setCSpacers([])
       setCTempers([''])
       setCFacets([false])
+      setCEdges([false])
     } else {
       setCGlasses(['4М1', '4М1'])
       setCSpacers(['16 алюм'])
       setCTempers(['', ''])
       setCFacets([false, false])
+      setCEdges([false, false])
     }
   }
 
@@ -320,6 +374,7 @@ export default function StekloPage() {
     setCSpacers([...cSpacers, defaultSpacer])
     setCTempers([...cTempers, ''])
     setCFacets([...cFacets, false])
+    setCEdges([...cEdges, packetType === 'Противопожарный'])
   }
 
   // Добавление строки в список заказа продажника
@@ -341,6 +396,7 @@ export default function StekloPage() {
       spacers: [...cSpacers],
       tempers: [...cTempers],
       facets: [...cFacets],
+      edges: packetType === 'Противопожарный' ? cGlasses.map(() => true) : [...cEdges],
       gel_type: packetType === 'Противопожарный' ? cGelType : undefined,
       nonstd: packetType === 'Противопожарный' || cTempers.some(Boolean) || cFacets.some(Boolean),
       note: 'Вручную из конструктора',
@@ -374,6 +430,7 @@ export default function StekloPage() {
       spacers: [...cSpacers],
       tempers: [...cTempers],
       facets: [...cFacets],
+      edges: packetType === 'Противопожарный' ? cGlasses.map(() => true) : [...cEdges],
       gel_type: packetType === 'Противопожарный' ? cGelType : undefined,
       nonstd: packetType === 'Противопожарный' || cTempers.some(Boolean) || cFacets.some(Boolean),
       note: 'Отдельный расчёт',
@@ -538,7 +595,7 @@ export default function StekloPage() {
   }
 
   // Скачивание Excel-файлов
-  const handleDownloadExcel = async (type: 'report' | 'materials' | 'cost_check') => {
+  const handleDownloadExcel = async (type: 'report' | 'materials' | 'cost_check' | 'work_orders' | 'kp') => {
     if (!canExportDocuments) return
     if (!prodRows.length) {
       message.warning('Сначала добавьте позиции для формирования документа')
@@ -548,17 +605,24 @@ export default function StekloPage() {
     try {
       let blob: Blob
       let filename = 'document.xlsx'
+      const orderTag = prodRows[0]?.order_no || 'пакеты'
       if (type === 'report') {
         blob = await stekloApi.downloadReportXlsx(prodRows, prodMarkupPct, combinedBatchMode && prodRows.length > 1)
-        filename = `Отчёт_по_заполнениям_${prodRows[0]?.order_no || 'пакеты'}.xlsx`
+        filename = `Отчёт_и_ведомость_${orderTag}.xlsx`
         // Фоново обновляем историю сформированных документов
         loadReportsHistory()
       } else if (type === 'materials') {
         blob = await stekloApi.downloadMaterialsXlsx(prodRows, prodMarkupPct)
-        filename = `Ведомость_материалов_${prodRows[0]?.order_no || 'пакеты'}.xlsx`
+        filename = `Ведомость_материалов_${orderTag}.xlsx`
+      } else if (type === 'work_orders') {
+        blob = await stekloApi.downloadWorkOrdersXlsx(prodRows, prodMarkupPct)
+        filename = `Наряды_в_производство_${orderTag}.xlsx`
+      } else if (type === 'kp') {
+        blob = await stekloApi.downloadKpXlsx(prodRows, prodMarkupPct, combinedBatchMode && prodRows.length > 1)
+        filename = `КП_стеклопакеты_${orderTag}.xlsx`
       } else {
         blob = await stekloApi.downloadCostCheckXlsx(prodRows, prodMarkupPct)
-        filename = `Проверка_себестоимости_${prodRows[0]?.order_no || 'пакеты'}.xlsx`
+        filename = `Проверка_себестоимости_${orderTag}.xlsx`
       }
 
       const url = window.URL.createObjectURL(blob)
@@ -736,6 +800,78 @@ export default function StekloPage() {
       message.error('Ошибка сохранения: ' + (err.response?.data?.detail || err.message))
     } finally {
       setSavingSettings(false)
+    }
+  }
+
+  const refreshCatalogAndSettings = async () => {
+    const [cat] = await Promise.all([
+      stekloApi.getCatalog(),
+      loadSettings(),
+    ])
+    setCatalog(cat)
+    if (prodRows.length) {
+      runCalculation(prodRows, prodMarkupPct)
+    }
+  }
+
+  const handleAddCustomCatalogItem = async () => {
+    setAddingCatalogItem(true)
+    try {
+      let payload: Record<string, any> = {}
+      if (addCatalogKind === 'glasses') {
+        if (!newGlassForm.name.trim()) {
+          message.warning('Введите название стекла')
+          return
+        }
+        payload = {
+          ...newGlassForm,
+          name: newGlassForm.name.trim(),
+          token: newGlassForm.token.trim() || newGlassForm.name.trim(),
+        }
+      } else if (addCatalogKind === 'frames') {
+        if (!newFrameForm.width_mm || newFrameForm.width_mm <= 0) {
+          message.warning('Укажите ширину рамки > 0')
+          return
+        }
+        payload = { ...newFrameForm }
+      } else if (addCatalogKind === 'films') {
+        if (!newFilmForm.label.trim()) {
+          message.warning('Введите название плёнки')
+          return
+        }
+        payload = { ...newFilmForm, label: newFilmForm.label.trim() }
+      } else {
+        if (!newGelForm.label.trim()) {
+          message.warning('Введите название геля')
+          return
+        }
+        payload = { ...newGelForm, label: newGelForm.label.trim() }
+      }
+
+      await stekloApi.addCustomCatalogItem(addCatalogKind, payload)
+      message.success('Позиция добавлена в справочник!')
+      setIsAddCatalogModalOpen(false)
+      setNewGlassForm({
+        name: '', group: 'Обычные', thickness_mm: 4, token: '', price_m2: 500,
+        nonstd: true, pretempered: false, facet_eligible: false, in_simple: true, in_fire: false,
+      })
+      setNewFilmForm({ label: '', price: 380, roll_mm: 1800, look: 'глянцевая' })
+      setNewGelForm({ label: '', price: 180, factor: 1.25 })
+      await refreshCatalogAndSettings()
+    } catch (err: any) {
+      message.error('Ошибка добавления: ' + (err.response?.data?.detail || err.message))
+    } finally {
+      setAddingCatalogItem(false)
+    }
+  }
+
+  const handleDeleteCustomCatalogItem = async (kind: 'glasses' | 'frames' | 'films' | 'gels', itemId: string) => {
+    try {
+      await stekloApi.deleteCustomCatalogItem(kind, itemId)
+      message.success('Пользовательская позиция удалена')
+      await refreshCatalogAndSettings()
+    } catch (err: any) {
+      message.error('Ошибка удаления: ' + (err.response?.data?.detail || err.message))
     }
   }
 
@@ -952,6 +1088,17 @@ export default function StekloPage() {
                       </Select>
                     </div>
                     <Checkbox
+                      checked={packetType === 'Противопожарный' ? true : (cEdges[idx] || false)}
+                      disabled={packetType === 'Противопожарный'}
+                      onChange={(e) => {
+                        const copy = [...cEdges]
+                        copy[idx] = e.target.checked
+                        setCEdges(copy)
+                      }}
+                    >
+                      Кромка {packetType === 'Противопожарный' ? '(обязательно для ППЖ)' : ''}
+                    </Checkbox>
+                    <Checkbox
                       checked={cFacets[idx] || false}
                       disabled={!isFacetEligible(g)}
                       onChange={(e) => {
@@ -996,6 +1143,7 @@ export default function StekloPage() {
                   setCSpacers(cSpacers.slice(0, -1))
                   setCTempers(cTempers.slice(0, -1))
                   setCFacets(cFacets.slice(0, -1))
+                  setCEdges(cEdges.slice(0, -1))
                 }}>Убрать последнюю камеру</Button>
               )}
             </Space>
@@ -1528,10 +1676,13 @@ export default function StekloPage() {
               <Col xs={24} md={7}>
                 <div className="steklo-production-actions">
                   {canExportDocuments && <Button type="primary" icon={<FileExcelOutlined />} loading={loading} onClick={() => handleDownloadExcel('report')}>
-                    Отчёт по заполнениям
+                    Отчёт и ведомость (Excel)
                   </Button>}
-                  {canExportDocuments && <Button icon={<DownloadOutlined />} loading={loading} onClick={() => handleDownloadExcel('materials')}>
-                    Ведомость материалов
+                  {canExportDocuments && <Button icon={<FileExcelOutlined />} loading={loading} onClick={() => handleDownloadExcel('work_orders')}>
+                    Наряды в производство (3 листа)
+                  </Button>}
+                  {canExportDocuments && <Button icon={<FileExcelOutlined />} loading={loading} onClick={() => handleDownloadExcel('kp')}>
+                    КП (Excel)
                   </Button>}
                   {canExportDocuments && <Button onClick={() => handleDownloadExcel('cost_check')}>Проверить себестоимость</Button>}
                 </div>
@@ -1673,6 +1824,7 @@ export default function StekloPage() {
   // --- Рендер Вкладки 3: Интерактивный раскрой и площади ---
   const renderLayoutTab = () => {
     const sheets = calcResult?.sheets_packing || []
+    const packingSummary = calcResult?.packing_summary
     const triplexBatches = calcResult?.triplex_batches || []
     const film = calcResult?.film_summary
 
@@ -1688,43 +1840,133 @@ export default function StekloPage() {
       )
     }
 
-    const currentSheet: SheetPacking | undefined = sheets[selectedSheetIndex]
+    const markOptions = packingSummary?.by_mark || []
+    const activeMark = packingMarkFilter === 'all' || markOptions.some((m) => m.mark === packingMarkFilter)
+      ? packingMarkFilter
+      : 'all'
+    const filteredSheets = activeMark === 'all'
+      ? sheets
+      : sheets.filter((s) => s.mark === activeMark)
+    const safeSheetIdx = Math.min(selectedSheetIndex, Math.max(filteredSheets.length - 1, 0))
+    const currentSheet: SheetPacking | undefined = filteredSheets[safeSheetIdx]
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        {/* Общая сводка раскроя по партии */}
+        {packingSummary && packingSummary.total_sheets > 0 && (
+          <Card size="small" title="Сводка общего раскроя по партии (только собственный раскрой)">
+            <Row gutter={[16, 12]}>
+              <Col xs={12} sm={6}>
+                <Statistic title="Всего листов 3210×2250" value={packingSummary.total_sheets} suffix="шт" />
+              </Col>
+              <Col xs={12} sm={6}>
+                <Statistic title="Заготовок к резке" value={packingSummary.total_panes} suffix="шт" />
+              </Col>
+              <Col xs={12} sm={6}>
+                <Statistic
+                  title="Полезная площадь / Отход"
+                  value={packingSummary.total_used_area}
+                  suffix={`м² / ${packingSummary.total_waste_area} м²`}
+                />
+              </Col>
+              <Col xs={12} sm={6}>
+                <Statistic
+                  title="Общий КИМ партии"
+                  value={packingSummary.overall_efficiency_pct}
+                  suffix="%"
+                  valueStyle={{ color: packingSummary.overall_efficiency_pct >= 70 ? '#389e0d' : '#d46b08' }}
+                />
+              </Col>
+            </Row>
+            {markOptions.length > 0 && (
+              <div style={{ marginTop: 12, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <Button
+                  size="small"
+                  type={activeMark === 'all' ? 'primary' : 'default'}
+                  onClick={() => { setPackingMarkFilter('all'); setSelectedSheetIndex(0) }}
+                >
+                  Все марки ({sheets.length} лист.)
+                </Button>
+                {markOptions.map((m) => (
+                  <Button
+                    key={m.mark}
+                    size="small"
+                    type={activeMark === m.mark ? 'primary' : 'default'}
+                    onClick={() => { setPackingMarkFilter(m.mark); setSelectedSheetIndex(0) }}
+                  >
+                    {m.mark}: {m.sheets} лист. · {m.panes} шт · КИМ {m.efficiency_pct}%
+                  </Button>
+                ))}
+              </div>
+            )}
+          </Card>
+        )}
+
         {/* Интерактивный раскрой листа 3210х2250 мм */}
+        {sheets.length > 0 && (
         <Card
           title={
-            <Space>
+            <Space wrap>
               <AppstoreOutlined style={{ color: '#1677ff' }} />
               <span>Схема раскроя стандартного листа стекла (3 210 × 2 250 мм)</span>
+              {currentSheet?.mark && <Tag color="blue">{currentSheet.mark}</Tag>}
             </Space>
           }
           extra={
-            <Space>
-              <Text strong>Лист:</Text>
-              {sheets.map((s, idx) => (
-                <Button
-                  key={idx}
-                  type={selectedSheetIndex === idx ? 'primary' : 'default'}
-                  onClick={() => setSelectedSheetIndex(idx)}
-                >
-                  Лист {idx + 1} ({s.efficiency_pct}%)
-                </Button>
-              ))}
-            </Space>
+            filteredSheets.length > 1 ? (
+              <Select
+                size="small"
+                style={{ width: 220 }}
+                value={safeSheetIdx}
+                onChange={(v) => setSelectedSheetIndex(v)}
+                options={filteredSheets.map((s, idx) => ({
+                  value: idx,
+                  label: `Лист ${s.sheet_index}${s.mark ? ` (${s.mark})` : ''} — КИМ ${s.efficiency_pct}%`,
+                }))}
+              />
+            ) : null
           }
         >
+          {/* Переносимая панель выбора листов (не растягивает экран при большом числе листов) */}
+          {filteredSheets.length > 1 && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 6,
+                marginBottom: 14,
+                maxHeight: 132,
+                overflowY: 'auto',
+                padding: '6px 8px',
+                background: '#fafafa',
+                border: '1px solid #f0f0f0',
+                borderRadius: 6,
+              }}
+            >
+              {filteredSheets.map((s, idx) => (
+                <Button
+                  key={`${s.sheet_index}_${idx}`}
+                  size="small"
+                  type={safeSheetIdx === idx ? 'primary' : 'default'}
+                  onClick={() => setSelectedSheetIndex(idx)}
+                >
+                  Л.{s.sheet_index}{s.mark ? ` ${s.mark}` : ''} ({s.efficiency_pct}%)
+                </Button>
+              ))}
+            </div>
+          )}
+
           {currentSheet && (
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
-                <Space size={20}>
-                  <Text>Всего листов стекла: <Text strong>{sheets.length} шт</Text></Text>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
+                <Space wrap size={16}>
+                  <Text>Лист: <Text strong>№{currentSheet.sheet_index}{currentSheet.mark ? ` (${currentSheet.mark}${currentSheet.mark_sheet_index ? ` · ${currentSheet.mark_sheet_index}/${currentSheet.mark_sheets_total}` : ''})` : ''}</Text></Text>
+                  <Text>Заготовок на листе: <Text strong>{currentSheet.placements.length} шт</Text></Text>
                   <Text>Площадь листа: <Text strong>{currentSheet.total_area} м²</Text></Text>
                   <Text>Полезная площадь: <Text strong style={{ color: '#389e0d' }}>{currentSheet.used_area} м²</Text></Text>
                   <Text>Площадь обрезков: <Text strong style={{ color: '#cf1322' }}>{currentSheet.waste_area} м²</Text></Text>
                   <Tag color={currentSheet.efficiency_pct > 70 ? 'green' : 'orange'} style={{ fontSize: 13, padding: '2px 8px' }}>
-                    КИМ (эффективность): {currentSheet.efficiency_pct}%
+                    КИМ: {currentSheet.efficiency_pct}%
                   </Tag>
                 </Space>
               </div>
@@ -1805,6 +2047,7 @@ export default function StekloPage() {
             </div>
           )}
         </Card>
+        )}
 
         {/* Стол запекания триплекса и расход пленки */}
         {triplexBatches.length > 0 && (
@@ -1871,6 +2114,7 @@ export default function StekloPage() {
   const renderSettingsTab = () => {
     const normalizedSearch = settingsSearchQuery.trim().toLocaleLowerCase('ru-RU')
     const visibleSettings = settingsCatalog
+      .filter((cat: any) => settingsCategoryFilter === 'all' || cat.title === settingsCategoryFilter)
       .map((cat: any) => ({
         ...cat,
         rows: (cat.rows || []).filter((row: any) => !normalizedSearch ||
@@ -1883,7 +2127,7 @@ export default function StekloPage() {
           <div>
             <Title level={4} style={{ margin: 0 }}><SettingOutlined /> Цены и производственные нормы</Title>
             <Text type="secondary">
-              {canEditSettings ? 'Изменения применятся к следующим расчётам после сохранения.' : 'Только просмотр. Для изменения цен и норм запросите право «Настройки: редактирование». '}
+              {canEditSettings ? 'Изменения применятся к следующим расчётам после сохранения. Можно добавлять свои стёкла, рамки, плёнки и гели.' : 'Только просмотр. Для изменения цен и норм запросите право «Настройки: редактирование». '}
             </Text>
           </div>
           <div className="steklo-settings-actions">
@@ -1892,8 +2136,13 @@ export default function StekloPage() {
               placeholder="Найти цену или норму"
               value={settingsSearchQuery}
               onChange={(e) => setSettingsSearchQuery(e.target.value)}
-              style={{ width: 260 }}
+              style={{ width: 240 }}
             />
+            {canEditSettings && (
+              <Button icon={<PlusOutlined />} onClick={() => setIsAddCatalogModalOpen(true)}>
+                Добавить материал
+              </Button>
+            )}
             {settingsDirty && <Tag color="gold">Есть несохранённые изменения</Tag>}
             {canEditSettings && <Button
               type="primary"
@@ -1907,38 +2156,96 @@ export default function StekloPage() {
           </div>
         </div>
 
+        <Space wrap style={{ marginBottom: 12 }}>
+          <Button
+            size="small"
+            type={settingsCategoryFilter === 'all' ? 'primary' : 'default'}
+            onClick={() => setSettingsCategoryFilter('all')}
+          >
+            Все разделы ({settingsCatalog.length})
+          </Button>
+          {settingsCatalog.map((cat: any) => (
+            <Button
+              key={cat.title}
+              size="small"
+              type={settingsCategoryFilter === cat.title ? 'primary' : 'default'}
+              onClick={() => setSettingsCategoryFilter(cat.title)}
+            >
+              {cat.title}
+            </Button>
+          ))}
+        </Space>
+
         {visibleSettings.map((cat: any, cIdx: number) => (
           <Card key={cIdx} title={cat.title} size="small">
             <Table
               dataSource={cat.rows}
-              rowKey="key"
+              rowKey={(r: any, idx?: number) => r.key || `${cat.title}_${idx}`}
               pagination={false}
               size="small"
               columns={[
-                { title: 'Элемент / Статья затрат', dataIndex: 'Элемент', key: 'Элемент' },
-                { title: 'Ед. изм.', dataIndex: 'Ед.', key: 'Ед.', width: 110, responsive: ['md', 'lg', 'xl', 'xxl'] as ('md' | 'lg' | 'xl' | 'xxl')[], render: (u: string) => <Tag>{u}</Tag> },
+                {
+                  title: 'Элемент / Статья затрат',
+                  dataIndex: 'Элемент',
+                  key: 'Элемент',
+                  render: (text: string, rec: any) => (
+                    <Space size={6}>
+                      <span>{text}</span>
+                      {rec.custom && <Tag color="blue">Своё</Tag>}
+                    </Space>
+                  ),
+                },
+                { title: 'Ед. изм.', dataIndex: 'Ед.', key: 'Ед.', width: 110, responsive: ['md', 'lg', 'xl', 'xxl'] as ('md' | 'lg' | 'xl' | 'xxl')[], render: (u: string) => u ? <Tag>{u}</Tag> : null },
                 {
                   title: 'Значение в расчёте',
                   dataIndex: 'Значение',
                   key: 'Значение',
-                  width: 180,
+                  width: 240,
                   render: (_: any, rec: any) => {
-                    const currentVal = settingsOverrides[rec.key] ?? rec['Значение']
-                    if (rec['Значение'] === null && !rec.key) return null
+                    if (!rec.key && rec['Значение'] === null) return null
+                    if (!rec.key) {
+                      return <Text strong>{rec['Значение']}</Text>
+                    }
+                    const hasOvr = Object.prototype.hasOwnProperty.call(settingsOverrides, rec.key)
+                    const currentVal = hasOvr ? settingsOverrides[rec.key] : rec['Значение']
                     return (
-                      <InputNumber
-                        disabled={!canEditSettings}
-                        value={currentVal}
-                        step={0.5}
-                        onChange={(v) => {
-                          setSettingsOverrides({
-                            ...settingsOverrides,
-                            [rec.key]: v,
-                          })
-                          setSettingsDirty(true)
-                        }}
-                        style={{ width: 140 }}
-                      />
+                      <Space size={4}>
+                        <InputNumber
+                          disabled={!canEditSettings}
+                          value={currentVal}
+                          step={0.5}
+                          onChange={(v) => {
+                            setSettingsOverrides({
+                              ...settingsOverrides,
+                              [rec.key]: v,
+                            })
+                            setSettingsDirty(true)
+                          }}
+                          style={{ width: 130 }}
+                        />
+                        {canEditSettings && (hasOvr || rec.is_overridden) && (
+                          <Tooltip title={`Сбросить к базовому (${rec.default_value ?? '—'})`}>
+                            <Button
+                              size="small"
+                              icon={<ReloadOutlined />}
+                              onClick={() => {
+                                const next = { ...settingsOverrides }
+                                delete next[rec.key]
+                                setSettingsOverrides(next)
+                                setSettingsDirty(true)
+                              }}
+                            />
+                          </Tooltip>
+                        )}
+                        {canEditSettings && rec.custom && rec.custom_kind && rec.custom_id && (
+                          <Popconfirm
+                            title="Удалить эту пользовательскую позицию?"
+                            onConfirm={() => handleDeleteCustomCatalogItem(rec.custom_kind, rec.custom_id)}
+                          >
+                            <Button size="small" danger icon={<DeleteOutlined />} />
+                          </Popconfirm>
+                        )}
+                      </Space>
                     )
                   },
                 },
@@ -1950,6 +2257,232 @@ export default function StekloPage() {
         {visibleSettings.length === 0 && (
           <Alert type="info" showIcon message="Параметры не найдены" description="Измените запрос поиска или очистите строку." />
         )}
+
+        <Modal
+          title="Добавить материал в справочник"
+          open={isAddCatalogModalOpen}
+          onCancel={() => setIsAddCatalogModalOpen(false)}
+          onOk={handleAddCustomCatalogItem}
+          confirmLoading={addingCatalogItem}
+          okText="Добавить"
+          cancelText="Отмена"
+          width={560}
+        >
+          <Tabs
+            activeKey={addCatalogKind}
+            onChange={(k) => setAddCatalogKind(k as any)}
+            items={[
+              {
+                key: 'glasses',
+                label: 'Стекло',
+                children: (
+                  <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                    <Row gutter={12}>
+                      <Col span={14}>
+                        <Text type="secondary">Название (марка стекла) *</Text>
+                        <Input
+                          placeholder="Например: 8М1 или 6 comfort blue"
+                          value={newGlassForm.name}
+                          onChange={(e) => setNewGlassForm({ ...newGlassForm, name: e.target.value })}
+                        />
+                      </Col>
+                      <Col span={10}>
+                        <Text type="secondary">Обозначение в формуле</Text>
+                        <Input
+                          placeholder="По умолчанию = названию"
+                          value={newGlassForm.token}
+                          onChange={(e) => setNewGlassForm({ ...newGlassForm, token: e.target.value })}
+                        />
+                      </Col>
+                    </Row>
+                    <Row gutter={12}>
+                      <Col span={10}>
+                        <Text type="secondary">Группа</Text>
+                        <Select
+                          style={{ width: '100%' }}
+                          value={newGlassForm.group}
+                          onChange={(v) => setNewGlassForm({ ...newGlassForm, group: v })}
+                          options={[
+                            { value: 'Обычные', label: 'Обычные' },
+                            { value: 'С покрытием', label: 'С покрытием' },
+                            { value: 'Зеркало', label: 'Зеркало' },
+                            { value: 'Триплекс', label: 'Триплекс' },
+                          ]}
+                        />
+                      </Col>
+                      <Col span={7}>
+                        <Text type="secondary">Толщина, мм</Text>
+                        <InputNumber
+                          min={2}
+                          max={40}
+                          style={{ width: '100%' }}
+                          value={newGlassForm.thickness_mm}
+                          onChange={(v) => setNewGlassForm({ ...newGlassForm, thickness_mm: Number(v || 4) })}
+                        />
+                      </Col>
+                      <Col span={7}>
+                        <Text type="secondary">Цена, ₽/м²</Text>
+                        <InputNumber
+                          min={0}
+                          step={10}
+                          style={{ width: '100%' }}
+                          value={newGlassForm.price_m2}
+                          onChange={(v) => setNewGlassForm({ ...newGlassForm, price_m2: Number(v || 0) })}
+                        />
+                      </Col>
+                    </Row>
+                    <Space wrap>
+                      <Checkbox checked={newGlassForm.in_simple} onChange={(e) => setNewGlassForm({ ...newGlassForm, in_simple: e.target.checked })}>
+                        В простых / триплексе / стекле
+                      </Checkbox>
+                      <Checkbox checked={newGlassForm.in_fire} onChange={(e) => setNewGlassForm({ ...newGlassForm, in_fire: e.target.checked })}>
+                        В противопожарных
+                      </Checkbox>
+                      <Checkbox checked={newGlassForm.nonstd} onChange={(e) => setNewGlassForm({ ...newGlassForm, nonstd: e.target.checked })}>
+                        Нестандарт
+                      </Checkbox>
+                      <Checkbox checked={newGlassForm.pretempered} onChange={(e) => setNewGlassForm({ ...newGlassForm, pretempered: e.target.checked })}>
+                        Уже закалённое (покупное)
+                      </Checkbox>
+                      <Checkbox checked={newGlassForm.facet_eligible} onChange={(e) => setNewGlassForm({ ...newGlassForm, facet_eligible: e.target.checked })}>
+                        Разрешён фацет
+                      </Checkbox>
+                    </Space>
+                  </Space>
+                ),
+              },
+              {
+                key: 'frames',
+                label: 'Дистанционная рамка',
+                children: (
+                  <Row gutter={12}>
+                    <Col span={8}>
+                      <Text type="secondary">Материал</Text>
+                      <Select
+                        style={{ width: '100%' }}
+                        value={newFrameForm.material}
+                        onChange={(v) => setNewFrameForm({ ...newFrameForm, material: v })}
+                        options={[
+                          { value: 'алюм', label: 'Алюминиевая' },
+                          { value: 'ПВХ', label: 'ПВХ' },
+                          { value: 'спец.', label: 'Противопожарная' },
+                        ]}
+                      />
+                    </Col>
+                    <Col span={8}>
+                      <Text type="secondary">Ширина, мм *</Text>
+                      <InputNumber
+                        min={4}
+                        max={40}
+                        style={{ width: '100%' }}
+                        value={newFrameForm.width_mm}
+                        onChange={(v) => setNewFrameForm({ ...newFrameForm, width_mm: Number(v || 16) })}
+                      />
+                    </Col>
+                    <Col span={8}>
+                      <Text type="secondary">Цена, ₽/пог.м</Text>
+                      <InputNumber
+                        min={0}
+                        step={5}
+                        style={{ width: '100%' }}
+                        value={newFrameForm.price_m}
+                        onChange={(v) => setNewFrameForm({ ...newFrameForm, price_m: Number(v || 0) })}
+                      />
+                    </Col>
+                  </Row>
+                ),
+              },
+              {
+                key: 'films',
+                label: 'Плёнка триплекса',
+                children: (
+                  <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                    <div>
+                      <Text type="secondary">Название плёнки *</Text>
+                      <Input
+                        placeholder="Например: Прозрачная 0.76 (шир. 2100)"
+                        value={newFilmForm.label}
+                        onChange={(e) => setNewFilmForm({ ...newFilmForm, label: e.target.value })}
+                      />
+                    </div>
+                    <Row gutter={12}>
+                      <Col span={8}>
+                        <Text type="secondary">Цена, ₽/м²</Text>
+                        <InputNumber
+                          min={0}
+                          step={10}
+                          style={{ width: '100%' }}
+                          value={newFilmForm.price}
+                          onChange={(v) => setNewFilmForm({ ...newFilmForm, price: Number(v || 0) })}
+                        />
+                      </Col>
+                      <Col span={8}>
+                        <Text type="secondary">Ширина рулона, мм</Text>
+                        <InputNumber
+                          min={500}
+                          max={3500}
+                          step={100}
+                          style={{ width: '100%' }}
+                          value={newFilmForm.roll_mm}
+                          onChange={(v) => setNewFilmForm({ ...newFilmForm, roll_mm: Number(v || 1800) })}
+                        />
+                      </Col>
+                      <Col span={8}>
+                        <Text type="secondary">Внешний вид (КП)</Text>
+                        <Select
+                          style={{ width: '100%' }}
+                          value={newFilmForm.look}
+                          onChange={(v) => setNewFilmForm({ ...newFilmForm, look: v })}
+                          options={[
+                            { value: 'глянцевая', label: 'Глянцевая' },
+                            { value: 'матовая', label: 'Матовая' },
+                          ]}
+                        />
+                      </Col>
+                    </Row>
+                  </Space>
+                ),
+              },
+              {
+                key: 'gels',
+                label: 'Гель ППЖ',
+                children: (
+                  <Row gutter={12}>
+                    <Col span={10}>
+                      <Text type="secondary">Название геля *</Text>
+                      <Input
+                        placeholder="Например: Гель ППЖ-Люкс"
+                        value={newGelForm.label}
+                        onChange={(e) => setNewGelForm({ ...newGelForm, label: e.target.value })}
+                      />
+                    </Col>
+                    <Col span={7}>
+                      <Text type="secondary">Цена, ₽/кг</Text>
+                      <InputNumber
+                        min={0}
+                        step={5}
+                        style={{ width: '100%' }}
+                        value={newGelForm.price}
+                        onChange={(v) => setNewGelForm({ ...newGelForm, price: Number(v || 0) })}
+                      />
+                    </Col>
+                    <Col span={7}>
+                      <Text type="secondary">Норма кг/(м²·мм)</Text>
+                      <InputNumber
+                        min={0.1}
+                        max={5}
+                        step={0.05}
+                        style={{ width: '100%' }}
+                        value={newGelForm.factor}
+                        onChange={(v) => setNewGelForm({ ...newGelForm, factor: Number(v || 1.25) })}
+                      />
+                    </Col>
+                  </Row>
+                ),
+              },
+            ]}
+          />
+        </Modal>
       </div>
     )
   }
@@ -2066,17 +2599,49 @@ export default function StekloPage() {
         render: (_: any, r: any) => <Tag color="purple">{(r.items || []).length} шт</Tag>,
       },
       {
-        title: 'Статус',
-        dataIndex: 'status',
-        key: 'status',
-        width: 160,
-        responsive: ['md', 'lg', 'xl', 'xxl'] as ('md' | 'lg' | 'xl' | 'xxl')[],
-        render: (st: string) => {
-          if (st === 'imported') {
-            return <Tag color="green">✅ В производстве</Tag>
+        title: 'Статус запуска',
+        dataIndex: 'prod_status',
+        key: 'prod_status',
+        width: 190,
+        render: (ps: string, record: any) => {
+          const val = ps || (record.status === 'imported' ? 'in_calc' : 'queued')
+          const meta = STEKLO_PROD_STATUSES.find((s) => s.value === val) || STEKLO_PROD_STATUSES[0]
+          if (!canManageProd) {
+            return <Tag color={meta.color}>{meta.label}</Tag>
           }
-          return <Tag color="gold">🟢 В очереди</Tag>
+          return (
+            <Select
+              size="small"
+              value={val}
+              loading={updatingProdStatusId === record.id}
+              style={{ width: 170 }}
+              onChange={async (nextVal) => {
+                setUpdatingProdStatusId(record.id)
+                try {
+                  await stekloApi.updateOrderProdStatus(record.id, nextVal, true)
+                  message.success(`Статус заказа №${record.order_no || record.id} → «${STEKLO_PROD_STATUSES.find((x) => x.value === nextVal)?.label}»`)
+                  await loadOrdersArchive(archiveSearchQuery)
+                } catch (err: any) {
+                  message.error('Не удалось обновить статус: ' + (err.response?.data?.detail || err.message))
+                } finally {
+                  setUpdatingProdStatusId(null)
+                }
+              }}
+              options={STEKLO_PROD_STATUSES.map((s) => ({
+                value: s.value,
+                label: <Tag color={s.color} style={{ margin: 0 }}>{s.label}</Tag>,
+              }))}
+            />
+          )
         },
+      },
+      {
+        title: 'Б24',
+        dataIndex: 'bitrix_spa_item_id',
+        key: 'bitrix_spa_item_id',
+        width: 90,
+        responsive: ['lg', 'xl', 'xxl'] as ('lg' | 'xl' | 'xxl')[],
+        render: (bid: string) => bid ? <Tag color="cyan">#{bid}</Tag> : <Text type="secondary">—</Text>,
       },
       {
         title: 'Примечание',
@@ -2148,19 +2713,36 @@ export default function StekloPage() {
         {/* Карточка 2: Архив заказов от менеджеров */}
         <Card
           title={
-            <Space>
+            <Space wrap>
               <FolderOpenOutlined style={{ color: '#1677ff' }} />
-              <span>Архив заказов на стеклопакеты от продажников</span>
+              <span>Архив заказов и статусы запусков</span>
               <Tag color="blue">{ordersArchive.length} заказов</Tag>
+              {bitrixStatus && (
+                <Tooltip title={bitrixStatus.connected ? `Пользователь: ${bitrixStatus.user_name || '—'}, SPA #${bitrixStatus.steklo_spa_entity_type_id || '—'}` : (bitrixStatus.error || 'Нет соединения')}>
+                  <Tag color={bitrixStatus.connected ? 'green' : 'red'}>
+                    Б24: {bitrixStatus.connected ? `подключён (${bitrixStatus.user_name || 'OK'})` : 'не подключён'}
+                  </Tag>
+                </Tooltip>
+              )}
             </Space>
           }
           extra={
-            <Space>
+            <Space wrap>
+              <Select
+                size="middle"
+                style={{ width: 175 }}
+                value={archiveStatusFilter}
+                onChange={setArchiveStatusFilter}
+                options={[
+                  { value: 'all', label: 'Все статусы' },
+                  ...STEKLO_PROD_STATUSES.map((s) => ({ value: s.value, label: s.label })),
+                ]}
+              />
               <Input.Search
                 placeholder="Поиск по номеру заказа..."
                 allowClear
                 className="steklo-history-search"
-                style={{ width: 260 }}
+                style={{ width: 220 }}
                 value={archiveSearchQuery}
                 onChange={(e) => setArchiveSearchQuery(e.target.value)}
                 onSearch={(v) => loadOrdersArchive(v)}
@@ -2172,16 +2754,64 @@ export default function StekloPage() {
               >
                 Обновить
               </Button>
+              {canManageProd && (
+                <Button
+                  icon={<BranchesOutlined />}
+                  onClick={async () => {
+                    setLoadingOrdersArchive(true)
+                    try {
+                      const res = await stekloApi.syncOrdersFromBitrix()
+                      message.success(`Синхронизация с Б24: обновлено ${res.updated}, привязано ${res.linked} (карточек в Б24: ${res.b24_items})`)
+                      await loadOrdersArchive(archiveSearchQuery)
+                    } catch (err: any) {
+                      message.error('Ошибка синхронизации с Б24: ' + (err.response?.data?.detail || err.message))
+                    } finally {
+                      setLoadingOrdersArchive(false)
+                    }
+                  }}
+                >
+                  Синхронизировать с Б24
+                </Button>
+              )}
             </Space>
           }
         >
           <Paragraph type="secondary">
-            История всех заявок, созданных менеджерами или импортированных из заказов противопожарных дверей. Позволяет отследить статус каждого заказа, открыть его состав или повторно передать в калькулятор.
+            История всех заявок, созданных менеджерами или импортированных из заказов дверей. Здесь отслеживается этап запуска в цехе и синхронизация с Bitrix24.
           </Paragraph>
+          {canManageProd && selectedArchiveOrderIds.length > 0 && (
+            <Space wrap style={{ marginBottom: 12 }}>
+              <Text strong>Выбрано: {selectedArchiveOrderIds.length}</Text>
+              <Select
+                placeholder="Установить статус запуска..."
+                style={{ width: 220 }}
+                onChange={async (val: string) => {
+                  try {
+                    await stekloApi.batchUpdateOrderProdStatus(selectedArchiveOrderIds, val, true)
+                    message.success(`Статус обновлён для ${selectedArchiveOrderIds.length} заказов`)
+                    setSelectedArchiveOrderIds([])
+                    await loadOrdersArchive(archiveSearchQuery)
+                  } catch (err: any) {
+                    message.error('Ошибка массового обновления: ' + (err.response?.data?.detail || err.message))
+                  }
+                }}
+                options={STEKLO_PROD_STATUSES.map((s) => ({ value: s.value, label: s.label }))}
+              />
+              <Button size="small" onClick={() => setSelectedArchiveOrderIds([])}>Сбросить выбор</Button>
+            </Space>
+          )}
           <Table
-            dataSource={ordersArchive}
+            dataSource={ordersArchive.filter((o) => {
+              if (archiveStatusFilter === 'all') return true
+              const st = o.prod_status || (o.status === 'imported' ? 'in_calc' : 'queued')
+              return st === archiveStatusFilter
+            })}
             columns={orderArchiveColumns}
             rowKey="id"
+            rowSelection={canManageProd ? {
+              selectedRowKeys: selectedArchiveOrderIds,
+              onChange: (keys) => setSelectedArchiveOrderIds(keys as number[]),
+            } : undefined}
             loading={loadingOrdersArchive}
             pagination={{ pageSize: 10, showSizeChanger: true }}
             locale={{ emptyText: 'Заказов не найдено' }}

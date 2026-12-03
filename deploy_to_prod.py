@@ -67,6 +67,7 @@ def main():
     preserve_prod_files = {
         "door_price_overrides.json",
         "steklo_price_overrides.json",
+        "steklo_catalog_custom.json",
         "role_permissions.json",
     }
 

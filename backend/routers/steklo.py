@@ -25,6 +25,8 @@ from pydantic import BaseModel
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import database as db
 import steklo_order_generator as sog
+import bdk_kp_generator
+import bitrix_sync
 from backend.auth import get_current_user, get_optional_user
 
 router = APIRouter(prefix="/api/steklo", tags=["steklo"])
@@ -158,9 +160,135 @@ DOOR_GLAZING_MAP = {
 
 # --- Алгоритмы 2D-раскладки для интерактивной визуализации ---
 
+def _pack_panes_on_sheets_strategy(
+    expanded: List[Dict[str, Any]],
+    sheet_w: int,
+    sheet_h: int,
+    kerf: int,
+    sort_key,
+) -> List[Dict[str, Any]]:
+    """2D MaxRects (Best Short Side Fit) с поворотом 90°."""
+    sorted_items = sorted(expanded, key=sort_key, reverse=True)
+    sheets: List[Dict[str, Any]] = []
+
+    def _split_free_rects(free_rects, px, py, pw, ph):
+        used_w = pw + kerf
+        used_h = ph + kerf
+        next_rects = []
+        for rx, ry, rw, rh in free_rects:
+            # Нет пересечения с занятым прямоугольником (включая рез)
+            if px >= rx + rw or px + used_w <= rx or py >= ry + rh or py + used_h <= ry:
+                next_rects.append((rx, ry, rw, rh))
+                continue
+            if px > rx:
+                next_rects.append((rx, ry, px - rx, rh))
+            if px + used_w < rx + rw:
+                next_rects.append((px + used_w, ry, (rx + rw) - (px + used_w), rh))
+            if py > ry:
+                next_rects.append((rx, ry, rw, py - ry))
+            if py + used_h < ry + rh:
+                next_rects.append((rx, py + used_h, rw, (ry + rh) - (py + used_h)))
+
+        # Удаляем прямоугольники, полностью вложенные в другие
+        pruned = []
+        for i, a in enumerate(next_rects):
+            if a[2] <= 0 or a[3] <= 0:
+                continue
+            contained = False
+            for j, b in enumerate(next_rects):
+                if i != j and a[0] >= b[0] and a[1] >= b[1] and a[0] + a[2] <= b[0] + b[2] and a[1] + a[3] <= b[1] + b[3]:
+                    contained = True
+                    break
+            if not contained:
+                pruned.append(a)
+        return pruned
+
+    def _find_best_on_sheet(free_rects, iw, ih):
+        best = None
+        for rx, ry, rw, rh in free_rects:
+            for w, h in ((iw, ih), (ih, iw)):
+                if w <= rw and h <= rh:
+                    leftover_h = rw - w
+                    leftover_v = rh - h
+                    short_side = min(leftover_h, leftover_v)
+                    long_side = max(leftover_h, leftover_v)
+                    score = (short_side, long_side, ry, rx)
+                    if best is None or score < best[0]:
+                        best = (score, rx, ry, w, h)
+        return best
+
+    for item in sorted_items:
+        iw, ih = item["w"], item["h"]
+        placed = False
+
+        # Пытаемся уложить в уже открытые листы (Best Fit)
+        best_global = None
+        for s_idx, sheet in enumerate(sheets):
+            cand = _find_best_on_sheet(sheet["free_rects"], iw, ih)
+            if cand is not None:
+                score, px, py, w, h = cand
+                # Приоритет более раннему листу, но с хорошим заполнением
+                if best_global is None or (s_idx, score) < (best_global[0], best_global[1]):
+                    best_global = (s_idx, score, px, py, w, h)
+
+        if best_global is not None:
+            s_idx, _, px, py, w, h = best_global
+            sheet = sheets[s_idx]
+            sheet["placements"].append({
+                "x": px,
+                "y": py,
+                "w": w,
+                "h": h,
+                "rotated": (w != iw),
+                "label": item.get("label", ""),
+                "mark": item.get("mark", ""),
+                "poz": item.get("poz", ""),
+            })
+            sheet["used_area"] += w * h / 1e6
+            sheet["free_rects"] = _split_free_rects(sheet["free_rects"], px, py, w, h)
+            placed = True
+
+        if not placed:
+            # Открываем новый лист — выбираем ориентацию, оставляющую более крупный остаток
+            w, h = iw, ih
+            if (w > sheet_w or h > sheet_h) and ih <= sheet_w and iw <= sheet_h:
+                w, h = ih, iw
+            elif ih <= sheet_w and iw <= sheet_h and iw <= sheet_w and ih <= sheet_h:
+                # Предпочитаем класть длинной стороной вдоль длинной стороны листа (3210),
+                # если это уменьшает высоту полосы и оставляет более широкий остаток
+                if ih > iw and ih <= sheet_w and iw <= sheet_h:
+                    w, h = ih, iw
+            new_free = _split_free_rects([(0, 0, sheet_w, sheet_h)], 0, 0, w, h)
+            sheets.append({
+                "sheet_index": len(sheets) + 1,
+                "sheet_w": sheet_w,
+                "sheet_h": sheet_h,
+                "total_area": round((sheet_w * sheet_h) / 1e6, 3),
+                "used_area": w * h / 1e6,
+                "free_rects": new_free,
+                "placements": [{
+                    "x": 0,
+                    "y": 0,
+                    "w": w,
+                    "h": h,
+                    "rotated": (w != iw),
+                    "label": item.get("label", ""),
+                    "mark": item.get("mark", ""),
+                    "poz": item.get("poz", ""),
+                }],
+            })
+
+    for s in sheets:
+        s["used_area"] = round(s["used_area"], 3)
+        s["waste_area"] = round(max(0.0, s["total_area"] - s["used_area"]), 3)
+        s["efficiency_pct"] = round((s["used_area"] / s["total_area"]) * 100, 1) if s["total_area"] else 0.0
+        s.pop("free_rects", None)
+
+    return sheets
+
+
 def _pack_panes_on_sheets(panes: List[Dict[str, Any]], sheet_w: int = 3210, sheet_h: int = 2250, kerf: int = 5) -> List[Dict[str, Any]]:
-    """2D shelf-раскладка прямоугольных стекол на стандартных листах 3210х2250 мм."""
-    # Разворачиваем с учётом количества
+    """2D MaxRects-раскладка с перебором стратегий сортировки — выбирает минимум листов и максимум КИМ."""
     expanded = []
     for p in panes:
         qty = int(p.get("qty", 1) or 1)
@@ -172,94 +300,26 @@ def _pack_panes_on_sheets(panes: List[Dict[str, Any]], sheet_w: int = 3210, shee
                 "mark": p.get("mark", ""),
                 "poz": p.get("poz", ""),
             })
+    if not expanded:
+        return []
 
-    # Сортируем: сначала крупные по максимальной стороне
-    sorted_items = sorted(expanded, key=lambda p: (max(p['w'], p['h']), p['w'] * p['h']), reverse=True)
-    sheets = []
+    strategies = [
+        lambda p: (p["w"] * p["h"], max(p["w"], p["h"])),
+        lambda p: (max(p["w"], p["h"]), p["w"] * p["h"]),
+        lambda p: (min(p["w"], p["h"]), max(p["w"], p["h"])),
+        lambda p: (p["w"] + p["h"], p["w"] * p["h"]),
+    ]
 
-    for item in sorted_items:
-        placed = False
-        iw, ih = item['w'], item['h']
-
-        for sheet in sheets:
-            for w, h in ((iw, ih), (ih, iw)):
-                if w > sheet_w or h > sheet_h:
-                    continue
-                for shelf in sheet['shelves']:
-                    if shelf['current_x'] + w + kerf <= sheet_w and h <= shelf['height']:
-                        sheet['placements'].append({
-                            'x': shelf['current_x'],
-                            'y': shelf['y'],
-                            'w': w,
-                            'h': h,
-                            'rotated': (w != iw),
-                            'label': item.get('label', ''),
-                            'mark': item.get('mark', ''),
-                            'poz': item.get('poz', ''),
-                        })
-                        shelf['current_x'] += w + kerf
-                        sheet['used_area'] += w * h / 1e6
-                        placed = True
-                        break
-                if placed:
-                    break
-
-                if not placed and sheet['used_y'] + h + kerf <= sheet_h and w <= sheet_w:
-                    sheet['shelves'].append({
-                        'y': sheet['used_y'],
-                        'height': h,
-                        'current_x': w + kerf,
-                    })
-                    sheet['placements'].append({
-                        'x': 0,
-                        'y': sheet['used_y'],
-                        'w': w,
-                        'h': h,
-                        'rotated': (w != iw),
-                        'label': item.get('label', ''),
-                        'mark': item.get('mark', ''),
-                        'poz': item.get('poz', ''),
-                    })
-                    sheet['used_y'] += h + kerf
-                    sheet['used_area'] += w * h / 1e6
-                    placed = True
-                    break
-            if placed:
-                break
-
-        if not placed:
-            w, h = iw, ih
-            if w > sheet_w and h <= sheet_w and w <= sheet_h:
-                w, h = h, w
-            new_sheet = {
-                'sheet_index': len(sheets) + 1,
-                'sheet_w': sheet_w,
-                'sheet_h': sheet_h,
-                'total_area': round((sheet_w * sheet_h) / 1e6, 3),
-                'used_area': w * h / 1e6,
-                'used_y': h + kerf,
-                'shelves': [{'y': 0, 'height': h, 'current_x': w + kerf}],
-                'placements': [{
-                    'x': 0,
-                    'y': 0,
-                    'w': w,
-                    'h': h,
-                    'rotated': (w != iw),
-                    'label': item.get('label', ''),
-                    'mark': item.get('mark', ''),
-                    'poz': item.get('poz', ''),
-                }]
-            }
-            sheets.append(new_sheet)
-
-    for s in sheets:
-        s['used_area'] = round(s['used_area'], 3)
-        s['waste_area'] = round(max(0.0, s['total_area'] - s['used_area']), 3)
-        s['efficiency_pct'] = round((s['used_area'] / s['total_area']) * 100, 1)
-        s.pop('shelves', None)
-        s.pop('used_y', None)
-
-    return sheets
+    best_sheets = None
+    best_rank = None
+    for sk in strategies:
+        cand = _pack_panes_on_sheets_strategy(expanded, sheet_w, sheet_h, kerf, sk)
+        last_used = cand[-1]["used_area"] if cand else 0.0
+        rank = (len(cand), last_used)  # меньше листов; при равенстве — меньше занято на последнем (плотнее первые)
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
+            best_sheets = cand
+    return best_sheets or []
 
 
 def _pack_triplex_tables(triplex_items: List[Dict[str, Any]], table_w: int = 2200, table_h: int = 3700) -> List[Dict[str, Any]]:
@@ -296,6 +356,7 @@ class BuildFillingIn(BaseModel):
     spacers: List[str]
     tempers: Optional[List[str]] = None
     facets: Optional[List[bool]] = None
+    edges: Optional[List[bool]] = None
     gel_type: Optional[str] = "refra01"
 
 
@@ -311,6 +372,7 @@ class StekloRowItem(BaseModel):
     spacers: Optional[List[str]] = None
     tempers: Optional[List[str]] = None
     facets: Optional[List[bool]] = None
+    edges: Optional[List[bool]] = None
     temper_prices: Optional[List[Optional[float]]] = None
     temper_prices2: Optional[List[Optional[float]]] = None
     film_types: Optional[List[str]] = None
@@ -339,8 +401,31 @@ class MergeBatchIn(BaseModel):
     batch_name: str
 
 
+class UpdateProdStatusIn(BaseModel):
+    prod_status: str
+    notify_bitrix: bool = True
+
+
+class BatchProdStatusIn(BaseModel):
+    order_ids: List[int]
+    prod_status: str
+    notify_bitrix: bool = True
+
+
 class SaveSettingsIn(BaseModel):
     overrides: Dict[str, Any]
+
+
+class CustomCatalogItemIn(BaseModel):
+    item: Dict[str, Any]
+
+
+class KpExportRequest(CalculateRequest):
+    kp_number: Optional[str] = None
+    customer_name: Optional[str] = ""
+    contact_person: Optional[str] = ""
+    manager: Optional[str] = ""
+    notes: Optional[str] = ""
 
 
 # --- Роуты API ---
@@ -350,21 +435,21 @@ def get_catalog():
     """Возвращает справочные данные для конструктора стеклопакетов."""
     return {
         "packet_types": sog.PACKET_TYPES,
-        "fire_glasses": sog.FIRE_GLASSES,
-        "fire_spacers": sog.FIRE_SPACERS,
-        "simple_glass_groups": sog.SIMPLE_GLASS_GROUPS,
-        "simple_glasses": sog.SIMPLE_GLASSES,
-        "simple_spacers": sog.SIMPLE_SPACERS,
+        "fire_glasses": sog.get_fire_glasses(),
+        "fire_spacers": sog.get_fire_spacers(),
+        "simple_glass_groups": sog.get_simple_glass_groups(),
+        "simple_glasses": sog.get_simple_glasses(),
+        "simple_spacers": sog.get_simple_spacers(),
         "temper_kinds": sog.TEMPER_KINDS,
         "temper_labels": sog.TEMPER_LABELS,
         "temper_price_options": sog.TEMPER_PRICE_OPTIONS,
-        "triplex_film_types": sog.TRIPLEX_FILM_TYPES,
+        "triplex_film_types": sog.get_triplex_film_types(),
         "triplex_film_default": sog.TRIPLEX_FILM_TYPE_DEFAULT,
         "glass_sheet_mm": sog.GLASS_SHEET_MM,
         "triplex_table_mm": sog.TRIPLEX_TABLE_MM,
         "triplex_roll_mm": sog.TRIPLEX_FILM_ROLL_MM,
-        "facet_eligible_glasses": list(sog.FACET_ELIGIBLE_GLASSES),
-        "fire_gels": sog.FIRE_GELS,
+        "facet_eligible_glasses": list(sog.get_facet_eligible_glasses()),
+        "fire_gels": sog.get_fire_gels(),
         "fire_gel_default": sog.FIRE_GEL_DEFAULT,
     }
 
@@ -379,6 +464,7 @@ def build_filling_route(data: BuildFillingIn):
         tempers=data.tempers,
         facets=data.facets,
         gel_type=data.gel_type,
+        edges=data.edges,
     )
     return res
 
@@ -443,8 +529,11 @@ def calculate_steklo(req: CalculateRequest):
     total_area_m2 = 0.0
     missing = []
     
-    panes_for_cutting = []
+    panes_by_mark: Dict[str, List[Dict[str, Any]]] = {}
     panes_for_triplex = []
+    pretempered = sog.get_pretempered_glasses()
+    film_types_map = sog.get_triplex_film_types()
+    film_usage_by_type: Dict[str, Dict[str, Any]] = {}
 
     for idx, r in enumerate(computed_rows):
         w = r.get("width_mm", 0)
@@ -472,40 +561,106 @@ def calculate_steklo(req: CalculateRequest):
         if pwm is not None and unit_cost is not None:
             price_total += pwm
 
-        # Подготовка стёкол для раскроя
+        # Подготовка стёкол для общего раскроя по партии (сгруппировано по марке стекла,
+        # только стёкла собственного раскроя — без заказных закалённых)
         glasses = r.get("glasses") or []
+        tempers = (list(r.get("tempers") or []) + [""] * len(glasses))[:len(glasses)]
+        fts = (list(r.get("film_types") or []) + [sog.TRIPLEX_FILM_TYPE_DEFAULT] * len(glasses))[:len(glasses)]
+        poz_num = r.get("poz", idx + 1)
+        order_tag = (r.get("order_no") or "").strip()
+        poz_prefix = f"№{order_tag} " if order_tag else ""
+
         for g_idx, g in enumerate(glasses):
-            panes_for_cutting.append({
-                "w": w,
-                "h": h,
-                "qty": qty,
-                "mark": g,
-                "label": f"Поз.{r.get('poz', idx+1)}: {g}",
-                "poz": r.get("poz", idx+1),
-            })
-            if g in sog.TRIPLEX_GLASSES or r.get("packet_type") == sog.TRIPLEX_ONLY_TYPE:
+            kind = "" if g in pretempered else sog.temper_kind(tempers[g_idx])
+            is_outsourced = bool(kind or g in pretempered)
+            if not is_outsourced:
+                if g in sog.TRIPLEX_GLASSES and g not in sog.READY_TRIPLEX:
+                    for pane_mark in sog._triplex_panes(g):
+                        panes_by_mark.setdefault(pane_mark, []).append({
+                            "w": w,
+                            "h": h,
+                            "qty": qty,
+                            "mark": pane_mark,
+                            "label": f"{poz_prefix}Поз.{poz_num}: {pane_mark} ({g})",
+                            "poz": poz_num,
+                        })
+                else:
+                    panes_by_mark.setdefault(g, []).append({
+                        "w": w,
+                        "h": h,
+                        "qty": qty,
+                        "mark": g,
+                        "label": f"{poz_prefix}Поз.{poz_num}: {g}",
+                        "poz": poz_num,
+                    })
+
+            if g in sog.TRIPLEX_GLASSES and g not in sog.READY_TRIPLEX:
                 panes_for_triplex.append({
                     "w": w,
                     "h": h,
                     "qty": qty,
                     "mark": g,
-                    "label": f"Поз.{r.get('poz', idx+1)} ({w}x{h})",
-                    "poz": r.get("poz", idx+1),
+                    "label": f"{poz_prefix}Поз.{poz_num} ({w}x{h})",
+                    "poz": poz_num,
                 })
+                ft = fts[g_idx] if fts[g_idx] in film_types_map else sog.TRIPLEX_FILM_TYPE_DEFAULT
+                fmeta = film_types_map[ft]
+                run_m, sqm = sog._triplex_film_run_m(qty, w, h, roll_mm=fmeta["roll_mm"])
+                fu = film_usage_by_type.setdefault(ft, {
+                    "code": ft,
+                    "label": fmeta["label"],
+                    "roll_width_mm": fmeta["roll_mm"],
+                    "total_run_m": 0.0,
+                    "total_sqm": 0.0,
+                })
+                fu["total_run_m"] += run_m
+                fu["total_sqm"] += sqm
 
-    # Раскладка на листы 3210x2250 мм
-    sheets_packing = _pack_panes_on_sheets(panes_for_cutting, sheet_w=3210, sheet_h=2250)
+    # Общий по партии 2D-раскрой на листы 3210x2250 мм отдельно по каждой марке стекла
+    sheets_packing = []
+    by_mark_summary = []
+    sheet_w_std, sheet_h_std = sog.GLASS_SHEET_MM
+    for mark in sorted(panes_by_mark.keys()):
+        mark_panes = panes_by_mark[mark]
+        mark_sheets = _pack_panes_on_sheets(mark_panes, sheet_w=sheet_w_std, sheet_h=sheet_h_std)
+        mark_used = round(sum(s["used_area"] for s in mark_sheets), 3)
+        mark_total = round(sum(s["total_area"] for s in mark_sheets), 3)
+        mark_panes_cnt = sum(int(p.get("qty", 1) or 1) for p in mark_panes)
+        by_mark_summary.append({
+            "mark": mark,
+            "sheets": len(mark_sheets),
+            "panes": mark_panes_cnt,
+            "used_area": mark_used,
+            "total_area": mark_total,
+            "efficiency_pct": round(mark_used / mark_total * 100, 1) if mark_total else 0.0,
+        })
+        for m_idx, s in enumerate(mark_sheets):
+            s["mark"] = mark
+            s["mark_sheet_index"] = m_idx + 1
+            s["mark_sheets_total"] = len(mark_sheets)
+            s["sheet_index"] = len(sheets_packing) + 1
+            sheets_packing.append(s)
+
+    total_used_pack = round(sum(s["used_area"] for s in sheets_packing), 3)
+    total_area_pack = round(sum(s["total_area"] for s in sheets_packing), 3)
+    packing_summary = {
+        "total_sheets": len(sheets_packing),
+        "total_panes": sum(m["panes"] for m in by_mark_summary),
+        "total_used_area": total_used_pack,
+        "total_sheet_area": total_area_pack,
+        "total_waste_area": round(max(total_area_pack - total_used_pack, 0), 3),
+        "overall_efficiency_pct": round(total_used_pack / total_area_pack * 100, 1) if total_area_pack else 0.0,
+        "by_mark": by_mark_summary,
+    }
 
     # Раскладка в печь триплекса 2200x3700 мм
     triplex_batches = _pack_triplex_tables(panes_for_triplex, table_w=2200, table_h=3700) if panes_for_triplex else []
 
-    # Расход рулона пленки
-    total_film_m = 0.0
-    total_film_sqm = 0.0
-    for p in panes_for_triplex:
-        run_m, sqm = sog._triplex_film_run_m(p["qty"], p["w"], p["h"])
-        total_film_m += run_m
-        total_film_sqm += sqm
+    total_film_m = sum(v["total_run_m"] for v in film_usage_by_type.values())
+    total_film_sqm = sum(v["total_sqm"] for v in film_usage_by_type.values())
+    for v in film_usage_by_type.values():
+        v["total_run_m"] = round(v["total_run_m"], 2)
+        v["total_sqm"] = round(v["total_sqm"], 2)
 
     return {
         "rows": computed_rows,
@@ -514,11 +669,13 @@ def calculate_steklo(req: CalculateRequest):
         "total_area_m2": round(total_area_m2, 3),
         "total_qty": sum(r.get("qty", 1) for r in computed_rows),
         "sheets_packing": sheets_packing,
+        "packing_summary": packing_summary,
         "triplex_batches": triplex_batches,
         "film_summary": {
             "roll_width_mm": sog.TRIPLEX_FILM_ROLL_MM,
             "total_run_m": round(total_film_m, 2),
             "total_sqm": round(total_film_sqm, 2),
+            "by_type": list(film_usage_by_type.values()),
         },
         "missing": missing,
         "batch_summary": batch_summary,
@@ -539,17 +696,175 @@ def list_history_orders(limit: int = 50):
     return db.get_recent_steklo_sales_orders(limit=limit)
 
 
+PROD_STATUS_LABELS = {
+    "queued": "В очереди",
+    "in_calc": "В расчёте",
+    "cutting": "Нарезка / обработка",
+    "assembly": "Сборка",
+    "ready": "Готов к отгрузке",
+    "shipped": "Отгружен",
+}
+
+
+@router.get("/bitrix-status")
+def get_steklo_bitrix_status():
+    """Проверяет настройки и соединение с Bitrix24 для модуля стеклопакетов."""
+    wh = db.get_integration_setting("bitrix_webhook_url") or ""
+    uid = db.get_integration_setting("bitrix_notify_user_id") or ""
+    spa = db.get_integration_setting("bitrix_steklo_spa_entity_type_id") or ""
+    out = {
+        "webhook_configured": bool(wh),
+        "notify_user_id": uid,
+        "steklo_spa_entity_type_id": spa,
+        "connected": False,
+        "user_name": None,
+        "error": None,
+    }
+    if not wh:
+        out["error"] = "Не задан вебхук Bitrix24"
+        return out
+    try:
+        profile = bitrix_sync.test_connection()
+        out["connected"] = True
+        full = f"{profile.get('NAME', '')} {profile.get('LAST_NAME', '')}".strip()
+        out["user_name"] = full or profile.get("ID")
+    except Exception as e:
+        out["error"] = str(e)
+    return out
+
+
 @router.post("/orders")
 def create_sales_order(data: CreateSalesOrderIn, user: dict = Depends(get_optional_user)):
-    """Создание заказа стеклопакетов от продажника (попадает в очередь со статусом 'new')."""
+    """Создание заказа стеклопакетов от продажника (попадает в очередь со статусом 'new' и уходит в Bitrix24)."""
     user_id = user["id"] if user else 1
+    author_name = (user or {}).get("full_name") or (user or {}).get("username") or ""
     order_id = db.create_steklo_sales_order(
         order_no=data.order_no,
         items=data.items,
         note=data.note or "",
         user_id=user_id,
     )
-    return {"ok": True, "id": order_id, "order_no": data.order_no, "items_count": len(data.items)}
+
+    bitrix_info = {"notified": False, "spa_item_id": None, "error": None}
+    try:
+        wh = db.get_integration_setting("bitrix_webhook_url") or ""
+        if wh:
+            total_area = sum(
+                (float(it.get("width_mm") or 0) / 1000.0)
+                * (float(it.get("height_mm") or 0) / 1000.0)
+                * int(it.get("qty") or 1)
+                for it in (data.items or [])
+            )
+            try:
+                bitrix_sync.notify_new_steklo_sales_order(
+                    order_no=data.order_no,
+                    items_count=len(data.items),
+                    area_total_m2=round(total_area, 3),
+                    author_name=author_name,
+                )
+                bitrix_info["notified"] = True
+            except Exception as e:
+                bitrix_info["error"] = str(e)
+
+            try:
+                json_path = sog.export_sales_order_json(
+                    order_no=data.order_no,
+                    items=data.items,
+                    note=data.note or "",
+                    author_name=author_name,
+                )
+                spa_res = bitrix_sync.push_steklo_sales_order_to_spa(
+                    order_no=data.order_no,
+                    items=data.items,
+                    note=data.note or "",
+                    author_name=author_name,
+                    file_path=json_path,
+                )
+                if spa_res and spa_res.get("item_id"):
+                    db.set_steklo_sales_order_bitrix_id(order_id, spa_res["item_id"])
+                    bitrix_info["spa_item_id"] = str(spa_res["item_id"])
+            except Exception as e:
+                bitrix_info["error"] = (bitrix_info["error"] + "; " if bitrix_info["error"] else "") + str(e)
+    except Exception as e:
+        bitrix_info["error"] = str(e)
+
+    return {
+        "ok": True,
+        "id": order_id,
+        "order_no": data.order_no,
+        "items_count": len(data.items),
+        "bitrix": bitrix_info,
+    }
+
+
+@router.patch("/orders/{order_id}/prod-status")
+def update_order_prod_status(order_id: int, data: UpdateProdStatusIn, user: dict = Depends(get_optional_user)):
+    """Обновляет производственный статус запуска заказа и при наличии связи уведомляет Bitrix24."""
+    if data.prod_status not in db.STEKLO_PROD_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Неизвестный статус: {data.prod_status}")
+    order = db.get_steklo_sales_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    user_id = user["id"] if user else 1
+    author_name = (user or {}).get("full_name") or (user or {}).get("username") or ""
+    db.update_steklo_sales_order_prod_status(order_id, data.prod_status, user_id)
+
+    bitrix_res = None
+    if data.notify_bitrix and (db.get_integration_setting("bitrix_webhook_url") or ""):
+        try:
+            bitrix_res = bitrix_sync.notify_steklo_prod_status(
+                order_no=order.get("order_no"),
+                prod_status_label=PROD_STATUS_LABELS.get(data.prod_status, data.prod_status),
+                spa_item_id=order.get("bitrix_spa_item_id"),
+                author_name=author_name,
+                prod_status_code=data.prod_status,
+            )
+        except Exception as e:
+            bitrix_res = {"errors": [str(e)]}
+
+    return {"ok": True, "id": order_id, "prod_status": data.prod_status, "bitrix": bitrix_res}
+
+
+@router.post("/orders/batch-prod-status")
+def batch_update_order_prod_status(data: BatchProdStatusIn, user: dict = Depends(get_optional_user)):
+    """Массово обновляет производственный статус запуска для выбранных заказов."""
+    if data.prod_status not in db.STEKLO_PROD_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Неизвестный статус: {data.prod_status}")
+    if not data.order_ids:
+        raise HTTPException(status_code=400, detail="Не выбраны заказы")
+    user_id = user["id"] if user else 1
+    author_name = (user or {}).get("full_name") or (user or {}).get("username") or ""
+    updated = 0
+    for oid in data.order_ids:
+        order = db.get_steklo_sales_order(oid)
+        if not order:
+            continue
+        if db.update_steklo_sales_order_prod_status(oid, data.prod_status, user_id):
+            updated += 1
+            if data.notify_bitrix and (db.get_integration_setting("bitrix_webhook_url") or ""):
+                try:
+                    bitrix_sync.notify_steklo_prod_status(
+                        order_no=order.get("order_no"),
+                        prod_status_label=PROD_STATUS_LABELS.get(data.prod_status, data.prod_status),
+                        spa_item_id=order.get("bitrix_spa_item_id"),
+                        author_name=author_name,
+                        prod_status_code=data.prod_status,
+                    )
+                except Exception:
+                    pass
+    return {"ok": True, "updated": updated, "prod_status": data.prod_status}
+
+
+@router.post("/orders/sync-bitrix")
+def sync_steklo_orders_bitrix(user: dict = Depends(get_optional_user)):
+    """Подтягивает актуальные стадии карточек смарт-процесса Bitrix24 (SPA 1038) в статусы запусков."""
+    user_id = user["id"] if user else 1
+    try:
+        return bitrix_sync.sync_steklo_statuses_from_bitrix(user_id=user_id)
+    except bitrix_sync.BitrixSyncError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка синхронизации с Bitrix24: {e}")
 
 
 @router.post("/orders/{order_id}/import")
@@ -728,12 +1043,14 @@ def extract_glazing_from_door_order(order_id: int):
 
 @router.get("/settings")
 def get_steklo_settings():
-    """Возвращает категории каталога себестоимости и текущие переопределения."""
+    """Возвращает категории каталога себестоимости, текущие переопределения и пользовательские позиции."""
     catalog = sog.cost_price_catalog()
     overrides = sog.load_price_overrides()
+    custom_catalog = sog.load_custom_catalog()
     return {
         "catalog": catalog,
         "overrides": overrides,
+        "custom_catalog": custom_catalog,
     }
 
 
@@ -745,6 +1062,40 @@ def save_steklo_settings(data: SaveSettingsIn):
         return {"ok": True, "saved_keys": len(data.overrides)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Не удалось сохранить настройки: {e}")
+
+
+@router.post("/settings/custom/{kind}")
+def add_custom_steklo_item(kind: str, data: CustomCatalogItemIn):
+    """Добавляет или обновляет пользовательское стекло, рамку, плёнку или гель."""
+    try:
+        entry = sog.add_custom_catalog_item(kind, data.item)
+        return {
+            "ok": True,
+            "item": entry,
+            "catalog": sog.cost_price_catalog(),
+            "custom_catalog": sog.load_custom_catalog(),
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Не удалось добавить позицию: {e}")
+
+
+@router.delete("/settings/custom/{kind}/{item_id:path}")
+def delete_custom_steklo_item(kind: str, item_id: str):
+    """Удаляет пользовательскую позицию из каталога."""
+    try:
+        deleted = sog.delete_custom_catalog_item(kind, item_id)
+        return {
+            "ok": True,
+            "deleted": deleted,
+            "catalog": sog.cost_price_catalog(),
+            "custom_catalog": sog.load_custom_catalog(),
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Не удалось удалить позицию: {e}")
 
 
 # --- Генерация Excel документов ---
@@ -765,7 +1116,7 @@ def export_report_xlsx(req: CalculateRequest, user: dict = Depends(get_optional_
     try:
         file_path = sog.generate_steklo_report_excel(
             order_no=order_no,
-            rows=raw_rows,
+            raw_rows=raw_rows,
             nonstd_by_filling=nonstd_by_filling,
             combined_batch=req.combined_batch and len(raw_rows) > 1,
         )
@@ -784,7 +1135,7 @@ def export_report_xlsx(req: CalculateRequest, user: dict = Depends(get_optional_
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={
-                "Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{filename_encoded}"
+                "Content-Disposition": f"attachment; filename=\"steklo_report.xlsx\"; filename*=UTF-8''{filename_encoded}"
             },
         )
     except Exception as e:
@@ -825,7 +1176,7 @@ def download_past_report(doc_id: int):
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
-            "Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{filename_encoded}"
+            "Content-Disposition": f"attachment; filename=\"report.xlsx\"; filename*=UTF-8''{filename_encoded}"
         },
     )
 
@@ -883,7 +1234,7 @@ def export_materials_xlsx(req: CalculateRequest):
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={
-                "Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{filename_encoded}"
+                "Content-Disposition": f"attachment; filename=\"materials.xlsx\"; filename*=UTF-8''{filename_encoded}"
             },
         )
     except Exception as e:
@@ -910,9 +1261,96 @@ def export_cost_check_xlsx(req: CalculateRequest):
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={
-                "Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{filename_encoded}"
+                "Content-Disposition": f"attachment; filename=\"cost_check.xlsx\"; filename*=UTF-8''{filename_encoded}"
             },
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации проверки формул: {e}")
+
+
+@router.post("/export/work-orders-xlsx")
+def export_work_orders_xlsx(req: CalculateRequest):
+    """Генерирует единый файл нарядов (3 листа: Наряд на сборку, Наряд на нарезку +1мм, Фацет и кромка)."""
+    raw_rows = [r.dict() for r in req.rows]
+    if not raw_rows:
+        raise HTTPException(status_code=400, detail="Список позиций пуст")
+
+    try:
+        for r in raw_rows:
+            if req.markup_pct is not None and not r.get("markup_pct"):
+                r["markup_pct"] = req.markup_pct
+        file_path = sog.generate_work_orders_excel(raw_rows)
+        with open(file_path, "rb") as f:
+            content = f.read()
+
+        order_no = raw_rows[0].get("order_no") or "Партия"
+        filename = f"Наряды_в_производство_{order_no}.xlsx"
+        filename_encoded = quote(filename)
+
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f"attachment; filename=\"work_orders.xlsx\"; filename*=UTF-8''{filename_encoded}"
+            },
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка генерации нарядов: {e}")
+
+
+@router.post("/export/kp-xlsx")
+def export_kp_xlsx(req: KpExportRequest, user: dict = Depends(get_optional_user)):
+    """Генерирует Коммерческое предложение (КП БДК) по позициям стеклопакетов."""
+    raw_rows = [r.dict() for r in req.rows]
+    if not raw_rows:
+        raise HTTPException(status_code=400, detail="Список позиций пуст")
+
+    try:
+        for r in raw_rows:
+            if req.markup_pct is not None and not r.get("markup_pct"):
+                r["markup_pct"] = req.markup_pct
+        computed_rows, _ = sog.compute_rows(raw_rows)
+        if req.combined_batch and len(raw_rows) > 1:
+            computed_rows = sog.apply_combined_batch(computed_rows, sog.compute_combined_batch_savings(raw_rows))
+
+        kp_items, missing_kp = sog.build_kp_items(computed_rows)
+        if not kp_items:
+            raise HTTPException(status_code=400, detail="Нет позиций для формирования КП")
+
+        order_no = (raw_rows[0].get("order_no") or "").strip() or "001"
+        kp_no = (req.kp_number or "").strip() or order_no
+        notes_parts = []
+        if req.notes:
+            notes_parts.append(req.notes.strip())
+        if missing_kp:
+            notes_parts.append("Без полной цены: " + "; ".join(missing_kp))
+
+        mgr_name = (req.manager or (user or {}).get("full_name") or "").strip()
+        kp_data = {
+            "kp_number": kp_no,
+            "kp_date": datetime.now(),
+            "customer_name": (req.customer_name or "").strip(),
+            "contact_person": (req.contact_person or "").strip(),
+            "manager": {"full_name": mgr_name} if mgr_name else {},
+            "notes": "\n".join(notes_parts),
+            "items": kp_items,
+        }
+        file_path = bdk_kp_generator.generate_bdk_kp_excel(kp_data)
+        with open(file_path, "rb") as f:
+            content = f.read()
+
+        filename = f"КП_стеклопакеты_{kp_no}.xlsx"
+        filename_encoded = quote(filename)
+
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f"attachment; filename=\"kp_steklo.xlsx\"; filename*=UTF-8''{filename_encoded}"
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка генерации КП: {e}")
 

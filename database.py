@@ -760,6 +760,16 @@ def init_db():
                 FOREIGN KEY (imported_by) REFERENCES users(id)
             )
         ''')
+        cursor.execute('PRAGMA table_info(steklo_sales_orders)')
+        steklo_cols = [col[1] for col in cursor.fetchall()]
+        if 'prod_status' not in steklo_cols:
+            cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN prod_status TEXT DEFAULT 'queued'")
+        if 'prod_status_updated_at' not in steklo_cols:
+            cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN prod_status_updated_at TIMESTAMP")
+        if 'prod_status_updated_by' not in steklo_cols:
+            cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN prod_status_updated_by INTEGER")
+        if 'bitrix_spa_item_id' not in steklo_cols:
+            cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN bitrix_spa_item_id TEXT")
 
         # Additive company ownership for business rows. The default deliberately
         # keeps legacy Streamlit writes in the existing fire-door workspace.
@@ -3036,17 +3046,47 @@ def get_documents_by_type(doc_type, limit=50):
 # ============================================================================
 # ЗАКАЗЫ СТЕКЛОПАКЕТОВ ОТ ПРОДАЖНИКОВ (очередь на импорт в производство)
 # ============================================================================
+STEKLO_PROD_STATUSES = (
+    'queued',     # В очереди
+    'in_calc',    # В расчёте / комплектации
+    'cutting',    # Нарезка / обработка
+    'assembly',   # Сборка
+    'ready',      # Готов к отгрузке
+    'shipped',    # Отгружен
+)
+
+
 def create_steklo_sales_order(order_no, items, note, user_id):
     """Сохраняет заказ от продажника (items — список строк-позиций, та же структура,
     что steklo_report_rows). Возвращает id созданного заказа."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO steklo_sales_orders (order_no, items_json, note, status, created_by)
-            VALUES (?, ?, ?, 'new', ?)
+            INSERT INTO steklo_sales_orders (order_no, items_json, note, status, prod_status, created_by)
+            VALUES (?, ?, ?, 'new', 'queued', ?)
         ''', (order_no or None, json.dumps(items, ensure_ascii=False), note or None, user_id))
         conn.commit()
         return cursor.lastrowid
+
+
+def get_steklo_sales_order(order_id):
+    """Возвращает один заказ стеклопакетов по ID."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT o.*, u.full_name as created_by_name
+            FROM steklo_sales_orders o
+            LEFT JOIN users u ON o.created_by = u.id
+            WHERE o.id = ? AND o.company_code = ?
+        ''', (order_id, FIRE_COMPANY_CODE))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d['items'] = json.loads(d['items_json'])
+        if not d.get('prod_status'):
+            d['prod_status'] = 'in_calc' if d.get('status') == 'imported' else 'queued'
+        return d
 
 
 def get_pending_steklo_sales_orders():
@@ -3135,9 +3175,41 @@ def mark_steklo_sales_order_imported(order_id, user_id):
         cursor = conn.cursor()
         cursor.execute('''
             UPDATE steklo_sales_orders
-            SET status = 'imported', imported_by = ?, imported_at = CURRENT_TIMESTAMP
+            SET status = 'imported',
+                imported_by = ?,
+                imported_at = CURRENT_TIMESTAMP,
+                prod_status = CASE WHEN prod_status IS NULL OR prod_status = 'queued' THEN 'in_calc' ELSE prod_status END
             WHERE id = ? AND company_code = ?
         ''', (user_id, order_id, FIRE_COMPANY_CODE))
+        conn.commit()
+
+
+def update_steklo_sales_order_prod_status(order_id, prod_status, user_id):
+    """Обновляет производственный статус запуска заказа стеклопакетов."""
+    if prod_status not in STEKLO_PROD_STATUSES:
+        raise ValueError(f"Недопустимый статус запуска: {prod_status}")
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE steklo_sales_orders
+            SET prod_status = ?,
+                prod_status_updated_at = CURRENT_TIMESTAMP,
+                prod_status_updated_by = ?
+            WHERE id = ? AND company_code = ?
+        ''', (prod_status, user_id, order_id, FIRE_COMPANY_CODE))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def set_steklo_sales_order_bitrix_id(order_id, spa_item_id):
+    """Сохраняет ID элемента смарт-процесса Bitrix24 для заказа стеклопакетов."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE steklo_sales_orders
+            SET bitrix_spa_item_id = ?
+            WHERE id = ? AND company_code = ?
+        ''', (str(spa_item_id), order_id, FIRE_COMPANY_CODE))
         conn.commit()
 
 

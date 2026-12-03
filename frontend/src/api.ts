@@ -236,6 +236,7 @@ export interface StekloRowItem {
   spacers?: string[]
   tempers?: string[]
   facets?: boolean[]
+  edges?: boolean[]
   temper_prices?: (number | null)[]
   temper_prices2?: (number | null)[]
   film_types?: string[]
@@ -267,6 +268,9 @@ export interface SheetPlacement {
 
 export interface SheetPacking {
   sheet_index: number
+  mark?: string
+  mark_sheet_index?: number
+  mark_sheets_total?: number
   sheet_w: number
   sheet_h: number
   total_area: number
@@ -294,11 +298,34 @@ export interface CalculateStekloResponse {
   total_area_m2: number
   total_qty: number
   sheets_packing: SheetPacking[]
+  packing_summary?: {
+    total_sheets: number
+    total_panes: number
+    total_used_area: number
+    total_sheet_area: number
+    total_waste_area: number
+    overall_efficiency_pct: number
+    by_mark: {
+      mark: string
+      sheets: number
+      panes: number
+      used_area: number
+      total_area: number
+      efficiency_pct: number
+    }[]
+  }
   triplex_batches: TriplexBatch[]
   film_summary: {
     roll_width_mm: number
     total_run_m: number
     total_sqm: number
+    by_type?: {
+      code: string
+      label: string
+      roll_width_mm: number
+      total_run_m: number
+      total_sqm: number
+    }[]
   }
   missing: { poz: number; filling: string; cost_note: string }[]
   batch_summary?: {
@@ -314,7 +341,7 @@ export const stekloApi = {
     const { data } = await api.get<StekloCatalog>('/api/steklo/catalog')
     return data
   },
-  buildFilling: async (payload: { packet_type: string; glasses: string[]; spacers: string[]; tempers?: string[]; facets?: boolean[] }) => {
+  buildFilling: async (payload: { packet_type: string; glasses: string[]; spacers: string[]; tempers?: string[]; facets?: boolean[]; edges?: boolean[] }) => {
     const { data } = await api.post('/api/steklo/build-filling', payload)
     return data
   },
@@ -354,6 +381,14 @@ export const stekloApi = {
     const { data } = await api.post('/api/steklo/settings', { overrides })
     return data
   },
+  addCustomCatalogItem: async (kind: 'glasses' | 'frames' | 'films' | 'gels', item: Record<string, any>) => {
+    const { data } = await api.post(`/api/steklo/settings/custom/${kind}`, { item })
+    return data
+  },
+  deleteCustomCatalogItem: async (kind: 'glasses' | 'frames' | 'films' | 'gels', itemId: string) => {
+    const { data } = await api.delete(`/api/steklo/settings/custom/${kind}/${encodeURIComponent(itemId)}`)
+    return data
+  },
   downloadReportXlsx: async (rows: StekloRowItem[], markupPct: number = 0, combinedBatch: boolean = false) => {
     const response = await api.post('/api/steklo/export/report-xlsx', {
       rows,
@@ -370,6 +405,24 @@ export const stekloApi = {
     const response = await api.post('/api/steklo/export/cost-check-xlsx', { rows, markup_pct: markupPct }, { responseType: 'blob' })
     return response.data
   },
+  downloadWorkOrdersXlsx: async (rows: StekloRowItem[], markupPct: number = 0) => {
+    const response = await api.post('/api/steklo/export/work-orders-xlsx', { rows, markup_pct: markupPct }, { responseType: 'blob' })
+    return response.data
+  },
+  downloadKpXlsx: async (
+    rows: StekloRowItem[],
+    markupPct: number = 0,
+    combinedBatch: boolean = false,
+    opts?: { kp_number?: string; customer_name?: string; contact_person?: string; manager?: string; notes?: string }
+  ) => {
+    const response = await api.post('/api/steklo/export/kp-xlsx', {
+      rows,
+      markup_pct: markupPct,
+      combined_batch: combinedBatch,
+      ...(opts || {}),
+    }, { responseType: 'blob' })
+    return response.data
+  },
   getReportsHistory: async () => {
     const { data } = await api.get<{ id: number; filename: string; created_at: string; created_by_name: string; exists: boolean }[]>('/api/steklo/reports/history')
     return data
@@ -384,6 +437,42 @@ export const stekloApi = {
   },
   getOrdersArchive: async (query?: string) => {
     const { data } = await api.get<any[]>('/api/steklo/orders/archive', { params: { query } })
+    return data
+  },
+  updateOrderProdStatus: async (orderId: number, prodStatus: string, notifyBitrix: boolean = true) => {
+    const { data } = await api.patch(`/api/steklo/orders/${orderId}/prod-status`, {
+      prod_status: prodStatus,
+      notify_bitrix: notifyBitrix,
+    })
+    return data
+  },
+  batchUpdateOrderProdStatus: async (orderIds: number[], prodStatus: string, notifyBitrix: boolean = true) => {
+    const { data } = await api.post('/api/steklo/orders/batch-prod-status', {
+      order_ids: orderIds,
+      prod_status: prodStatus,
+      notify_bitrix: notifyBitrix,
+    })
+    return data
+  },
+  getBitrixStatus: async () => {
+    const { data } = await api.get<{
+      webhook_configured: boolean
+      notify_user_id: string
+      steklo_spa_entity_type_id: string
+      connected: boolean
+      user_name: string | null
+      error: string | null
+    }>('/api/steklo/bitrix-status')
+    return data
+  },
+  syncOrdersFromBitrix: async () => {
+    const { data } = await api.post<{
+      ok: boolean
+      checked: number
+      b24_items: number
+      updated: number
+      linked: number
+    }>('/api/steklo/orders/sync-bitrix')
     return data
   },
   mergeSalesOrdersBatch: async (orderIds: number[], batchName: string) => {

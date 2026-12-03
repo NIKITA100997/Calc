@@ -408,3 +408,114 @@ def push_steklo_sales_order_to_spa(order_no, items, note=None, author_name=None,
             # Сбой комментария/вложения не критичен — элемент уже создан.
             file_error = file_error or str(e)
     return {'item_id': item_id, 'file_attached': file_attached, 'file_error': file_error}
+
+
+STEKLO_PROD_TO_B24_STAGE = {
+    'queued': 'DT1038_14:NEW',
+    'in_calc': 'DT1038_14:UC_T1OK9L',
+    'cutting': 'DT1038_14:UC_OPCENA',
+    'assembly': 'DT1038_14:PREPARATION',
+    'ready': 'DT1038_14:CLIENT',
+    'shipped': 'DT1038_14:UC_ZL8FF5',
+}
+
+B24_STAGE_TO_STEKLO_PROD = {
+    'DT1038_14:NEW': 'queued',
+    'DT1038_14:UC_T1OK9L': 'in_calc',
+    'DT1038_14:UC_OPCENA': 'cutting',
+    'DT1038_14:PREPARATION': 'assembly',
+    'DT1038_14:CLIENT': 'ready',
+    'DT1038_14:UC_ZL8FF5': 'shipped',
+    'DT1038_14:SUCCESS': 'shipped',
+}
+
+
+def notify_steklo_prod_status(order_no, prod_status_label, spa_item_id=None, author_name=None, prod_status_code=None):
+    """Перемещает карточку смарт-процесса Bitrix24 на соответствующую стадию и
+    отправляет обновление производственного статуса в таймлайн и чат Bitrix24."""
+    who = f" ({author_name})" if author_name else ""
+    text = f"🏭 Заказ стеклопакетов №{order_no or '—'}{who}: статус запуска → «{prod_status_label}»."
+
+    stage_updated = False
+    spa_commented = False
+    chat_sent = False
+    errors = []
+
+    entity_type_id = db.get_integration_setting('bitrix_steklo_spa_entity_type_id')
+    if spa_item_id and entity_type_id:
+        try:
+            et_id = int(entity_type_id)
+            target_stage = STEKLO_PROD_TO_B24_STAGE.get(prod_status_code or '')
+            if target_stage:
+                _call('crm.item.update', {
+                    'entityTypeId': et_id,
+                    'id': int(spa_item_id),
+                    'fields': {'stageId': target_stage},
+                })
+                stage_updated = True
+            _call('crm.timeline.comment.add', {
+                'fields': {
+                    'ENTITY_ID': int(spa_item_id),
+                    'ENTITY_TYPE_ID': et_id,
+                    'ENTITY_TYPE': f"DYNAMIC_{et_id}",
+                    'COMMENT': text,
+                }
+            })
+            spa_commented = True
+        except Exception as e:
+            errors.append(f"SPA: {e}")
+
+    user_id = db.get_integration_setting('bitrix_notify_user_id')
+    if user_id:
+        try:
+            _call('im.message.add', {'DIALOG_ID': str(user_id), 'MESSAGE': text})
+            chat_sent = True
+        except Exception as e:
+            errors.append(f"Чат: {e}")
+
+    return {'stage_updated': stage_updated, 'spa_commented': spa_commented, 'chat_sent': chat_sent, 'errors': errors}
+
+
+def sync_steklo_statuses_from_bitrix(user_id=1):
+    """Синхронизирует статусы запусков заказов стеклопакетов из смарт-процесса Bitrix24 (SPA)."""
+    entity_type_id = db.get_integration_setting('bitrix_steklo_spa_entity_type_id')
+    if not entity_type_id:
+        raise BitrixSyncError("Не задан ID смарт-процесса Bitrix24 (bitrix_steklo_spa_entity_type_id)")
+    et_id = int(entity_type_id)
+    res = _call('crm.item.list', {
+        'entityTypeId': et_id,
+        'select': ['id', 'title', 'stageId'],
+        'order': {'id': 'DESC'},
+    })
+    items = (res or {}).get('items') or []
+    by_id = {str(it.get('id')): it for it in items if it.get('id') is not None}
+
+    local_orders = db.get_recent_steklo_sales_orders(limit=200)
+    updated = 0
+    linked = 0
+    for ord_row in local_orders:
+        oid = ord_row['id']
+        spa_id = str(ord_row.get('bitrix_spa_item_id') or '').strip()
+        b_item = by_id.get(spa_id) if spa_id else None
+        if not b_item:
+            ono = (ord_row.get('order_no') or '').strip()
+            if ono:
+                for it in items:
+                    title = str(it.get('title') or '')
+                    if f"№{ono}" in title or f" {ono}" in title or title.strip() == ono:
+                        b_item = it
+                        break
+                if b_item and b_item.get('id'):
+                    db.set_steklo_sales_order_bitrix_id(oid, b_item['id'])
+                    linked += 1
+        if not b_item:
+            continue
+        stage_id = b_item.get('stageId') or ''
+        mapped_status = B24_STAGE_TO_STEKLO_PROD.get(stage_id)
+        if not mapped_status:
+            continue
+        current_status = ord_row.get('prod_status') or ('in_calc' if ord_row.get('status') == 'imported' else 'queued')
+        if mapped_status != current_status:
+            if db.update_steklo_sales_order_prod_status(oid, mapped_status, user_id):
+                updated += 1
+    return {'ok': True, 'checked': len(local_orders), 'b24_items': len(items), 'updated': updated, 'linked': linked}
