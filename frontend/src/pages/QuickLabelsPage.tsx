@@ -1486,10 +1486,10 @@ export default function QuickLabelsPage() {
                           <Space wrap>
                             <Input.Search
                               allowClear
-                              placeholder="Поиск по №, названию, размеру..."
+                              placeholder="Поиск по № двери или маркировке..."
                               value={assemblySearch}
                               onChange={(e) => setAssemblySearch(e.target.value)}
-                              style={{ width: 220 }}
+                              style={{ width: 240 }}
                             />
                             <Button
                               icon={<QrcodeOutlined />}
@@ -1514,14 +1514,14 @@ export default function QuickLabelsPage() {
                           dataSource={(selectedBatchDetail.items || []).filter((it: any) => {
                             const q = assemblySearch.trim().toLowerCase()
                             if (!q) return true
-                            return [
-                              it.door_num,
-                              it.scan_code,
-                              it.fields?.door_title,
-                              it.fields?.dims_and_side,
-                              it.fields?.client_marking,
-                              it.fields?.color,
-                            ].join(' ').toLowerCase().includes(q)
+                            const doorNum = String(it.door_num || '').trim().toLowerCase()
+                            const marking = String(it.fields?.client_marking || '').trim().toLowerCase()
+                            if (/^\d+$/.test(q)) {
+                              const doorNumStripped = doorNum.replace(/^0+/, '') || '0'
+                              const qStripped = q.replace(/^0+/, '') || '0'
+                              return doorNum === q || doorNumStripped === qStripped || marking.includes(q)
+                            }
+                            return doorNum.includes(q) || marking.includes(q)
                           })}
                           columns={[
                             { title: '№', dataIndex: 'door_num', width: 70, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
