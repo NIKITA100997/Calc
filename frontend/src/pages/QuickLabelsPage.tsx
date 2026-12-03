@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Badge,
@@ -9,6 +9,8 @@ import {
   Divider,
   Empty,
   Input,
+  Progress,
+  Popconfirm,
   Radio,
   Row,
   Select,
@@ -16,6 +18,7 @@ import {
   Spin,
   Statistic,
   Table,
+  Tabs,
   Tag,
   Typography,
   Upload,
@@ -27,11 +30,14 @@ import type { ColumnsType } from 'antd/es/table'
 import type { RcFile } from 'antd/es/upload'
 import {
   CheckCircleOutlined,
+  DeleteOutlined,
   DownloadOutlined,
   FileExcelOutlined,
   InfoCircleOutlined,
   PrinterOutlined,
+  QrcodeOutlined,
   ReloadOutlined,
+  SendOutlined,
   SettingOutlined,
   ThunderboltOutlined,
   UndoOutlined,
@@ -463,6 +469,188 @@ export default function QuickLabelsPage() {
     }
   }
 
+  // --- Сборочный терминал (Вариант 1: QR-лист + сканер, Вариант 2: поштучная печать) ---
+  const [activeTab, setActiveTab] = useState<'upload' | 'assembly'>('upload')
+  const [batches, setBatches] = useState<any[]>([])
+  const [loadingBatches, setLoadingBatches] = useState(false)
+  const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null)
+  const [selectedBatchDetail, setSelectedBatchDetail] = useState<any | null>(null)
+  const [loadingBatchDetail, setLoadingBatchDetail] = useState(false)
+  const [sendingToAssembly, setSendingToAssembly] = useState(false)
+  const [scanInput, setScanInput] = useState('')
+  const [scanning, setScanning] = useState(false)
+  const [assemblySearch, setAssemblySearch] = useState('')
+  const [lastPrintedInfo, setLastPrintedInfo] = useState<{ item: any; imageUrl: string } | null>(null)
+  const [duplicateWarningItem, setDuplicateWarningItem] = useState<any | null>(null)
+  const scanInputRef = useRef<any>(null)
+
+  const loadAssemblyBatches = useCallback(async () => {
+    setLoadingBatches(true)
+    try {
+      const { data } = await api.get<any[]>('/api/labels/batches')
+      setBatches(data || [])
+      if (data?.length && !selectedBatchId) {
+        setSelectedBatchId(data[0].id)
+      }
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setLoadingBatches(false)
+    }
+  }, [selectedBatchId])
+
+  const loadBatchDetail = useCallback(async (batchId: number) => {
+    setLoadingBatchDetail(true)
+    try {
+      const { data } = await api.get(`/api/labels/batches/${batchId}`)
+      setSelectedBatchDetail(data)
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setLoadingBatchDetail(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (activeTab === 'assembly') {
+      void loadAssemblyBatches()
+    }
+  }, [activeTab, loadAssemblyBatches])
+
+  useEffect(() => {
+    if (activeTab === 'assembly' && selectedBatchId) {
+      void loadBatchDetail(selectedBatchId)
+    }
+  }, [activeTab, selectedBatchId, loadBatchDetail])
+
+  const printLabelImageOnGodex = (imageDataUrl: string, labelOrientation: string) => {
+    const isHoriz = labelOrientation !== 'vertical'
+    const wMm = isHoriz ? 100 : 80
+    const hMm = isHoriz ? 80 : 100
+    const iframe = document.createElement('iframe')
+    iframe.style.position = 'fixed'
+    iframe.style.right = '0'
+    iframe.style.bottom = '0'
+    iframe.style.width = '0'
+    iframe.style.height = '0'
+    iframe.style.border = '0'
+    document.body.appendChild(iframe)
+    const doc = iframe.contentWindow?.document
+    if (!doc) return
+    doc.open()
+    doc.write(`<!DOCTYPE html><html><head><style>
+      @page { size: ${wMm}mm ${hMm}mm; margin: 0; }
+      html, body { margin: 0; padding: 0; width: ${wMm}mm; height: ${hMm}mm; overflow: hidden; }
+      img { width: ${wMm}mm; height: ${hMm}mm; display: block; object-fit: contain; }
+    </style></head><body><img id="lbl" src="${imageDataUrl}" /></body></html>`)
+    doc.close()
+    const imgEl = doc.getElementById('lbl') as HTMLImageElement | null
+    const doPrint = () => {
+      try {
+        iframe.contentWindow?.focus()
+        iframe.contentWindow?.print()
+      } finally {
+        window.setTimeout(() => {
+          iframe.remove()
+          scanInputRef.current?.focus?.()
+        }, 1200)
+      }
+    }
+    if (imgEl && !imgEl.complete) {
+      imgEl.onload = doPrint
+    } else {
+      window.setTimeout(doPrint, 80)
+    }
+  }
+
+  const handleSendToAssembly = async () => {
+    if (!parsed || validation.errors.length) return
+    setSendingToAssembly(true)
+    try {
+      const { data } = await api.post('/api/labels/batches', {
+        labels: parsed.labels.map(({ fields }) => ({ fields: printableFields({ ...fields, order_num: parsed.invoice_num }) })),
+        orientation,
+        source_filename: selectedFile?.name || '',
+      })
+      messageApi.success(`Спецификация №${parsed.invoice_num} передана на сборку (${labels.length} дверей)!`)
+      await loadAssemblyBatches()
+      setSelectedBatchId(data.batch_id)
+      setSelectedBatchDetail(data.batch)
+      setActiveTab('assembly')
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail
+      messageApi.error(typeof detail === 'string' ? detail : 'Не удалось передать спецификацию на сборку')
+    } finally {
+      setSendingToAssembly(false)
+    }
+  }
+
+  const handleDownloadQrSheet = async (batchId: number, invoiceNum: string) => {
+    try {
+      const { data } = await api.get(`/api/labels/batches/${batchId}/qr-sheet-pdf`, { responseType: 'blob' })
+      const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `QR_лист_сборка_Счёт_${invoiceNum}.pdf`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    } catch (err: any) {
+      messageApi.error('Не удалось скачать QR-лист: ' + (err?.response?.data?.detail || err.message))
+    }
+  }
+
+  const handleScanPrint = async (codeOverride?: string, allowDuplicate: boolean = false) => {
+    const code = (codeOverride ?? scanInput).trim()
+    if (!code) return
+    setScanning(true)
+    try {
+      const { data } = await api.post('/api/labels/batches/scan-print', {
+        scan_code: code,
+        allow_duplicate: allowDuplicate,
+      })
+      if (data.already_printed) {
+        setDuplicateWarningItem(data.item)
+        messageApi.warning(`Дверь №${data.item?.door_num} (${data.item?.scan_code}) уже была напечатана!`)
+        return
+      }
+      setDuplicateWarningItem(null)
+      setLastPrintedInfo({ item: data.item, imageUrl: data.image_data_url })
+      if (data.batch) {
+        setSelectedBatchId(data.batch.id)
+        setSelectedBatchDetail(data.batch)
+        setBatches((prev) => prev.map((b) => (b.id === data.batch.id ? { ...b, printed_doors: data.batch.printed_doors } : b)))
+      }
+      setScanInput('')
+      printLabelImageOnGodex(data.image_data_url, data.item?.orientation || 'horizontal')
+      messageApi.success(`Печать этикетки: Дверь №${data.item?.door_num}`)
+    } catch (err: any) {
+      messageApi.error(err?.response?.data?.detail || 'Код не найден')
+    } finally {
+      setScanning(false)
+      window.setTimeout(() => scanInputRef.current?.focus?.(), 100)
+    }
+  }
+
+  const handleSingleItemPrint = async (itemId: number, allowDuplicate: boolean = true) => {
+    setScanning(true)
+    try {
+      const { data } = await api.post(`/api/labels/batches/items/${itemId}/print`, {
+        allow_duplicate: allowDuplicate,
+      })
+      setLastPrintedInfo({ item: data.item, imageUrl: data.image_data_url })
+      if (data.batch) {
+        setSelectedBatchDetail(data.batch)
+        setBatches((prev) => prev.map((b) => (b.id === data.batch.id ? { ...b, printed_doors: data.batch.printed_doors } : b)))
+      }
+      printLabelImageOnGodex(data.image_data_url, data.item?.orientation || 'horizontal')
+      messageApi.success(`Отправлена на печать: Дверь №${data.item?.door_num}`)
+    } catch (err: any) {
+      messageApi.error(err?.response?.data?.detail || 'Не удалось напечатать этикетку')
+    } finally {
+      setScanning(false)
+    }
+  }
+
   const columns: ColumnsType<DoorLabel> = [
     {
       title: 'Статус',
@@ -732,14 +920,23 @@ export default function QuickLabelsPage() {
   return (
     <div style={{ maxWidth: 1500, margin: '0 auto', padding: '20px 24px 40px' }}>
       {messageContext}
-      <Space align="start" size={12} style={{ marginBottom: 8 }}>
+      <Space align="start" size={12} style={{ marginBottom: 12 }}>
         <FileExcelOutlined style={{ fontSize: 26, color: '#278451', marginTop: 3 }} />
         <div>
           <Typography.Title level={2} style={{ margin: 0 }}>Быстрые этикетки из спецификации</Typography.Title>
-          <Typography.Text type="secondary">Одна этикетка на дверь. Полное наименование печатается вместе с маркировкой; порядковый номер двери в заказе можно отредактировать.</Typography.Text>
+          <Typography.Text type="secondary">Пакетная выгрузка или поштучная печать на сборке (Godex G500) по сканеру QR-кода и вручную.</Typography.Text>
         </div>
       </Space>
 
+      <Tabs
+        activeKey={activeTab}
+        onChange={(k) => setActiveTab(k as 'upload' | 'assembly')}
+        items={[
+          {
+            key: 'upload',
+            label: 'Загрузка спецификации',
+            children: (
+              <>
       {!parsed && (
         <Card style={{ marginTop: 20 }}>
           <Upload.Dragger
@@ -1107,10 +1304,20 @@ export default function QuickLabelsPage() {
               </Col>
               <Col xs={24} lg={10}>
                 <Space wrap style={{ justifyContent: 'flex-end', width: '100%' }}>
+                  <Button
+                    type="primary"
+                    icon={<SendOutlined />}
+                    loading={sendingToAssembly}
+                    disabled={!canExport || validation.errors.length > 0}
+                    onClick={() => void handleSendToAssembly()}
+                    style={{ background: '#1677ff' }}
+                  >
+                    На сборку (QR + поштучно)
+                  </Button>
                   <Button icon={<DownloadOutlined />} loading={exporting} disabled={!canExport || validation.errors.length > 0} onClick={() => void exportPdf('download')}>
                     Скачать PDF · {labels.length} этикеток
                   </Button>
-                  <Button type="primary" icon={<PrinterOutlined />} loading={exporting} disabled={!canExport || validation.errors.length > 0} onClick={() => void exportPdf('print')}>
+                  <Button icon={<PrinterOutlined />} loading={exporting} disabled={!canExport || validation.errors.length > 0} onClick={() => void exportPdf('print')}>
                     Открыть для печати
                   </Button>
                 </Space>
@@ -1120,6 +1327,260 @@ export default function QuickLabelsPage() {
           </Card>
         </>
       )}
+              </>
+            ),
+          },
+          {
+            key: 'assembly',
+            label: (
+              <Space size={6}>
+                <QrcodeOutlined />
+                <span>Терминал сборки (Godex G500)</span>
+              </Space>
+            ),
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                {/* Блок 1: Сканер QR-кодов */}
+                <Card
+                  size="small"
+                  title={
+                    <Space>
+                      <QrcodeOutlined style={{ color: '#1677ff' }} />
+                      <span>Вариант 1: Мгновенная печать по сканеру QR-кода</span>
+                    </Space>
+                  }
+                  extra={<Tag color="blue">Режим: Chrome --kiosk-printing → Godex G500</Tag>}
+                >
+                  <Row gutter={[16, 12]} align="middle">
+                    <Col xs={24} md={14}>
+                      <Space.Compact style={{ width: '100%' }}>
+                        <Input
+                          ref={scanInputRef}
+                          size="large"
+                          autoFocus
+                          placeholder="Отсканируйте QR с листа (например LBL-12-3) и нажмите Enter..."
+                          value={scanInput}
+                          onChange={(e) => setScanInput(e.target.value)}
+                          onPressEnter={() => void handleScanPrint()}
+                        />
+                        <Button
+                          size="large"
+                          type="primary"
+                          icon={<PrinterOutlined />}
+                          loading={scanning}
+                          onClick={() => void handleScanPrint()}
+                        >
+                          Печать
+                        </Button>
+                      </Space.Compact>
+                    </Col>
+                    <Col xs={24} md={10}>
+                      {lastPrintedInfo ? (
+                        <Alert
+                          type="success"
+                          showIcon
+                          message={`Отпечатана дверь №${lastPrintedInfo.item?.door_num} (${lastPrintedInfo.item?.scan_code})`}
+                          description={`${lastPrintedInfo.item?.fields?.door_title || ''} · ${lastPrintedInfo.item?.fields?.dims_and_side || ''}`}
+                        />
+                      ) : (
+                        <Typography.Text type="secondary">
+                          Поставьте курсор в поле слева и пикните QR-код на листе наряда — наклейка 100×80 мм вылетит автоматически.
+                        </Typography.Text>
+                      )}
+                    </Col>
+                  </Row>
+                  {duplicateWarningItem && (
+                    <Alert
+                      style={{ marginTop: 12 }}
+                      type="warning"
+                      showIcon
+                      message={`Внимание: этикетка для двери №${duplicateWarningItem.door_num} (${duplicateWarningItem.scan_code}) уже печаталась (${duplicateWarningItem.printed_count} раз)!`}
+                      action={
+                        <Space>
+                          <Button size="small" type="primary" onClick={() => void handleScanPrint(duplicateWarningItem.scan_code, true)}>
+                            Напечатать дубликат
+                          </Button>
+                          <Button size="small" onClick={() => setDuplicateWarningItem(null)}>Отмена</Button>
+                        </Space>
+                      }
+                    />
+                  )}
+                </Card>
+
+                {/* Блок 2: Активные спецификации и поштучная печать */}
+                <Row gutter={[16, 16]}>
+                  <Col xs={24} lg={8}>
+                    <Card
+                      size="small"
+                      title="Спецификации на сборке"
+                      extra={<Button size="small" icon={<ReloadOutlined />} loading={loadingBatches} onClick={() => void loadAssemblyBatches()} />}
+                    >
+                      {batches.length === 0 ? (
+                        <Empty description="Нет переданных спецификаций" />
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 520, overflowY: 'auto' }}>
+                          {batches.map((b) => {
+                            const pct = b.total_doors ? Math.round((b.printed_doors / b.total_doors) * 100) : 0
+                            const isSel = selectedBatchId === b.id
+                            return (
+                              <Card
+                                key={b.id}
+                                size="small"
+                                hoverable
+                                onClick={() => setSelectedBatchId(b.id)}
+                                style={{
+                                  borderColor: isSel ? '#1677ff' : '#f0f0f0',
+                                  background: isSel ? '#f0f7ff' : '#fff',
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                                  <Typography.Text strong>Счёт № {b.invoice_num}</Typography.Text>
+                                  <Tag color={pct === 100 ? 'green' : 'blue'}>{b.printed_doors} / {b.total_doors}</Tag>
+                                </div>
+                                <Progress percent={pct} size="small" showInfo={false} />
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                    {b.created_at?.slice(0, 16)}
+                                  </Typography.Text>
+                                  <Space size={4} onClick={(e) => e.stopPropagation()}>
+                                    <Button
+                                      size="small"
+                                      icon={<QrcodeOutlined />}
+                                      onClick={() => void handleDownloadQrSheet(b.id, b.invoice_num)}
+                                    >
+                                      QR-лист А4
+                                    </Button>
+                                    <Popconfirm
+                                      title="Удалить партию?"
+                                      onConfirm={async () => {
+                                        await api.delete(`/api/labels/batches/${b.id}`)
+                                        if (selectedBatchId === b.id) {
+                                          setSelectedBatchId(null)
+                                          setSelectedBatchDetail(null)
+                                        }
+                                        await loadAssemblyBatches()
+                                      }}
+                                    >
+                                      <Button size="small" danger icon={<DeleteOutlined />} />
+                                    </Popconfirm>
+                                  </Space>
+                                </div>
+                              </Card>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </Card>
+                  </Col>
+
+                  <Col xs={24} lg={16}>
+                    <Card
+                      size="small"
+                      title={
+                        selectedBatchDetail
+                          ? `Вариант 2: Поштучная печать — Счёт № ${selectedBatchDetail.invoice_num} (${selectedBatchDetail.printed_doors}/${selectedBatchDetail.total_doors})`
+                          : 'Выберите спецификацию слева'
+                      }
+                      extra={
+                        selectedBatchDetail ? (
+                          <Space wrap>
+                            <Input.Search
+                              allowClear
+                              placeholder="Поиск по №, названию, размеру..."
+                              value={assemblySearch}
+                              onChange={(e) => setAssemblySearch(e.target.value)}
+                              style={{ width: 220 }}
+                            />
+                            <Button
+                              icon={<QrcodeOutlined />}
+                              onClick={() => void handleDownloadQrSheet(selectedBatchDetail.id, selectedBatchDetail.invoice_num)}
+                            >
+                              Скачать QR-лист (А4)
+                            </Button>
+                          </Space>
+                        ) : null
+                      }
+                    >
+                      {loadingBatchDetail ? (
+                        <div style={{ textAlign: 'center', padding: 40 }}><Spin /></div>
+                      ) : !selectedBatchDetail ? (
+                        <Empty description="Выберите спецификацию слева" />
+                      ) : (
+                        <Table
+                          size="small"
+                          rowKey="id"
+                          loading={scanning}
+                          pagination={{ pageSize: 15, showSizeChanger: true }}
+                          dataSource={(selectedBatchDetail.items || []).filter((it: any) => {
+                            const q = assemblySearch.trim().toLowerCase()
+                            if (!q) return true
+                            return [
+                              it.door_num,
+                              it.scan_code,
+                              it.fields?.door_title,
+                              it.fields?.dims_and_side,
+                              it.fields?.client_marking,
+                              it.fields?.color,
+                            ].join(' ').toLowerCase().includes(q)
+                          })}
+                          columns={[
+                            { title: '№', dataIndex: 'door_num', width: 70, render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+                            {
+                              title: 'Дверь / Маркировка',
+                              key: 'title',
+                              render: (_: any, r: any) => (
+                                <div>
+                                  <div>{r.fields?.door_title}</div>
+                                  {r.fields?.client_marking && <Typography.Text type="secondary" style={{ fontSize: 12 }}>Марк.: {r.fields.client_marking}</Typography.Text>}
+                                </div>
+                              ),
+                            },
+                            {
+                              title: 'Размеры / Откр.',
+                              key: 'dims',
+                              width: 155,
+                              render: (_: any, r: any) => r.fields?.dims_and_side,
+                            },
+                            {
+                              title: 'QR-код',
+                              dataIndex: 'scan_code',
+                              width: 115,
+                              render: (c: string) => <Tag>{c}</Tag>,
+                            },
+                            {
+                              title: 'Статус',
+                              dataIndex: 'printed_count',
+                              width: 115,
+                              render: (cnt: number) => cnt > 0
+                                ? <Tag color="green">Отпечатано ({cnt})</Tag>
+                                : <Tag color="default">Ожидает</Tag>,
+                            },
+                            {
+                              title: 'Действие',
+                              key: 'act',
+                              width: 120,
+                              render: (_: any, r: any) => (
+                                <Button
+                                  size="small"
+                                  type={r.printed_count > 0 ? 'default' : 'primary'}
+                                  icon={<PrinterOutlined />}
+                                  onClick={() => void handleSingleItemPrint(r.id, true)}
+                                >
+                                  {r.printed_count > 0 ? 'Дубликат' : 'Печать 1 шт'}
+                                </Button>
+                              ),
+                            },
+                          ]}
+                        />
+                      )}
+                    </Card>
+                  </Col>
+                </Row>
+              </div>
+            ),
+          },
+        ]}
+      />
     </div>
   )
 }

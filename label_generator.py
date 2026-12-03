@@ -342,3 +342,102 @@ def generate_single_label_png(fields: Dict[str, str], orientation: str = "vertic
     buf = io.BytesIO()
     im.save(buf, "PNG")
     return buf.getvalue()
+
+
+def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: int = 150) -> bytes:
+    """Генерирует лист(ы) А4 PDF со списком дверей и QR-кодами для прикрепления к ручному наряду."""
+    import qrcode
+    from PIL import Image, ImageDraw
+
+    if not items:
+        return b""
+
+    # A4 portrait at 150 DPI: 210x297 mm -> 1240x1754 px
+    page_w = int(round(210 / 25.4 * dpi))
+    page_h = int(round(297 / 25.4 * dpi))
+    margin = int(round(12 / 25.4 * dpi))
+
+    f_title = _get_font(bold=True, size=28)
+    f_sub = _get_font(bold=False, size=18)
+    f_hdr = _get_font(bold=True, size=18)
+    f_row_b = _get_font(bold=True, size=20)
+    f_row = _get_font(bold=False, size=16)
+    f_code = _get_font(bold=True, size=15)
+
+    row_h = 138
+    header_h = 115
+    tbl_hdr_h = 36
+    rows_per_page = max(1, (page_h - margin * 2 - header_h - tbl_hdr_h) // row_h)
+
+    pages: List[Image.Image] = []
+    total_pages = (len(items) + rows_per_page - 1) // rows_per_page
+
+    for p_idx in range(total_pages):
+        img = Image.new("RGB", (page_w, page_h), "white")
+        draw = ImageDraw.Draw(img)
+
+        y = margin
+        draw.text((margin, y), f"ЛИСТ QR-КОДОВ ДЛЯ СБОРКИ — Счёт / Заявка № {invoice_num}", fill="black", font=f_title)
+        y += 38
+        draw.text(
+            (margin, y),
+            f"Всего дверей: {len(items)} шт   |   Стр. {p_idx + 1} из {total_pages}   |   Прикрепить к наряду",
+            fill="#444444",
+            font=f_sub,
+        )
+        y += 42
+
+        # Заголовок таблицы
+        col_x = [margin, margin + 75, margin + 520, margin + 885, page_w - margin]
+        draw.rectangle([col_x[0], y, col_x[-1], y + tbl_hdr_h], fill="#E6EEF8", outline="#333333", width=2)
+        draw.text((col_x[0] + 10, y + 8), "№", fill="black", font=f_hdr)
+        draw.text((col_x[1] + 10, y + 8), "Наименование / Маркировка", fill="black", font=f_hdr)
+        draw.text((col_x[2] + 10, y + 8), "Размеры / Откр. / Цвет", fill="black", font=f_hdr)
+        draw.text((col_x[3] + 10, y + 8), "QR-код (скан)", fill="black", font=f_hdr)
+        y += tbl_hdr_h
+
+        chunk = items[p_idx * rows_per_page : (p_idx + 1) * rows_per_page]
+        for it in chunk:
+            fields = it.get("fields") or {}
+            scan_code = str(it.get("scan_code") or "")
+            door_num = str(it.get("door_num") or fields.get("door_num") or it.get("seq_num") or "")
+            title = str(fields.get("door_title") or "")
+            marking = str(fields.get("client_marking") or "")
+            dims = str(fields.get("dims_and_side") or "")
+            color = str(fields.get("color") or "")
+
+            draw.rectangle([col_x[0], y, col_x[-1], y + row_h], outline="#777777", width=1)
+            for cx in col_x[1:-1]:
+                draw.line([(cx, y), (cx, y + row_h)], fill="#BBBBBB", width=1)
+
+            draw.text((col_x[0] + 10, y + 48), door_num, fill="black", font=f_row_b)
+
+            # Обрезаем длинный текст аккуратно
+            t_line1 = title[:34] + ("…" if len(title) > 34 else "")
+            draw.text((col_x[1] + 10, y + 20), t_line1, fill="black", font=f_row_b)
+            if marking:
+                m_line = f"Марк.: {marking[:32]}"
+                draw.text((col_x[1] + 10, y + 54), m_line, fill="#333333", font=f_row)
+            draw.text((col_x[1] + 10, y + 92), f"Код: {scan_code}", fill="#1677ff", font=f_code)
+
+            draw.text((col_x[2] + 10, y + 24), dims[:28], fill="black", font=f_row_b)
+            draw.text((col_x[2] + 10, y + 64), color[:30], fill="#333333", font=f_row)
+
+            # QR-код справа
+            qr = qrcode.QRCode(version=1, box_size=4, border=1)
+            qr.add_data(scan_code)
+            qr.make(fit=True)
+            qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+            qr_size = row_h - 18
+            qr_img = qr_img.resize((qr_size, qr_size), Image.NEAREST)
+            qr_x = col_x[3] + (col_x[4] - col_x[3] - qr_size) // 2
+            qr_y = y + 9
+            img.paste(qr_img, (qr_x, qr_y))
+
+            y += row_h
+
+        pages.append(img)
+
+    buf = io.BytesIO()
+    pages[0].save(buf, "PDF", resolution=float(dpi), save_all=True, append_images=pages[1:])
+    return buf.getvalue()

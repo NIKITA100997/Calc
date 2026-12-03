@@ -12,12 +12,13 @@ import sys
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import database as db
 import label_generator as lg
+from backend.auth import get_optional_user
 from backend.services.specification_labels import parse_specification, preview_specification
 
 router = APIRouter(prefix="/api/labels", tags=["labels"])
@@ -294,3 +295,135 @@ def download_item_label_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename)}"}
     )
+
+
+# --- Сборочные партии этикеток (Вариант 1: QR-лист + сканер, Вариант 2: поштучная печать) ---
+
+class CreateLabelBatchIn(SpecificationLabelsPdfIn):
+    source_filename: Optional[str] = ""
+
+
+class ScanPrintIn(BaseModel):
+    scan_code: str
+    allow_duplicate: bool = False
+    orientation: Optional[str] = None
+
+
+class ItemPrintIn(BaseModel):
+    allow_duplicate: bool = True
+    orientation: Optional[str] = None
+
+
+@router.post("/batches")
+def create_assembly_label_batch(data: CreateLabelBatchIn, user: dict = Depends(get_optional_user)):
+    """Сохраняет распознанную спецификацию для поштучной печати на сборке и генерации листа QR-кодов."""
+    if not data.labels or len(data.labels) > 2000:
+        raise HTTPException(status_code=422, detail="Пакет должен содержать от 1 до 2000 этикеток")
+    allowed_fields = {
+        "order_num", "door_num", "client_marking", "door_title", "dims_and_side",
+        "color", "company", "email",
+    }
+    labels: list[dict[str, str]] = []
+    for entry in data.labels:
+        fields = {key: str(value or "").strip() for key, value in entry.fields.items() if key in allowed_fields}
+        labels.append(fields)
+    invoice_num = (labels[0].get("order_num") or "Спецификация").strip()
+    user_id = user["id"] if user else 1
+    batch_id = db.create_label_batch(
+        invoice_num=invoice_num,
+        labels_fields=labels,
+        orientation=data.orientation or "horizontal",
+        source_filename=data.source_filename or "",
+        user_id=user_id,
+    )
+    batch = db.get_label_batch_detail(batch_id)
+    return {"ok": True, "batch_id": batch_id, "batch": batch}
+
+
+@router.get("/batches")
+def list_assembly_label_batches(limit: int = Query(50, ge=1, le=200)):
+    """Список сохранённых сборочных спецификаций для печати этикеток."""
+    return db.get_label_batches(limit=limit)
+
+
+@router.get("/batches/{batch_id}")
+def get_assembly_label_batch(batch_id: int):
+    """Детализация сборочной партии и всех её дверей."""
+    batch = db.get_label_batch_detail(batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Партия этикеток не найдена")
+    return batch
+
+
+@router.delete("/batches/{batch_id}")
+def delete_assembly_label_batch(batch_id: int):
+    """Удаляет сборочную партию этикеток."""
+    if not db.delete_label_batch(batch_id):
+        raise HTTPException(status_code=404, detail="Партия этикеток не найдена")
+    return {"ok": True}
+
+
+@router.get("/batches/{batch_id}/qr-sheet-pdf")
+def download_batch_qr_sheet_pdf(batch_id: int):
+    """Генерирует лист А4 PDF с QR-кодами всех дверей партии для прикрепления к ручному наряду."""
+    batch = db.get_label_batch_detail(batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Партия этикеток не найдена")
+    pdf_bytes = lg.generate_qr_sheet_pdf(batch["invoice_num"], batch["items"])
+    filename = f"QR_лист_сборка_Счёт_{batch['invoice_num']}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=\"qr_sheet.pdf\"; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+def _render_batch_item_response(item: dict, orientation: str, already_printed: bool = False):
+    png_bytes = lg.generate_single_label_png(item["fields"], orientation=orientation, dpi=300)
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    batch = db.get_label_batch_detail(item["batch_id"])
+    return {
+        "ok": True,
+        "already_printed": already_printed,
+        "item": item,
+        "batch": batch,
+        "image_data_url": f"data:image/png;base64,{b64}",
+    }
+
+
+@router.post("/batches/scan-print")
+def scan_and_print_label(data: ScanPrintIn, user: dict = Depends(get_optional_user)):
+    """Поиск двери по QR-коду (LBL-<batch>-<seq>) и подготовка 1 этикетки к мгновенной печати."""
+    item = db.get_label_batch_item_by_scan(data.scan_code)
+    if not item:
+        raise HTTPException(status_code=404, detail=f"Код «{data.scan_code}» не найден в базе этикеток")
+    orientation = data.orientation or item.get("orientation") or "horizontal"
+    if item["printed_count"] >= 1 and not data.allow_duplicate:
+        return {
+            "ok": False,
+            "already_printed": True,
+            "item": item,
+            "image_data_url": None,
+        }
+    user_id = user["id"] if user else 1
+    updated_item = db.mark_label_batch_item_printed(item["id"], user_id=user_id)
+    return _render_batch_item_response(updated_item, orientation=orientation, already_printed=False)
+
+
+@router.post("/batches/items/{item_id}/print")
+def print_single_batch_item(item_id: int, data: ItemPrintIn, user: dict = Depends(get_optional_user)):
+    """Поштучная печать конкретной двери из таблицы (без сканера)."""
+    item = db.get_label_batch_item_by_id(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Позиция этикетки не найдена")
+    orientation = data.orientation or item.get("orientation") or "horizontal"
+    if item["printed_count"] >= 1 and not data.allow_duplicate:
+        return {
+            "ok": False,
+            "already_printed": True,
+            "item": item,
+            "image_data_url": None,
+        }
+    user_id = user["id"] if user else 1
+    updated_item = db.mark_label_batch_item_printed(item_id, user_id=user_id)
+    return _render_batch_item_response(updated_item, orientation=orientation, already_printed=False)

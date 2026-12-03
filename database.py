@@ -771,6 +771,38 @@ def init_db():
         if 'bitrix_spa_item_id' not in steklo_cols:
             cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN bitrix_spa_item_id TEXT")
 
+        # Сборочные партии этикеток (для поштучной печати на Godex G500 и QR-листов А4)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS label_batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                invoice_num TEXT NOT NULL,
+                source_filename TEXT,
+                orientation TEXT NOT NULL DEFAULT 'horizontal',
+                total_doors INTEGER NOT NULL DEFAULT 0,
+                printed_doors INTEGER NOT NULL DEFAULT 0,
+                created_by INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                company_code TEXT NOT NULL DEFAULT 'fire_doors',
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS label_batch_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id INTEGER NOT NULL,
+                seq_num INTEGER NOT NULL,
+                scan_code TEXT NOT NULL UNIQUE,
+                door_num TEXT,
+                fields_json TEXT NOT NULL,
+                printed_count INTEGER NOT NULL DEFAULT 0,
+                last_printed_at TIMESTAMP,
+                last_printed_by INTEGER,
+                FOREIGN KEY (batch_id) REFERENCES label_batches(id) ON DELETE CASCADE,
+                FOREIGN KEY (last_printed_by) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_label_batch_items_scan_code ON label_batch_items(scan_code)')
+
         # Additive company ownership for business rows. The default deliberately
         # keeps legacy Streamlit writes in the existing fire-door workspace.
         # New company modules must pass an explicit company_code and scope every
@@ -3730,6 +3762,151 @@ def delete_production_schedule_batch(schedule_id: int):
         ''', (schedule_id,))
         conn.commit()
         return True
+
+
+# ============================================================================
+# СБОРОЧНЫЕ ПАРТИИ ЭТИКЕТОК (ПОШТУЧНАЯ ПЕЧАТЬ И QR-ЛИСТЫ)
+# ============================================================================
+def create_label_batch(invoice_num: str, labels_fields: list, orientation: str = 'horizontal', source_filename: str = '', user_id: int = None):
+    """Создаёт сборочную партию этикеток из распознанной спецификации."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO label_batches (invoice_num, source_filename, orientation, total_doors, printed_doors, created_by, company_code)
+            VALUES (?, ?, ?, ?, 0, ?, ?)
+        ''', (invoice_num, source_filename or None, orientation or 'horizontal', len(labels_fields), user_id, FIRE_COMPANY_CODE))
+        batch_id = cursor.lastrowid
+        for idx, fields in enumerate(labels_fields, start=1):
+            scan_code = f"LBL-{batch_id}-{idx}"
+            door_num = str(fields.get('door_num') or idx)
+            cursor.execute('''
+                INSERT INTO label_batch_items (batch_id, seq_num, scan_code, door_num, fields_json, printed_count)
+                VALUES (?, ?, ?, ?, ?, 0)
+            ''', (batch_id, idx, scan_code, door_num, json.dumps(fields, ensure_ascii=False)))
+        conn.commit()
+        return batch_id
+
+
+def get_label_batches(limit: int = 50):
+    """Возвращает список сборочных партий этикеток."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT b.*, u.full_name as created_by_name
+            FROM label_batches b
+            LEFT JOIN users u ON b.created_by = u.id
+            WHERE b.company_code = ?
+            ORDER BY b.created_at DESC, b.id DESC
+            LIMIT ?
+        ''', (FIRE_COMPANY_CODE, limit))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_label_batch_detail(batch_id: int):
+    """Возвращает партию этикеток и все её двери."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT b.*, u.full_name as created_by_name
+            FROM label_batches b
+            LEFT JOIN users u ON b.created_by = u.id
+            WHERE b.id = ? AND b.company_code = ?
+        ''', (batch_id, FIRE_COMPANY_CODE))
+        batch_row = cursor.fetchone()
+        if not batch_row:
+            return None
+        batch = dict(batch_row)
+        cursor.execute('''
+            SELECT i.*, u.full_name as last_printed_by_name
+            FROM label_batch_items i
+            LEFT JOIN users u ON i.last_printed_by = u.id
+            WHERE i.batch_id = ?
+            ORDER BY i.seq_num ASC
+        ''', (batch_id,))
+        items = []
+        for row in cursor.fetchall():
+            d = dict(row)
+            d['fields'] = json.loads(d['fields_json'])
+            items.append(d)
+        batch['items'] = items
+        return batch
+
+
+def get_label_batch_item_by_scan(scan_code: str):
+    """Ищет позицию этикетки по QR-коду (LBL-<batch>-<seq>) или номеру."""
+    code = (scan_code or '').strip().upper()
+    if not code:
+        return None
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT i.*, b.invoice_num, b.orientation, b.total_doors, b.printed_doors
+            FROM label_batch_items i
+            JOIN label_batches b ON i.batch_id = b.id
+            WHERE UPPER(i.scan_code) = ? AND b.company_code = ?
+        ''', (code, FIRE_COMPANY_CODE))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d['fields'] = json.loads(d['fields_json'])
+        return d
+
+
+def get_label_batch_item_by_id(item_id: int):
+    """Возвращает позицию этикетки по ID."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT i.*, b.invoice_num, b.orientation, b.total_doors, b.printed_doors
+            FROM label_batch_items i
+            JOIN label_batches b ON i.batch_id = b.id
+            WHERE i.id = ? AND b.company_code = ?
+        ''', (item_id, FIRE_COMPANY_CODE))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d['fields'] = json.loads(d['fields_json'])
+        return d
+
+
+def mark_label_batch_item_printed(item_id: int, user_id: int = None):
+    """Увеличивает счётчик печати двери и обновляет printed_doors у партии."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT batch_id FROM label_batch_items WHERE id = ?', (item_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        batch_id = row['batch_id']
+        cursor.execute('''
+            UPDATE label_batch_items
+            SET printed_count = printed_count + 1,
+                last_printed_at = CURRENT_TIMESTAMP,
+                last_printed_by = ?
+            WHERE id = ?
+        ''', (user_id, item_id))
+        cursor.execute('''
+            UPDATE label_batches
+            SET printed_doors = (
+                SELECT COUNT(*) FROM label_batch_items
+                WHERE batch_id = ? AND printed_count > 0
+            )
+            WHERE id = ?
+        ''', (batch_id, batch_id))
+        conn.commit()
+    return get_label_batch_item_by_id(item_id)
+
+
+def delete_label_batch(batch_id: int):
+    """Удаляет сборочную партию этикеток."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM label_batch_items WHERE batch_id = ?', (batch_id,))
+        cursor.execute('DELETE FROM label_batches WHERE id = ? AND company_code = ?', (batch_id, FIRE_COMPANY_CODE))
+        conn.commit()
+        return cursor.rowcount > 0
 
 
 if __name__ == "__main__":
