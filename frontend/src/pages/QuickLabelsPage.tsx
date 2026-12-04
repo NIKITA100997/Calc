@@ -486,11 +486,15 @@ export default function QuickLabelsPage() {
   const [duplicateWarningItem, setDuplicateWarningItem] = useState<any | null>(null)
   const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false)
   const [scannerListenMode, setScannerListenMode] = useState(false)
+  const [serialConnected, setSerialConnected] = useState(false)
   const [sheetCodeType, setSheetCodeType] = useState<'qr' | 'barcode'>('barcode')
   const scanInputRef = useRef<any>(null)
   const scanningRef = useRef(false)
   const scanBufferRef = useRef<{ value: string; lastTs: number }>({ value: '', lastTs: 0 })
   const handleScanPrintRef = useRef<(codeOverride?: string) => void>(() => {})
+  const serialPortRef = useRef<any>(null)
+  const serialReaderRef = useRef<any>(null)
+  const serialStopRef = useRef(false)
 
   const loadAssemblyBatches = useCallback(async () => {
     setLoadingBatches(true)
@@ -775,6 +779,105 @@ export default function QuickLabelsPage() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [scannerListenMode, activeTab, isCameraScannerOpen])
+
+  const disconnectSerialScanner = useCallback(async () => {
+    serialStopRef.current = true
+    try {
+      await serialReaderRef.current?.cancel?.()
+    } catch {
+      // ignore cancel errors
+    }
+    serialReaderRef.current = null
+    try {
+      await serialPortRef.current?.close?.()
+    } catch {
+      // ignore close errors
+    }
+    serialPortRef.current = null
+    setSerialConnected(false)
+  }, [])
+
+  const connectSerialScanner = async () => {
+    if (serialConnected) {
+      await disconnectSerialScanner()
+      return
+    }
+    const navSerial = (navigator as any).serial
+    if (!navSerial) {
+      messageApi.warning('Web Serial API доступен только в Chrome/Edge по HTTPS')
+      return
+    }
+    try {
+      const port = await navSerial.requestPort()
+      await port.open({ baudRate: 9600 })
+      serialPortRef.current = port
+      serialStopRef.current = false
+      setSerialConnected(true)
+      messageApi.success('COM-сканер подключён — можно сканировать!')
+
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let flushTimer: number | null = null
+
+      const flushCode = (raw: string) => {
+        const clean = raw.replace(/[\r\n\x00-\x1F]+/g, '').trim()
+        if (clean.length >= 3 && !scanningRef.current) {
+          setScanInput(clean)
+          handleScanPrintRef.current(clean)
+        }
+      }
+
+      const reader = port.readable.getReader()
+      serialReaderRef.current = reader
+
+      void (async () => {
+        try {
+          while (!serialStopRef.current) {
+            const { value, done } = await reader.read()
+            if (done) break
+            if (value) {
+              buffer += decoder.decode(value, { stream: true })
+              if (flushTimer !== null) {
+                window.clearTimeout(flushTimer)
+                flushTimer = null
+              }
+              if (buffer.includes('\r') || buffer.includes('\n')) {
+                const lines = buffer.split(/[\r\n]+/)
+                buffer = lines.pop() || ''
+                for (const line of lines) {
+                  flushCode(line)
+                }
+              } else {
+                flushTimer = window.setTimeout(() => {
+                  const rest = buffer
+                  buffer = ''
+                  flushCode(rest)
+                }, 140)
+              }
+            }
+          }
+        } catch (err: any) {
+          if (!serialStopRef.current) {
+            messageApi.error('Потеряна связь с COM-сканером: ' + (err?.message || ''))
+          }
+        } finally {
+          if (flushTimer !== null) window.clearTimeout(flushTimer)
+          try { reader.releaseLock() } catch {}
+          await disconnectSerialScanner()
+        }
+      })()
+    } catch (err: any) {
+      if (err?.name !== 'NotFoundError') {
+        messageApi.error('Не удалось открыть COM-порт: ' + (err?.message || 'порт занят'))
+      }
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      void disconnectSerialScanner()
+    }
+  }, [disconnectSerialScanner])
 
   const handleSingleItemPrint = async (itemId: number, allowDuplicate: boolean = true) => {
     setScanning(true)
@@ -1497,6 +1600,15 @@ export default function QuickLabelsPage() {
                   }
                   extra={
                     <Space wrap>
+                      <Button
+                        size="small"
+                        type={serialConnected ? 'primary' : 'default'}
+                        style={serialConnected ? { background: '#16a34a', borderColor: '#16a34a' } : undefined}
+                        icon={<SettingOutlined />}
+                        onClick={() => void connectSerialScanner()}
+                      >
+                        {serialConnected ? 'COM-сканер: ВКЛ' : 'COM-сканер (Netum)'}
+                      </Button>
                       <Button
                         size="small"
                         type={scannerListenMode ? 'primary' : 'default'}
