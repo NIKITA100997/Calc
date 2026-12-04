@@ -485,7 +485,11 @@ export default function QuickLabelsPage() {
   const [lastPrintedInfo, setLastPrintedInfo] = useState<{ item: any; imageUrl: string } | null>(null)
   const [duplicateWarningItem, setDuplicateWarningItem] = useState<any | null>(null)
   const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false)
+  const [scannerListenMode, setScannerListenMode] = useState(false)
   const scanInputRef = useRef<any>(null)
+  const scanningRef = useRef(false)
+  const scanBufferRef = useRef<{ value: string; lastTs: number }>({ value: '', lastTs: 0 })
+  const handleScanPrintRef = useRef<(codeOverride?: string) => void>(() => {})
 
   const loadAssemblyBatches = useCallback(async () => {
     setLoadingBatches(true)
@@ -677,6 +681,7 @@ export default function QuickLabelsPage() {
   const handleScanPrint = async (codeOverride?: string, allowDuplicate: boolean = false) => {
     const code = (codeOverride ?? scanInput).trim()
     if (!code) return
+    scanningRef.current = true
     setScanning(true)
     try {
       const { data } = await api.post('/api/labels/batches/scan-print', {
@@ -701,10 +706,54 @@ export default function QuickLabelsPage() {
     } catch (err: any) {
       messageApi.error(err?.response?.data?.detail || 'Код не найден')
     } finally {
+      scanningRef.current = false
       setScanning(false)
       window.setTimeout(() => scanInputRef.current?.focus?.(), 100)
     }
   }
+
+  useEffect(() => {
+    handleScanPrintRef.current = (code?: string) => {
+      void handleScanPrint(code)
+    }
+  })
+
+  useEffect(() => {
+    if (!scannerListenMode || activeTab !== 'assembly' || isCameraScannerOpen) return
+    scanInputRef.current?.focus?.()
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null
+      const scanDomInput = scanInputRef.current?.input as HTMLInputElement | undefined
+      if (activeEl && scanDomInput && activeEl === scanDomInput) {
+        return
+      }
+      if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) {
+        return
+      }
+      const now = Date.now()
+      if (now - scanBufferRef.current.lastTs > 450) {
+        scanBufferRef.current.value = ''
+      }
+      if (e.key === 'Enter') {
+        const code = scanBufferRef.current.value.trim()
+        scanBufferRef.current.value = ''
+        if (code.length >= 3 && !scanningRef.current) {
+          e.preventDefault()
+          setScanInput(code)
+          handleScanPrintRef.current(code)
+        }
+        return
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        scanBufferRef.current.value += e.key
+        scanBufferRef.current.lastTs = now
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [scannerListenMode, activeTab, isCameraScannerOpen])
 
   const handleSingleItemPrint = async (itemId: number, allowDuplicate: boolean = true) => {
     setScanning(true)
@@ -1418,13 +1467,35 @@ export default function QuickLabelsPage() {
                 {/* Блок 1: Сканер QR-кодов */}
                 <Card
                   size="small"
+                  style={scannerListenMode ? { borderColor: '#16a34a', background: '#f6ffed' } : undefined}
                   title={
                     <Space>
-                      <QrcodeOutlined style={{ color: '#1677ff' }} />
+                      <QrcodeOutlined style={{ color: scannerListenMode ? '#16a34a' : '#1677ff' }} />
                       <span>Вариант 1: Мгновенная печать по сканеру QR-кода</span>
                     </Space>
                   }
-                  extra={<Tag color="blue">Режим: Chrome --kiosk-printing → Godex G500</Tag>}
+                  extra={
+                    <Space wrap>
+                      <Button
+                        size="small"
+                        type={scannerListenMode ? 'primary' : 'default'}
+                        style={scannerListenMode ? { background: '#16a34a', borderColor: '#16a34a' } : undefined}
+                        icon={<ThunderboltOutlined />}
+                        onClick={() => {
+                          setScannerListenMode((prev) => {
+                            const next = !prev
+                            if (next) {
+                              window.setTimeout(() => scanInputRef.current?.focus?.(), 50)
+                            }
+                            return next
+                          })
+                        }}
+                      >
+                        {scannerListenMode ? 'Режим сканирования: ВКЛ' : 'Режим сканирования'}
+                      </Button>
+                      <Tag color="blue">Chrome --kiosk-printing → Godex G500</Tag>
+                    </Space>
+                  }
                 >
                   <Row gutter={[16, 12]} align="middle">
                     <Col xs={24} md={14}>
@@ -1457,6 +1528,14 @@ export default function QuickLabelsPage() {
                       </Space.Compact>
                     </Col>
                     <Col xs={24} md={10}>
+                      {scannerListenMode && (
+                        <Alert
+                          style={{ marginBottom: 8 }}
+                          type="success"
+                          showIcon
+                          message="Режим сканирования активен — просто пикайте QR-код сканером, печать пойдёт автоматически (даже если фокус ушёл с поля)"
+                        />
+                      )}
                       {lastPrintedInfo ? (
                         <Alert
                           type="success"
