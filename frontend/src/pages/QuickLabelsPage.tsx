@@ -577,20 +577,13 @@ export default function QuickLabelsPage() {
     document.head.appendChild(style)
     document.body.appendChild(root)
 
-    let cleaned = false
-    const cleanup = () => {
-      if (cleaned) return
-      cleaned = true
-      style.remove()
-      root.remove()
-      scanInputRef.current?.focus?.()
-    }
-    window.addEventListener('afterprint', () => window.setTimeout(cleanup, 3000), { once: true })
-    window.setTimeout(cleanup, 60_000)
-
+    // Не удаляем #godex-print-style и #godex-print-root по afterprint/таймеру:
+    // на Android Chrome window.print() не блокирует поток и afterprint может сработать
+    // пока пользователь ещё выбирает принтер в диалоге печати. На экране блок скрыт (display: none).
     const triggerPrint = () => {
       window.setTimeout(() => {
         window.print()
+        scanInputRef.current?.focus?.()
       }, 80)
     }
     if (!img.complete) {
