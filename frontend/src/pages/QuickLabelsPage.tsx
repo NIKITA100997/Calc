@@ -527,114 +527,76 @@ export default function QuickLabelsPage() {
   }, [activeTab, selectedBatchId, loadBatchDetail])
 
   const isTabletOrMobile = () =>
-    /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent) ||
-    (navigator.maxTouchPoints > 1 && window.innerWidth <= 1366)
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0 ||
+    /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent)
 
   const printLabelImageOnGodex = (imageDataUrl: string, labelOrientation: string) => {
     const isHoriz = labelOrientation !== 'vertical'
     const wMm = isHoriz ? 100 : 80
     const hMm = isHoriz ? 80 : 100
 
-    // На планшетах/телефонах (Android/iOS) скрытый iframe печатает родительскую страницу
-    // вместо содержимого фрейма, поэтому используем @media print на основном окне.
-    if (isTabletOrMobile()) {
-      document.getElementById('godex-print-style')?.remove()
-      document.getElementById('godex-print-root')?.remove()
+    // Используем @media print на основном окне (скрытый iframe на планшетах печатает скриншот страницы)
+    document.getElementById('godex-print-style')?.remove()
+    document.getElementById('godex-print-root')?.remove()
 
-      const style = document.createElement('style')
-      style.id = 'godex-print-style'
-      style.textContent = `
-        #godex-print-root { display: none; }
-        @media print {
-          @page { size: ${wMm}mm ${hMm}mm; margin: 0; }
-          html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
-          body > *:not(#godex-print-root) { display: none !important; }
-          #godex-print-root {
-            display: flex !important;
-            align-items: center;
-            justify-content: center;
-            width: 100vw;
-            height: 100vh;
-            margin: 0;
-            padding: 0;
-            background: #fff;
-          }
-          #godex-print-root img {
-            max-width: 100%;
-            max-height: 100%;
-            width: ${wMm}mm;
-            height: ${hMm}mm;
-            object-fit: contain;
-            display: block;
-          }
+    const style = document.createElement('style')
+    style.id = 'godex-print-style'
+    style.textContent = `
+      #godex-print-root { display: none; }
+      @media print {
+        @page { size: ${wMm}mm ${hMm}mm; margin: 0; }
+        html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+        body > *:not(#godex-print-root) { display: none !important; }
+        #godex-print-root {
+          display: flex !important;
+          align-items: center;
+          justify-content: center;
+          width: 100vw;
+          height: 100vh;
+          margin: 0;
+          padding: 0;
+          background: #fff;
         }
-      `
-      const root = document.createElement('div')
-      root.id = 'godex-print-root'
-      const img = document.createElement('img')
-      img.src = imageDataUrl
-      root.appendChild(img)
-
-      document.head.appendChild(style)
-      document.body.appendChild(root)
-
-      let cleaned = false
-      const cleanup = () => {
-        if (cleaned) return
-        cleaned = true
-        style.remove()
-        root.remove()
-        scanInputRef.current?.focus?.()
+        #godex-print-root img {
+          max-width: 100%;
+          max-height: 100%;
+          width: ${wMm}mm;
+          height: ${hMm}mm;
+          object-fit: contain;
+          display: block;
+        }
       }
-      window.addEventListener('afterprint', cleanup, { once: true })
-      window.setTimeout(cleanup, 60_000)
+    `
+    const root = document.createElement('div')
+    root.id = 'godex-print-root'
+    const img = document.createElement('img')
+    img.src = imageDataUrl
+    root.appendChild(img)
 
-      const triggerPrint = () => {
-        window.setTimeout(() => {
-          window.print()
-        }, 60)
-      }
-      if (!img.complete) {
-        img.onload = triggerPrint
-      } else {
-        triggerPrint()
-      }
-      return
+    document.head.appendChild(style)
+    document.body.appendChild(root)
+
+    let cleaned = false
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      style.remove()
+      root.remove()
+      scanInputRef.current?.focus?.()
     }
+    window.addEventListener('afterprint', () => window.setTimeout(cleanup, 3000), { once: true })
+    window.setTimeout(cleanup, 60_000)
 
-    const iframe = document.createElement('iframe')
-    iframe.style.position = 'fixed'
-    iframe.style.right = '0'
-    iframe.style.bottom = '0'
-    iframe.style.width = '0'
-    iframe.style.height = '0'
-    iframe.style.border = '0'
-    document.body.appendChild(iframe)
-    const doc = iframe.contentWindow?.document
-    if (!doc) return
-    doc.open()
-    doc.write(`<!DOCTYPE html><html><head><style>
-      @page { size: ${wMm}mm ${hMm}mm; margin: 0; }
-      html, body { margin: 0; padding: 0; width: ${wMm}mm; height: ${hMm}mm; overflow: hidden; }
-      img { width: ${wMm}mm; height: ${hMm}mm; display: block; object-fit: contain; }
-    </style></head><body><img id="lbl" src="${imageDataUrl}" /></body></html>`)
-    doc.close()
-    const imgEl = doc.getElementById('lbl') as HTMLImageElement | null
-    const doPrint = () => {
-      try {
-        iframe.contentWindow?.focus()
-        iframe.contentWindow?.print()
-      } finally {
-        window.setTimeout(() => {
-          iframe.remove()
-          scanInputRef.current?.focus?.()
-        }, 1200)
-      }
+    const triggerPrint = () => {
+      window.setTimeout(() => {
+        window.print()
+      }, 80)
     }
-    if (imgEl && !imgEl.complete) {
-      imgEl.onload = doPrint
+    if (!img.complete) {
+      img.onload = triggerPrint
     } else {
-      window.setTimeout(doPrint, 80)
+      triggerPrint()
     }
   }
 
