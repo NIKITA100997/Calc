@@ -602,6 +602,38 @@ export default function QuickLabelsPage() {
     }
   }
 
+  const handlePrintQrSheet = async (batchId: number) => {
+    try {
+      const { data } = await api.get(`/api/labels/batches/${batchId}/qr-sheet-pdf`, { responseType: 'blob' })
+      const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
+      const iframe = document.createElement('iframe')
+      iframe.style.position = 'fixed'
+      iframe.style.right = '0'
+      iframe.style.bottom = '0'
+      iframe.style.width = '0'
+      iframe.style.height = '0'
+      iframe.style.border = '0'
+      iframe.src = url
+      iframe.onload = () => {
+        window.setTimeout(() => {
+          try {
+            iframe.contentWindow?.focus()
+            iframe.contentWindow?.print()
+          } catch {
+            window.open(url, '_blank')
+          }
+          window.setTimeout(() => {
+            iframe.remove()
+            URL.revokeObjectURL(url)
+          }, 60_000)
+        }, 300)
+      }
+      document.body.appendChild(iframe)
+    } catch (err: any) {
+      messageApi.error('Не удалось распечатать QR-лист: ' + (err?.response?.data?.detail || err.message))
+    }
+  }
+
   const handleScanPrint = async (codeOverride?: string, allowDuplicate: boolean = false) => {
     const code = (codeOverride ?? scanInput).trim()
     if (!code) return
@@ -1453,6 +1485,15 @@ export default function QuickLabelsPage() {
                                     {b.created_at?.slice(0, 16)}
                                   </Typography.Text>
                                   <Space size={4} onClick={(e) => e.stopPropagation()}>
+                                    <Tooltip title="Печать QR-листа А4">
+                                      <Button
+                                        size="small"
+                                        type="primary"
+                                        ghost
+                                        icon={<PrinterOutlined />}
+                                        onClick={() => void handlePrintQrSheet(b.id)}
+                                      />
+                                    </Tooltip>
                                     <Button
                                       size="small"
                                       icon={<QrcodeOutlined />}
@@ -1501,6 +1542,13 @@ export default function QuickLabelsPage() {
                               onChange={(e) => setAssemblySearch(e.target.value)}
                               style={{ width: 240 }}
                             />
+                            <Button
+                              type="primary"
+                              icon={<PrinterOutlined />}
+                              onClick={() => void handlePrintQrSheet(selectedBatchDetail.id)}
+                            >
+                              Печать QR-листа (А4)
+                            </Button>
                             <Button
                               icon={<QrcodeOutlined />}
                               onClick={() => void handleDownloadQrSheet(selectedBatchDetail.id, selectedBatchDetail.invoice_num)}
