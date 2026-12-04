@@ -14,6 +14,7 @@ const roles = [
   { value: 'head_sales', label: 'Начальник отдела продаж' },
   { value: 'manager', label: 'Менеджер' },
   { value: 'production', label: 'Производство' },
+  { value: 'assembler', label: 'Сборщик (печать этикеток)' },
 ]
 const permissionGroups = [
   { title: 'Калькуляторы', entries: [
@@ -29,6 +30,7 @@ const permissionGroups = [
     ['orders.view', 'Просмотр заказов'], ['orders.edit', 'Изменение заказов'],
     ['orders.manage', 'Управление заказами'], ['production.view', 'Просмотр производства'],
     ['production.manage', 'Управление производством'], ['glass.request', 'Заказ стеклопакетов'],
+    ['labels.assembly', 'Сборка (терминал печати этикеток)'],
   ] },
   { title: 'Настройки и документы', entries: [
     ['prices.view', 'Просмотр цен'], ['prices.edit', 'Изменение цен'],

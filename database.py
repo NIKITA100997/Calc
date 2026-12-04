@@ -330,15 +330,15 @@ def init_db():
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
                 full_name TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('admin', 'manager', 'production', 'director', 'head_sales')),
+                role TEXT NOT NULL CHECK(role IN ('admin', 'manager', 'production', 'director', 'head_sales', 'assembler')),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
 
-        # Миграция: поддержка роли head_sales в CHECK constraint таблицы users
+        # Миграция: поддержка ролей head_sales и assembler в CHECK constraint таблицы users
         try:
             user_sql = cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()
-            if user_sql and "'head_sales'" not in user_sql[0]:
+            if user_sql and ("'head_sales'" not in user_sql[0] or "'assembler'" not in user_sql[0]):
                 cursor.execute("PRAGMA foreign_keys=OFF")
                 cursor.execute("""
                     CREATE TABLE users_new (
@@ -346,7 +346,7 @@ def init_db():
                         username TEXT UNIQUE NOT NULL,
                         password_hash TEXT NOT NULL,
                         full_name TEXT NOT NULL,
-                        role TEXT NOT NULL CHECK(role IN ('admin', 'manager', 'production', 'director', 'head_sales')),
+                        role TEXT NOT NULL CHECK(role IN ('admin', 'manager', 'production', 'director', 'head_sales', 'assembler')),
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         phone TEXT DEFAULT "",
                         email TEXT DEFAULT "",
@@ -956,6 +956,7 @@ COMPANY_PERMISSION_CODES = (
     'orders.view', 'orders.edit', 'orders.manage', 'production.view', 'production.manage',
     'prices.view', 'prices.edit', 'settings.view', 'settings.edit', 'history.view',
     'documents.export', 'glass.request', 'analytics.view', 'users.manage',
+    'labels.assembly',
 )
 
 COMPANY_ROLE_PERMISSION_DEFAULTS = {
@@ -965,15 +966,21 @@ COMPANY_ROLE_PERMISSION_DEFAULTS = {
         'head_sales': {
             'calculator.pp.view', 'calculator.pp.calculate', 'orders.view', 'orders.edit',
             'documents.export', 'glass.request', 'prices.view', 'prices.edit', 'settings.view', 'settings.edit',
+            'labels.assembly',
         },
         'manager': {
             'calculator.pp.view', 'calculator.pp.calculate', 'orders.view', 'orders.edit',
             'documents.export', 'glass.request', 'prices.view', 'settings.view',
+            'labels.assembly',
         },
         'production': {
             'calculator.pp.view', 'history.view', 'glass.request',
             'orders.view', 'orders.edit', 'orders.manage', 'production.view', 'production.manage',
             'documents.export', 'settings.view',
+            'labels.assembly',
+        },
+        'assembler': {
+            'labels.assembly',
         },
     },
     'entrance_interior': {
@@ -993,6 +1000,9 @@ COMPANY_ROLE_PERMISSION_DEFAULTS = {
         'production': {
             'orders.view', 'orders.manage', 'production.view', 'production.manage',
             'documents.export',
+        },
+        'assembler': {
+            'labels.assembly',
         },
     },
 }
@@ -1073,7 +1083,7 @@ def init_company_access():
             row['code']: row['id']
             for row in cur.execute('SELECT id, code FROM companies').fetchall()
         }
-        roles = ('admin', 'director', 'manager', 'production', 'head_sales')
+        roles = ('admin', 'director', 'manager', 'production', 'head_sales', 'assembler')
         for company_code, role_map in COMPANY_ROLE_PERMISSION_DEFAULTS.items():
             company_id = company_ids[company_code]
             for role in roles:
@@ -1165,7 +1175,7 @@ def get_company_members(company_code):
 
 
 def grant_user_company_membership(user_id, company_code, role, granted_by=None):
-    if role not in ('admin', 'director', 'manager', 'production', 'head_sales'):
+    if role not in ('admin', 'director', 'manager', 'production', 'head_sales', 'assembler'):
         return False
     with get_db_connection() as conn:
         cur = conn.cursor()

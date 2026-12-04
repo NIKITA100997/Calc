@@ -550,6 +550,7 @@ export default function AdminPage() {
             <Select.Option value="head_sales">💼👑 Начальник отдела продаж</Select.Option>
             <Select.Option value="manager">💼 Менеджер по продажам</Select.Option>
             <Select.Option value="production">🏭 Начальник производства / Цех</Select.Option>
+            <Select.Option value="assembler">🔧 Сборщик (печать этикеток)</Select.Option>
           </Select>
         ),
       },
@@ -649,6 +650,7 @@ export default function AdminPage() {
       { key: 'head_sales', title: '💼👑 Начальник отдела продаж' },
       { key: 'manager', title: '💼 Менеджер по продажам' },
       { key: 'production', title: '🏭 Начальник производства / Цех' },
+      { key: 'assembler', title: '🔧 Сборщик (печать этикеток)' },
       { key: 'admin', title: '👑 Администратор' },
       { key: 'director', title: '👔 Директор' },
     ]
@@ -1554,6 +1556,7 @@ export default function AdminPage() {
               <Select.Option value="manager">💼 Менеджер по продажам</Select.Option>
               <Select.Option value="head_sales">💼👑 Начальник отдела продаж</Select.Option>
               <Select.Option value="production">🏭 Начальник производства / Цех</Select.Option>
+              <Select.Option value="assembler">🔧 Сборщик (печать этикеток)</Select.Option>
               <Select.Option value="admin">👑 Администратор</Select.Option>
               <Select.Option value="director">👔 Директор</Select.Option>
             </Select>

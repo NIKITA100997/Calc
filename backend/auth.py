@@ -97,6 +97,15 @@ DEFAULT_PERMISSIONS = {
         "merge_orders": False,
         "manage_users": False,
     },
+    "assembler": {
+        "label": "Сборщик (печать этикеток)",
+        "view_prod_calc": False,
+        "view_cutting_layout": False,
+        "view_history_archive": False,
+        "edit_prices": False,
+        "merge_orders": False,
+        "manage_users": False,
+    },
 }
 
 
@@ -320,10 +329,11 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/labels/specification/pdf", {"POST"}, "documents.export"),
         ("/api/labels/download-pdf", {"POST"}, "documents.export"),
         ("/api/labels/order/", {"GET"}, "documents.export"),
-        ("/api/labels/batches", {"GET"}, ("calculator.pp.view", "production.view")),
+        ("/api/labels/batches", {"GET"}, ("calculator.pp.view", "production.view", "labels.assembly")),
         ("/api/labels/batches", {"POST"}, ("calculator.pp.view", "production.manage", "documents.export")),
-        ("/api/labels/batches/", {"GET"}, ("calculator.pp.view", "production.view", "documents.export")),
-        ("/api/labels/batches/", {"POST", "DELETE"}, ("calculator.pp.view", "production.manage", "documents.export")),
+        ("/api/labels/batches/", {"GET"}, ("calculator.pp.view", "production.view", "documents.export", "labels.assembly")),
+        ("/api/labels/batches/", {"POST"}, ("calculator.pp.view", "production.manage", "documents.export", "labels.assembly")),
+        ("/api/labels/batches/", {"DELETE"}, ("calculator.pp.view", "production.manage", "documents.export")),
         ("/api/bitrix/settings", {"GET"}, "settings.view"),
         ("/api/bitrix/settings", {"POST"}, "settings.edit"),
         ("/api/bitrix/test-connection", {"POST"}, "settings.edit"),

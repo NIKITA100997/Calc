@@ -34,6 +34,7 @@ const AdminPage = lazy(() => import('./pages/AdminPage'))
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
 const CompanyAccessPage = lazy(() => import('./pages/CompanyAccessPage'))
 const QuickLabelsPage = lazy(() => import('./pages/QuickLabelsPage'))
+const AssemblyTerminalPage = lazy(() => import('./pages/AssemblyTerminalPage'))
 const pageLoader = <div style={{ minHeight: '50vh', display: 'grid', placeItems: 'center' }}><Spin size="large" tip="Загрузка раздела..." /></div>
 
 function isAuthed() {
@@ -158,6 +159,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
     productionItems.push({ path: '/planning', label: 'График цеха', icon: <CalendarOutlined /> })
   }
   if (hasFirePermission('production.view', currentUser)) productionItems.push({ path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> })
+  if (hasFirePermission('labels.assembly', currentUser)) productionItems.push({ path: '/assembly', label: 'Сборка (этикетки)', icon: <TagOutlined /> })
   if (hasFirePermission('calculator.pp.view', currentUser)) calculatorItems.push({ path: '/calculator', label: 'Противопожарные двери', icon: <FireOutlined /> })
   if (hasFirePermission('calculator.pp.view', currentUser)) calculatorItems.push({ path: '/quick-labels', label: 'Быстрые этикетки', icon: <TagOutlined /> })
   if (hasEntrancePermission('calculator.entrance.view', currentUser)) calculatorItems.push({ path: '/calculator/entrance', label: 'Входные и межкомнатные', icon: <CalculatorOutlined /> })
@@ -293,9 +295,9 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
           )}
 
           {currentUser && (
-            <Tag className="app-user-tag" color={userRole === 'admin' || userRole === 'director' ? 'gold' : userRole === 'head_sales' ? 'cyan' : userRole === 'production' ? 'purple' : 'blue'}>
+            <Tag className="app-user-tag" color={userRole === 'admin' || userRole === 'director' ? 'gold' : userRole === 'head_sales' ? 'cyan' : userRole === 'production' ? 'purple' : userRole === 'assembler' ? 'green' : 'blue'}>
               👤 {currentUser.full_name || currentUser.username} (
-              {currentUser.permissions?.label || (userRole === 'head_sales' ? 'Начальник отдела продаж' : isManager ? 'Менеджер' : 'Администратор')})
+              {currentUser.permissions?.label || (userRole === 'head_sales' ? 'Начальник отдела продаж' : userRole === 'assembler' ? 'Сборщик' : isManager ? 'Менеджер' : 'Администратор')})
             </Tag>
           )}
 
@@ -306,7 +308,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
       </header>
       <div className="app-body">
         {mobileNavOpen && <button className="app-nav-backdrop" aria-label="Закрыть меню" onClick={() => setMobileNavOpen(false)} />}
-        <aside className={`app-sidebar${desktopSidebarVisible ? '' : ' is-hidden'}${mobileNavOpen ? ' is-open' : ''}`}>
+        <aside className={`app-sidebar${desktopSidebarVisible && userRole !== 'assembler' ? '' : ' is-hidden'}${mobileNavOpen ? ' is-open' : ''}`}>
           <div className="app-company-context">{activeCompanyLabel}</div>
           <nav className="app-sidebar-nav" aria-label="Основная навигация">{renderNavigation(mobileNavOpen)}</nav>
         </aside>
@@ -329,8 +331,9 @@ export default function App() {
           : hasAnyFirePermission(['glass.request', 'production.view', 'history.view', 'settings.view'], currentUser) ? '/steklo'
           : hasFirePermission('settings.view', currentUser) ? '/naryad'
             : hasFirePermission('production.view', currentUser) ? '/door-scheme'
-              : hasFirePermission('analytics.view', currentUser) ? '/analytics'
-                : currentUser?.platform_admin ? '/company-access' : '/no-access'
+              : hasFirePermission('labels.assembly', currentUser) ? '/assembly'
+                : hasFirePermission('analytics.view', currentUser) ? '/analytics'
+                  : currentUser?.platform_admin ? '/company-access' : '/no-access'
 
   return (
     <Routes>
@@ -340,6 +343,7 @@ export default function App() {
       <Route path="/planning" element={<FirePermissionGate permission="orders.view"><Suspense fallback={pageLoader}><ProductionPlanningPage /></Suspense></FirePermissionGate>} />
       <Route path="/calculator" element={<FirePermissionGate permission="calculator.pp.view"><PPCalculatorPage /></FirePermissionGate>} />
       <Route path="/quick-labels" element={<FirePermissionGate permission="calculator.pp.view"><QuickLabelsPage /></FirePermissionGate>} />
+      <Route path="/assembly" element={<FirePermissionGate permission="labels.assembly"><AssemblyTerminalPage /></FirePermissionGate>} />
       <Route path="/calculator/entrance" element={<EntrancePermissionGate permission="calculator.entrance.view"><EntranceCalculatorPage /></EntrancePermissionGate>} />
       <Route path="/steklo" element={hasAnyFirePermission(['glass.request', 'production.view', 'history.view', 'settings.view'], currentUser) ? <ProtectedLayout><StekloPage /></ProtectedLayout> : <ProtectedLayout><Alert type="warning" showIcon message="Нет доступа к разделу" /></ProtectedLayout>} />
       <Route

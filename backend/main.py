@@ -170,7 +170,7 @@ def list_company_users(current_user: dict = Depends(require_platform_admin)):
     return users
 
 
-VALID_ROLES = ("admin", "manager", "production", "director", "head_sales")
+VALID_ROLES = ("admin", "manager", "production", "director", "head_sales", "assembler")
 
 
 @app.post("/api/auth/users")
