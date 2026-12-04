@@ -797,78 +797,88 @@ export default function QuickLabelsPage() {
     setSerialConnected(false)
   }, [])
 
-  const connectSerialScanner = async () => {
-    if (serialConnected) {
+  const openSerialPort = async (port: any) => {
+    await port.open({ baudRate: 9600 })
+    serialPortRef.current = port
+    serialStopRef.current = false
+    setSerialConnected(true)
+
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let flushTimer: number | null = null
+
+    const flushCode = (raw: string) => {
+      const clean = raw.replace(/[\r\n\x00-\x1F]+/g, '').trim()
+      if (clean.length >= 3 && !scanningRef.current) {
+        setScanInput(clean)
+        handleScanPrintRef.current(clean)
+      }
+    }
+
+    const reader = port.readable.getReader()
+    serialReaderRef.current = reader
+
+    void (async () => {
+      try {
+        while (!serialStopRef.current) {
+          const { value, done } = await reader.read()
+          if (done) break
+          if (value) {
+            buffer += decoder.decode(value, { stream: true })
+            if (flushTimer !== null) {
+              window.clearTimeout(flushTimer)
+              flushTimer = null
+            }
+            if (buffer.includes('\r') || buffer.includes('\n')) {
+              const lines = buffer.split(/[\r\n]+/)
+              buffer = lines.pop() || ''
+              for (const line of lines) {
+                flushCode(line)
+              }
+            } else {
+              flushTimer = window.setTimeout(() => {
+                const rest = buffer
+                buffer = ''
+                flushCode(rest)
+              }, 140)
+            }
+          }
+        }
+      } catch (err: any) {
+        if (!serialStopRef.current) {
+          messageApi.error('Потеряна связь с COM-сканером: ' + (err?.message || ''))
+        }
+      } finally {
+        if (flushTimer !== null) window.clearTimeout(flushTimer)
+        try { reader.releaseLock() } catch {}
+        await disconnectSerialScanner()
+      }
+    })()
+  }
+
+  const toggleScannerListenMode = async () => {
+    if (scannerListenMode) {
+      setScannerListenMode(false)
       await disconnectSerialScanner()
       return
     }
+    setScannerListenMode(true)
+    window.setTimeout(() => scanInputRef.current?.focus?.(), 50)
+
     const navSerial = (navigator as any).serial
-    if (!navSerial) {
-      messageApi.warning('Web Serial API доступен только в Chrome/Edge по HTTPS')
-      return
-    }
+    if (!navSerial) return
+
     try {
-      const port = await navSerial.requestPort()
-      await port.open({ baudRate: 9600 })
-      serialPortRef.current = port
-      serialStopRef.current = false
-      setSerialConnected(true)
-      messageApi.success('COM-сканер подключён — можно сканировать!')
-
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let flushTimer: number | null = null
-
-      const flushCode = (raw: string) => {
-        const clean = raw.replace(/[\r\n\x00-\x1F]+/g, '').trim()
-        if (clean.length >= 3 && !scanningRef.current) {
-          setScanInput(clean)
-          handleScanPrintRef.current(clean)
-        }
+      const existingPorts = await navSerial.getPorts()
+      const port = existingPorts?.length ? existingPorts[0] : await navSerial.requestPort()
+      if (port) {
+        await openSerialPort(port)
+        messageApi.success('Режим сканирования включён (COM + клавиатура)')
       }
-
-      const reader = port.readable.getReader()
-      serialReaderRef.current = reader
-
-      void (async () => {
-        try {
-          while (!serialStopRef.current) {
-            const { value, done } = await reader.read()
-            if (done) break
-            if (value) {
-              buffer += decoder.decode(value, { stream: true })
-              if (flushTimer !== null) {
-                window.clearTimeout(flushTimer)
-                flushTimer = null
-              }
-              if (buffer.includes('\r') || buffer.includes('\n')) {
-                const lines = buffer.split(/[\r\n]+/)
-                buffer = lines.pop() || ''
-                for (const line of lines) {
-                  flushCode(line)
-                }
-              } else {
-                flushTimer = window.setTimeout(() => {
-                  const rest = buffer
-                  buffer = ''
-                  flushCode(rest)
-                }, 140)
-              }
-            }
-          }
-        } catch (err: any) {
-          if (!serialStopRef.current) {
-            messageApi.error('Потеряна связь с COM-сканером: ' + (err?.message || ''))
-          }
-        } finally {
-          if (flushTimer !== null) window.clearTimeout(flushTimer)
-          try { reader.releaseLock() } catch {}
-          await disconnectSerialScanner()
-        }
-      })()
     } catch (err: any) {
+      // Если пользователь отменил выбор COM-порта, остаёмся в клавиатурном режиме
       if (err?.name !== 'NotFoundError') {
-        messageApi.error('Не удалось открыть COM-порт: ' + (err?.message || 'порт занят'))
+        messageApi.warning('COM-порт недоступен, работаем в режиме клавиатурного сканера')
       }
     }
   }
@@ -1602,29 +1612,14 @@ export default function QuickLabelsPage() {
                     <Space wrap>
                       <Button
                         size="small"
-                        type={serialConnected ? 'primary' : 'default'}
-                        style={serialConnected ? { background: '#16a34a', borderColor: '#16a34a' } : undefined}
-                        icon={<SettingOutlined />}
-                        onClick={() => void connectSerialScanner()}
-                      >
-                        {serialConnected ? 'COM-сканер: ВКЛ' : 'COM-сканер (Netum)'}
-                      </Button>
-                      <Button
-                        size="small"
                         type={scannerListenMode ? 'primary' : 'default'}
                         style={scannerListenMode ? { background: '#16a34a', borderColor: '#16a34a' } : undefined}
                         icon={<ThunderboltOutlined />}
-                        onClick={() => {
-                          setScannerListenMode((prev) => {
-                            const next = !prev
-                            if (next) {
-                              window.setTimeout(() => scanInputRef.current?.focus?.(), 50)
-                            }
-                            return next
-                          })
-                        }}
+                        onClick={() => void toggleScannerListenMode()}
                       >
-                        {scannerListenMode ? 'Режим сканирования: ВКЛ' : 'Режим сканирования'}
+                        {scannerListenMode
+                          ? (serialConnected ? 'Режим сканирования: ВКЛ (COM)' : 'Режим сканирования: ВКЛ')
+                          : 'Режим сканирования'}
                       </Button>
                       <Tag color="blue">Chrome --kiosk-printing → Godex G500</Tag>
                     </Space>
