@@ -46,12 +46,13 @@ netsh advfirewall firewall delete rule name="Calc_dev 8010" >nul 2>&1
 netsh advfirewall firewall add rule name="Calc_dev 8010" dir=in action=allow protocol=TCP localport=8010
 
 echo ========================================================
-echo [5/5] Configuring NSSM Service CalcDevServer...
+echo [5/5] Configuring NSSM Service CalcDevServer (HTTPS)...
 echo ========================================================
+call .venv\Scripts\python.exe backend\ensure_ssl_cert.py
 C:\nssm\nssm.exe stop CalcDevServer >nul 2>&1
-C:\nssm\nssm.exe install CalcDevServer "C:\BDK\Calc_dev\.venv\Scripts\python.exe" "-m uvicorn backend.main:app --host 0.0.0.0 --port 8010" >nul 2>&1
+C:\nssm\nssm.exe install CalcDevServer "C:\BDK\Calc_dev\.venv\Scripts\python.exe" "-m uvicorn backend.main:app --host 0.0.0.0 --port 8010 --ssl-keyfile C:\BDK\Calc_dev\certs\key.pem --ssl-certfile C:\BDK\Calc_dev\certs\cert.pem" >nul 2>&1
 C:\nssm\nssm.exe set CalcDevServer Application "C:\BDK\Calc_dev\.venv\Scripts\python.exe"
-C:\nssm\nssm.exe set CalcDevServer AppParameters "-m uvicorn backend.main:app --host 0.0.0.0 --port 8010"
+C:\nssm\nssm.exe set CalcDevServer AppParameters "-m uvicorn backend.main:app --host 0.0.0.0 --port 8010 --ssl-keyfile C:\BDK\Calc_dev\certs\key.pem --ssl-certfile C:\BDK\Calc_dev\certs\cert.pem"
 C:\nssm\nssm.exe set CalcDevServer AppDirectory "C:\BDK\Calc_dev"
 C:\nssm\nssm.exe set CalcDevServer AppStdout "C:\BDK\Calc_dev\service_stdout.log"
 C:\nssm\nssm.exe set CalcDevServer AppStderr "C:\BDK\Calc_dev\service_stderr.log"

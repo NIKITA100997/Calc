@@ -136,14 +136,13 @@ def main():
     if deploy_exec.returncode != 0:
         print(f"⚠️ Предупреждение/вывод: {deploy_exec.stderr}")
 
-    # 6. Проверка доступности API на сервере
+    # 6. Проверка доступности API на сервере (HTTPS)
     print("\n[6/6] Проверка статуса сервиса на сервере...")
     health_cmd = (
-        "powershell -NoProfile -Command \"$ProgressPreference='SilentlyContinue'; "
-        "try { $r=Invoke-WebRequest -Uri 'http://127.0.0.1:8010/openapi.json' "
-        "-UseBasicParsing -TimeoutSec 8; if ($r.StatusCode -ne 200) { exit 1 }; "
-        "Write-Output ('HTTP ' + $r.StatusCode) } "
-        "catch { Write-Output $_.Exception.Message; exit 1 }\""
+        "C:\\BDK\\Calc_dev\\.venv\\Scripts\\python.exe -c "
+        "\"import ssl, urllib.request; ctx=ssl._create_unverified_context(); "
+        "r=urllib.request.urlopen('https://127.0.0.1:8010/openapi.json', context=ctx, timeout=8); "
+        "print('HTTP', r.status)\""
     )
     test_res = run_ssh(health_cmd)
     print(f"  -> Ответ сервера на порту 8010: {test_res.stdout.strip() or test_res.stderr.strip()}")
@@ -153,7 +152,7 @@ def main():
 
     print("\n" + "=" * 60)
     print(f"✅ ДЕПЛОЙ УСПЕШНО ЗАВЕРШЁН!")
-    print(f"🌐 Адрес для сотрудников фабрики: http://{SERVER_HOST}:8010")
+    print(f"🌐 Адрес для сотрудников фабрики: https://{SERVER_HOST}:8010")
     print("=" * 60)
 
 
