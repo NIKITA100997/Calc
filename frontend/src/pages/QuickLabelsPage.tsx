@@ -486,6 +486,7 @@ export default function QuickLabelsPage() {
   const [duplicateWarningItem, setDuplicateWarningItem] = useState<any | null>(null)
   const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false)
   const [scannerListenMode, setScannerListenMode] = useState(false)
+  const [sheetCodeType, setSheetCodeType] = useState<'qr' | 'barcode'>('barcode')
   const scanInputRef = useRef<any>(null)
   const scanningRef = useRef(false)
   const scanBufferRef = useRef<{ value: string; lastTs: number }>({ value: '', lastTs: 0 })
@@ -621,15 +622,16 @@ export default function QuickLabelsPage() {
 
   const handleDownloadQrSheet = async (batchId: number, invoiceNum: string) => {
     try {
-      const { data } = await api.get(`/api/labels/batches/${batchId}/qr-sheet-pdf`, { responseType: 'blob' })
+      const { data } = await api.get(`/api/labels/batches/${batchId}/qr-sheet-pdf?code_type=${sheetCodeType}`, { responseType: 'blob' })
       const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
       const link = document.createElement('a')
       link.href = url
-      link.download = `QR_лист_сборка_Счёт_${invoiceNum}.pdf`
+      const prefix = sheetCodeType === 'barcode' ? 'ШК_лист' : 'QR_лист'
+      link.download = `${prefix}_сборка_Счёт_${invoiceNum}.pdf`
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
     } catch (err: any) {
-      messageApi.error('Не удалось скачать QR-лист: ' + (err?.response?.data?.detail || err.message))
+      messageApi.error('Не удалось скачать лист: ' + (err?.response?.data?.detail || err.message))
     }
   }
 
@@ -638,7 +640,7 @@ export default function QuickLabelsPage() {
     // Открываем вкладку синхронно в обработчике клика, чтобы мобильный браузер не заблокировал попап
     const mobileWin = mobile ? window.open('', '_blank') : null
     try {
-      const { data } = await api.get(`/api/labels/batches/${batchId}/qr-sheet-pdf`, { responseType: 'blob' })
+      const { data } = await api.get(`/api/labels/batches/${batchId}/qr-sheet-pdf?code_type=${sheetCodeType}`, { responseType: 'blob' })
       const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
       if (mobile) {
         if (mobileWin) {
@@ -1680,18 +1682,29 @@ export default function QuickLabelsPage() {
                               onChange={(e) => setAssemblySearch(e.target.value)}
                               style={{ width: 240 }}
                             />
+                            <Radio.Group
+                              size="small"
+                              optionType="button"
+                              buttonStyle="solid"
+                              value={sheetCodeType}
+                              onChange={(e) => setSheetCodeType(e.target.value)}
+                              options={[
+                                { label: 'Штрих-код 1D', value: 'barcode' },
+                                { label: 'QR-код', value: 'qr' },
+                              ]}
+                            />
                             <Button
                               type="primary"
                               icon={<PrinterOutlined />}
                               onClick={() => void handlePrintQrSheet(selectedBatchDetail.id)}
                             >
-                              Печать QR-листа (А4)
+                              Печать листа (А4)
                             </Button>
                             <Button
                               icon={<QrcodeOutlined />}
                               onClick={() => void handleDownloadQrSheet(selectedBatchDetail.id, selectedBatchDetail.invoice_num)}
                             >
-                              Скачать QR-лист (А4)
+                              Скачать лист (А4)
                             </Button>
                           </Space>
                         ) : null

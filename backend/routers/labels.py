@@ -364,13 +364,17 @@ def delete_assembly_label_batch(batch_id: int):
 
 
 @router.get("/batches/{batch_id}/qr-sheet-pdf")
-def download_batch_qr_sheet_pdf(batch_id: int):
-    """Генерирует лист А4 PDF с QR-кодами всех дверей партии для прикрепления к ручному наряду."""
+def download_batch_qr_sheet_pdf(
+    batch_id: int,
+    code_type: str = Query("qr", pattern="^(qr|barcode)$"),
+):
+    """Генерирует лист А4 PDF с QR-кодами (qr) или 1D-штрихкодами Code 128 (barcode) для прикрепления к наряду."""
     batch = db.get_label_batch_detail(batch_id)
     if not batch:
         raise HTTPException(status_code=404, detail="Партия этикеток не найдена")
-    pdf_bytes = lg.generate_qr_sheet_pdf(batch["invoice_num"], batch["items"])
-    filename = f"QR_лист_сборка_Счёт_{batch['invoice_num']}.pdf"
+    pdf_bytes = lg.generate_qr_sheet_pdf(batch["invoice_num"], batch["items"], code_type=code_type)
+    prefix = "ШК_лист" if code_type == "barcode" else "QR_лист"
+    filename = f"{prefix}_сборка_Счёт_{batch['invoice_num']}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

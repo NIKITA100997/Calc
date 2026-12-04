@@ -344,22 +344,76 @@ def generate_single_label_png(fields: Dict[str, str], orientation: str = "vertic
     return buf.getvalue()
 
 
-def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: int = 150) -> bytes:
-    """Генерирует лист(ы) А4 PDF (3 колонки, 24 двери/лист): крупные QR-коды 22x22 мм с большим
-    зазором (~11 мм по вертикали и >40 мм по горизонтали) для безошибочного сканирования."""
+_CODE128_PATTERNS = [
+    "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212", "221213",
+    "221312", "231212", "112232", "122132", "122231", "113222", "123122", "123221", "223211", "221132",
+    "221231", "213212", "223112", "312131", "311222", "321122", "321221", "312212", "322112", "322211",
+    "212123", "212321", "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313",
+    "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121", "313121", "211331",
+    "231131", "213113", "213311", "213131", "311123", "311321", "331121", "312113", "312311", "332111",
+    "314111", "221411", "431111", "111224", "111422", "121124", "121421", "141122", "141221", "112214",
+    "112412", "122114", "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111",
+    "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112", "421211", "212141",
+    "214121", "412121", "111143", "111341", "131141", "114113", "114311", "411113", "411311", "113141",
+    "114131", "311141", "411131", "211412", "211214", "211232", "2331112",
+]
+
+
+def _render_code128_image(text: str, module_w: int = 3, height: int = 56, quiet_modules: int = 10):
+    """Рендерит линейный штрих-код Code 128 (Code Set B) без внешних зависимостей."""
+    from PIL import Image, ImageDraw
+
+    safe = "".join(ch if 32 <= ord(ch) <= 126 else "-" for ch in (text or ""))
+    if not safe:
+        safe = "0"
+
+    codes = [104]  # Start B
+    checksum = 104
+    for idx, ch in enumerate(safe, start=1):
+        val = ord(ch) - 32
+        codes.append(val)
+        checksum += idx * val
+    codes.append(checksum % 103)
+    codes.append(106)  # Stop
+
+    modules: List[int] = [0] * quiet_modules
+    for code_val in codes:
+        pattern = _CODE128_PATTERNS[code_val]
+        is_bar = True
+        for digit in pattern:
+            modules.extend([1 if is_bar else 0] * int(digit))
+            is_bar = not is_bar
+    modules.extend([0] * quiet_modules)
+
+    w = len(modules) * module_w
+    img = Image.new("RGB", (w, height), "white")
+    draw = ImageDraw.Draw(img)
+    for i, bit in enumerate(modules):
+        if bit:
+            x0 = i * module_w
+            draw.rectangle([x0, 0, x0 + module_w - 1, height - 1], fill="black")
+    return img
+
+
+def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: int = 150, code_type: str = "qr") -> bytes:
+    """Генерирует лист(ы) А4 PDF:
+    - code_type='qr': 3 колонки, 24 двери/лист, крупные QR-коды 22x22 мм.
+    - code_type='barcode': 2 колонки, 14 дверей/лист, линейные 1D-штрихкоды Code 128 (для Netum C740 и др.)."""
     import qrcode
     from PIL import Image, ImageDraw
 
     if not items:
         return b""
 
+    is_barcode = (code_type == "barcode")
+
     # A4 portrait at 150 DPI: 210x297 mm -> 1240x1754 px
     page_w = int(round(210 / 25.4 * dpi))
     page_h = int(round(297 / 25.4 * dpi))
     margin = int(round(7.5 / 25.4 * dpi))  # ~44 px
-    cols_count = 3
-    col_gap = 18
-    col_w = (page_w - margin * 2 - col_gap * (cols_count - 1)) // cols_count  # ~372 px
+    cols_count = 2 if is_barcode else 3
+    col_gap = 24 if is_barcode else 18
+    col_w = (page_w - margin * 2 - col_gap * (cols_count - 1)) // cols_count  # 564 px (barcode) / ~372 px (qr)
 
     f_title = _get_font(bold=True, size=24)
     f_sub = _get_font(bold=False, size=15)
@@ -402,9 +456,9 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
         return lines
 
     header_h = 66
-    row_h = 196
-    card_h = 174
-    rows_per_col = max(1, (page_h - margin * 2 - header_h) // row_h)  # 8 рядов = 24 на лист
+    row_h = 228 if is_barcode else 196
+    card_h = 202 if is_barcode else 174
+    rows_per_col = max(1, (page_h - margin * 2 - header_h) // row_h)  # 7 (barcode=14/лист) / 8 (qr=24/лист)
     items_per_page = rows_per_col * cols_count
 
     pages: List[Image.Image] = []
@@ -415,7 +469,8 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
         draw = ImageDraw.Draw(img)
 
         y_top = margin
-        draw.text((margin, y_top), f"ЛИСТ QR-КОДОВ — Счёт / Заявка № {invoice_num}", fill="black", font=f_title)
+        sheet_label = "ЛИСТ ШТРИХ-КОДОВ (1D)" if is_barcode else "ЛИСТ QR-КОДОВ"
+        draw.text((margin, y_top), f"{sheet_label} — Счёт / Заявка № {invoice_num}", fill="black", font=f_title)
         draw.text(
             (margin, y_top + 32),
             f"Всего дверей: {len(items)} шт   |   Стр. {p_idx + 1} из {total_pages}   |   Прикрепить к наряду",
@@ -426,8 +481,8 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
 
         chunk = items[p_idx * items_per_page : (p_idx + 1) * items_per_page]
         qr_size = 130  # ~22 x 22 мм (не меняем размер кода)
-        text_pad = 7
-        text_max_w = col_w - qr_size - text_pad * 3
+        text_pad = 8 if is_barcode else 7
+        text_max_w = (col_w - text_pad * 2) if is_barcode else (col_w - qr_size - text_pad * 3)
 
         for idx_in_page, it in enumerate(chunk):
             col_i = idx_in_page % cols_count
@@ -456,32 +511,56 @@ def generate_qr_sheet_pdf(invoice_num: str, items: List[Dict[str, Any]], dpi: in
                 if mark_lines:
                     draw.text((x0 + text_pad + num_w + 6, y0 + 15), mark_lines[0], fill="#222222", font=f_mark)
 
-            # Полное название двери с переносом до 4 строк
-            title_lines = _wrap_text(draw, title, f_door, text_max_w, max_lines=4)
-            ty = y0 + 38
-            for tl in title_lines:
-                draw.text((x0 + text_pad, ty), tl, fill="#111111", font=f_door)
-                ty += 15
+            if is_barcode:
+                # 1D-режим (2 широкие колонки): название + размеры сверху, широкий Code 128 снизу
+                title_lines = _wrap_text(draw, title, f_door, text_max_w, max_lines=2)
+                ty = y0 + 38
+                for tl in title_lines:
+                    draw.text((x0 + text_pad, ty), tl, fill="#111111", font=f_door)
+                    ty += 15
+                meta_str = f"{dims} · {color}".strip(" ·")
+                meta_lines = _wrap_text(draw, meta_str, f_meta, text_max_w, max_lines=1)
+                if meta_lines:
+                    draw.text((x0 + text_pad, ty + 2), meta_lines[0], fill="#444444", font=f_meta)
 
-            # Размеры / цвет
-            meta_str = f"{dims} · {color}".strip(" ·")
-            meta_lines = _wrap_text(draw, meta_str, f_meta, text_max_w, max_lines=2)
-            my = max(ty + 4, y0 + card_h - 46)
-            for ml in meta_lines[:1]:
-                draw.text((x0 + text_pad, my), ml, fill="#444444", font=f_meta)
+                bc_img = _render_code128_image(scan_code, module_w=3, height=58, quiet_modules=10)
+                max_bc_w = col_w - text_pad * 2
+                if bc_img.width > max_bc_w:
+                    bc_img = _render_code128_image(scan_code, module_w=2, height=58, quiet_modules=8)
+                bc_x = x0 + (col_w - bc_img.width) // 2
+                bc_y = y0 + card_h - 86
+                img.paste(bc_img, (bc_x, bc_y))
 
-            # Код под текстом
-            draw.text((x0 + text_pad, y0 + card_h - 22), scan_code, fill="#1677ff", font=f_code)
+                code_bbox = draw.textbbox((0, 0), scan_code, font=f_code)
+                code_w = code_bbox[2] - code_bbox[0]
+                draw.text((x0 + (col_w - code_w) // 2, y0 + card_h - 22), scan_code, fill="#1677ff", font=f_code)
+            else:
+                # Полное название двери с переносом до 4 строк
+                title_lines = _wrap_text(draw, title, f_door, text_max_w, max_lines=4)
+                ty = y0 + 38
+                for tl in title_lines:
+                    draw.text((x0 + text_pad, ty), tl, fill="#111111", font=f_door)
+                    ty += 15
 
-            # Крупный QR-код справа (130x130 px, зазор по вертикали ~66 px)
-            qr = qrcode.QRCode(version=1, box_size=5, border=2)
-            qr.add_data(scan_code)
-            qr.make(fit=True)
-            qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-            qr_img = qr_img.resize((qr_size, qr_size), Image.NEAREST)
-            qr_x = x0 + col_w - qr_size - text_pad
-            qr_y = y0 + (card_h - qr_size) // 2
-            img.paste(qr_img, (qr_x, qr_y))
+                # Размеры / цвет
+                meta_str = f"{dims} · {color}".strip(" ·")
+                meta_lines = _wrap_text(draw, meta_str, f_meta, text_max_w, max_lines=2)
+                my = max(ty + 4, y0 + card_h - 46)
+                for ml in meta_lines[:1]:
+                    draw.text((x0 + text_pad, my), ml, fill="#444444", font=f_meta)
+
+                # Код под текстом
+                draw.text((x0 + text_pad, y0 + card_h - 22), scan_code, fill="#1677ff", font=f_code)
+
+                # Крупный QR-код справа (130x130 px, зазор по вертикали ~66 px)
+                qr = qrcode.QRCode(version=1, box_size=5, border=2)
+                qr.add_data(scan_code)
+                qr.make(fit=True)
+                qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+                qr_img = qr_img.resize((qr_size, qr_size), Image.NEAREST)
+                qr_x = x0 + col_w - qr_size - text_pad
+                qr_y = y0 + (card_h - qr_size) // 2
+                img.paste(qr_img, (qr_x, qr_y))
 
         pages.append(img)
 
