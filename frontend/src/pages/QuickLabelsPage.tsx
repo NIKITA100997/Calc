@@ -526,10 +526,82 @@ export default function QuickLabelsPage() {
     }
   }, [activeTab, selectedBatchId, loadBatchDetail])
 
+  const isTabletOrMobile = () =>
+    /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && window.innerWidth <= 1366)
+
   const printLabelImageOnGodex = (imageDataUrl: string, labelOrientation: string) => {
     const isHoriz = labelOrientation !== 'vertical'
     const wMm = isHoriz ? 100 : 80
     const hMm = isHoriz ? 80 : 100
+
+    // На планшетах/телефонах (Android/iOS) скрытый iframe печатает родительскую страницу
+    // вместо содержимого фрейма, поэтому используем @media print на основном окне.
+    if (isTabletOrMobile()) {
+      document.getElementById('godex-print-style')?.remove()
+      document.getElementById('godex-print-root')?.remove()
+
+      const style = document.createElement('style')
+      style.id = 'godex-print-style'
+      style.textContent = `
+        #godex-print-root { display: none; }
+        @media print {
+          @page { size: ${wMm}mm ${hMm}mm; margin: 0; }
+          html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+          body > *:not(#godex-print-root) { display: none !important; }
+          #godex-print-root {
+            display: flex !important;
+            align-items: center;
+            justify-content: center;
+            width: 100vw;
+            height: 100vh;
+            margin: 0;
+            padding: 0;
+            background: #fff;
+          }
+          #godex-print-root img {
+            max-width: 100%;
+            max-height: 100%;
+            width: ${wMm}mm;
+            height: ${hMm}mm;
+            object-fit: contain;
+            display: block;
+          }
+        }
+      `
+      const root = document.createElement('div')
+      root.id = 'godex-print-root'
+      const img = document.createElement('img')
+      img.src = imageDataUrl
+      root.appendChild(img)
+
+      document.head.appendChild(style)
+      document.body.appendChild(root)
+
+      let cleaned = false
+      const cleanup = () => {
+        if (cleaned) return
+        cleaned = true
+        style.remove()
+        root.remove()
+        scanInputRef.current?.focus?.()
+      }
+      window.addEventListener('afterprint', cleanup, { once: true })
+      window.setTimeout(cleanup, 60_000)
+
+      const triggerPrint = () => {
+        window.setTimeout(() => {
+          window.print()
+        }, 60)
+      }
+      if (!img.complete) {
+        img.onload = triggerPrint
+      } else {
+        triggerPrint()
+      }
+      return
+    }
+
     const iframe = document.createElement('iframe')
     iframe.style.position = 'fixed'
     iframe.style.right = '0'
@@ -603,9 +675,21 @@ export default function QuickLabelsPage() {
   }
 
   const handlePrintQrSheet = async (batchId: number) => {
+    const mobile = isTabletOrMobile()
+    // Открываем вкладку синхронно в обработчике клика, чтобы мобильный браузер не заблокировал попап
+    const mobileWin = mobile ? window.open('', '_blank') : null
     try {
       const { data } = await api.get(`/api/labels/batches/${batchId}/qr-sheet-pdf`, { responseType: 'blob' })
       const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
+      if (mobile) {
+        if (mobileWin) {
+          mobileWin.location.href = url
+        } else {
+          window.open(url, '_blank')
+        }
+        window.setTimeout(() => URL.revokeObjectURL(url), 120_000)
+        return
+      }
       const iframe = document.createElement('iframe')
       iframe.style.position = 'fixed'
       iframe.style.right = '0'
@@ -630,6 +714,7 @@ export default function QuickLabelsPage() {
       }
       document.body.appendChild(iframe)
     } catch (err: any) {
+      mobileWin?.close()
       messageApi.error('Не удалось распечатать QR-лист: ' + (err?.response?.data?.detail || err.message))
     }
   }
