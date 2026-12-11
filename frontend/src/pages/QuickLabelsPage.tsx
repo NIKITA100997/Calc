@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   Col,
   Descriptions,
   Divider,
@@ -67,6 +68,9 @@ type DoorLabel = {
   item_number: string
   unit_index: number
   fields: LabelFields
+  // Ручной флаг: позиция без стороны открывания. Хранится отдельно от печатных полей,
+  // поэтому не попадает ни в предпросмотр, ни в PDF, ни в комплект этикеток.
+  no_opening_side?: boolean
 }
 
 type LabelGroup = {
@@ -373,7 +377,7 @@ export default function QuickLabelsPage() {
       onOk: () => setParsed((current) => current ? {
         ...current,
         labels: current.labels.map((label) => label.source_row === selected.source_row
-          ? { ...label, fields: { ...selected.fields, door_num: label.fields.door_num, order_num: current.invoice_num } }
+          ? { ...label, no_opening_side: selected.no_opening_side, fields: { ...selected.fields, door_num: label.fields.door_num, order_num: current.invoice_num } }
           : label),
       } : current),
     })
@@ -385,6 +389,7 @@ export default function QuickLabelsPage() {
   }, [parsed])
 
   const isNoSideProduct = useCallback((label: DoorLabel) => (
+    label.no_opening_side === true ||
     /фрамуг/i.test(label.fields.door_title || '') ||
     /фрамуг/i.test(label.fields.client_marking || '')
   ), [])
@@ -1068,9 +1073,10 @@ export default function QuickLabelsPage() {
       title: 'Размер / сторона',
       dataIndex: ['fields', 'dims_and_side'],
       ellipsis: true,
-      render: (val) => {
+      render: (val, label) => {
         const str = String(val || '').trim()
-        const missingSide = !str || !/(правая|левая)/i.test(str)
+        const noSideAllowed = isNoSideProduct(label)
+        const missingSide = !noSideAllowed && (!str || !/(правая|левая)/i.test(str))
         const missingDims = !str || !/\d[\d ]*\s*[xх×]\s*\d/.test(str)
         if (missingSide || missingDims) {
           return (
@@ -1078,6 +1084,14 @@ export default function QuickLabelsPage() {
               <span style={{ color: '#cf1322', fontWeight: 600 }}>{str || '—'}</span>
               {missingDims && <Tag color="error" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>нет размера</Tag>}
               {missingSide && <Tag color="error" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>нет стороны</Tag>}
+            </Space>
+          )
+        }
+        if (noSideAllowed && str && !/(правая|левая)/i.test(str)) {
+          return (
+            <Space size={4} wrap>
+              <span>{str}</span>
+              <Tag color="blue" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>без стороны</Tag>
             </Space>
           )
         }
@@ -1700,7 +1714,8 @@ export default function QuickLabelsPage() {
                             if (field.required && !selected.fields[field.key].trim()) return 'error'
                             if (field.key === 'dims_and_side') {
                               const v = selected.fields.dims_and_side || ''
-                              if (!/\d[\d ]*\s*[xх×]\s*\d/.test(v) || !/(правая|левая)/i.test(v)) return 'error'
+                              const sideOk = selected.no_opening_side === true || /(правая|левая)/i.test(v)
+                              if (!/\d[\d ]*\s*[xх×]\s*\d/.test(v) || !sideOk) return 'error'
                             }
                             if (field.key === 'door_num') {
                               const v = selected.fields.door_num?.trim() || ''
@@ -1712,6 +1727,22 @@ export default function QuickLabelsPage() {
                         />
                       </Col>
                     ))}
+                  </Row>
+                  <Row gutter={[10, 8]} style={{ marginTop: 8 }}>
+                    <Col span={24}>
+                      <Checkbox
+                        checked={selected.no_opening_side === true}
+                        onChange={(event) => updateLabel(selected.id, (label) => ({
+                          ...label,
+                          no_opening_side: event.target.checked,
+                        }))}
+                      >
+                        Позиция без стороны открывания
+                      </Checkbox>
+                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+                        Отключает требование стороны для этой двери: ошибка и подсветка «нет стороны» не показываются.
+                      </Typography.Text>
+                    </Col>
                   </Row>
                   {(parsed.groups.find((group) => group.source_row === selected.source_row)?.quantity ?? 0) > 1 && (
                     <Button size="small" style={{ marginTop: 8 }} onClick={applyFieldsToSourceRow}>
