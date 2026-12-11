@@ -1,3 +1,10 @@
+import os
+import sys
+
+# Тест запускается как отдельный файл, поэтому корень репозитория
+# нужно добавить в пути импорта вручную.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import calculator
 
 print("=" * 60)
