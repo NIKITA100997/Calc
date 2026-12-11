@@ -177,8 +177,11 @@ export default function InteractiveNaryadModal({
     return null
   }
 
-  const isFramuga = p.pp_class === 'framuga'
-  const isDouble = (currentItem.panels || 1) === 2
+  const isFramuga = p.pp_class === 'framuga' || p.door_type === 'framuga' || String(p.pp_variant || '').startsWith('framuga_')
+  const isDouble = !isFramuga && (currentItem.panels || 1) === 2
+  const drawingHasGlass = isFramuga
+    ? p.pp_variant === 'framuga_glazed' || (!p.pp_variant && (p.framuga_type === 'with_glass' || !!(p.glazing_type && p.glazing_type !== 'none')))
+    : !!(p.has_glazing || (p.glazing_type && p.glazing_type !== 'none'))
   const ralCode = String(p.color_ral || '7035').replace(/[^\d]/g, '')
   const hexColor = RAL_HEX_MAP[ralCode] || '#94a3b8'
   const stageInfo = STAGE_TITLES[order.stage || ''] || { label: order.stage || 'В работе', color: 'default' }
@@ -326,23 +329,26 @@ export default function InteractiveNaryadModal({
                 opening={p.opening}
                 openingSide={p.opening_side}
                 colorRal={p.color_ral}
-                hasGlazing={p.has_glazing || (p.glass_width && p.glass_height)}
+                hasGlazing={drawingHasGlass}
                 glazingType={p.glazing_type}
                 glassWidth={p.glass_width}
                 glassHeight={p.glass_height}
                 extraHinges={p.extra_hinges}
-                ventGrilles={p.vent_grilles}
-                ventWidth={p.vent_width}
-                ventHeight={p.vent_height}
+                ventGrilles={isFramuga && (p.pp_variant === 'framuga_vent' || p.framuga_type === 'with_vent') ? 1 : p.vent_grilles}
+                ventWidth={p.vent_width_mm ?? p.vent_width}
+                ventHeight={p.vent_height_mm ?? p.vent_height}
                 ventPosBottom={p.vent_pos_bottom}
                 ventAnchor={p.vent_anchor}
                 bumper={p.bumper}
                 isFramuga={isFramuga}
                 framugaType={p.framuga_type}
-                framugaHeight={p.framuga_height}
+                framugaHeight={p.framuga_height_mm ?? p.framuga_height}
+                framugaGlassWidth={p.framuga_glass_width_mm}
+                framugaGlassHeight={p.framuga_glass_height_mm}
                 withNalichnik={p.with_nalichnik}
                 hasNizhnik={p.has_nizhnik}
                 showSectionSelector={false}
+                displayScale={1.75}
               />
 
               {/* Крупные бейджи: Количество и Серийные шильды */}
@@ -432,28 +438,28 @@ export default function InteractiveNaryadModal({
                   <Descriptions.Item label="Проём (габарит рамы)">
                     <b style={{ fontSize: 15, color: '#0f172a' }}>{currentItem.width} × {currentItem.height} мм</b>
                   </Descriptions.Item>
-                  <Descriptions.Item label="Рабочая створка">
+                  {!isFramuga && <Descriptions.Item label="Рабочая створка">
                     <b style={{ color: '#2563eb' }}>{workLeafW} × {leafH} мм</b>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="Вторая створка">
+                  </Descriptions.Item>}
+                  {!isFramuga && <Descriptions.Item label="Вторая створка">
                     {isDouble ? <b>{secLeafW} × {leafH} мм</b> : <span style={{ color: '#94a3b8' }}>—</span>}
-                  </Descriptions.Item>
+                  </Descriptions.Item>}
                   <Descriptions.Item label="Металл короба">
                     <b>{p.box_metal_thickness || '1.4'} мм</b> (гнутый профиль)
                   </Descriptions.Item>
                   <Descriptions.Item label="Металл полотна">
                     <b>{p.leaf_metal_thickness || '1.2'} мм</b> (х/к сталь)
                   </Descriptions.Item>
-                  <Descriptions.Item label="Открывание">
+                  {!isFramuga && <Descriptions.Item label="Открывание">
                     <Tag color="blue">{p.opening_side === 'right' ? 'Правое' : 'Левое'}</Tag>
                     <Tag>{p.opening === 'inner' ? 'Внутрь' : 'Наружу'}</Tag>
-                  </Descriptions.Item>
+                  </Descriptions.Item>}
                   <Descriptions.Item label="Наличник">
                     {p.with_nalichnik !== false ? 'С наличником (вылет 50 мм)' : 'Без наличника (в проём)'}
                   </Descriptions.Item>
-                  <Descriptions.Item label="Порог">
+                  {!isFramuga && <Descriptions.Item label="Порог">
                     {p.has_nizhnik ? 'Стандартный профильный' : (p.drop_threshold ? 'Выпадающий порог' : 'Без порога')}
-                  </Descriptions.Item>
+                  </Descriptions.Item>}
                   <Descriptions.Item label="Анкерные отверстия">
                     {p.anchor_caps || '3 на стойку с заглушками'}
                   </Descriptions.Item>
@@ -493,7 +499,6 @@ export default function InteractiveNaryadModal({
 
                   <Descriptions size="small" bordered column={2} style={{ flex: 1, minWidth: 260 }}>
                     <Descriptions.Item label="Коробка">В цвет полотна (RAL {p.color_ral || '7035'})</Descriptions.Item>
-                    <Descriptions.Item label="Подготовка">Обезжиривание + фосфатирование</Descriptions.Item>
                   </Descriptions>
                 </div>
               </Card>

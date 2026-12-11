@@ -69,8 +69,10 @@ function hasAnyFirePermission(permissions: string[], user: User | null = getCurr
   return permissions.some((permission) => hasFirePermission(permission, user))
 }
 
-function FirePermissionGate({ permission, children }: { permission: string; children: React.ReactNode }) {
-  if (!hasFirePermission(permission)) {
+const quickLabelPermissions = ['calculator.pp.view', 'production.manage']
+
+function FirePermissionGate({ permission, children }: { permission: string | string[]; children: React.ReactNode }) {
+  if (!hasAnyFirePermission(Array.isArray(permission) ? permission : [permission])) {
     return <ProtectedLayout><div style={{ maxWidth: 680, margin: '10vh auto', padding: 24 }}><Alert type="warning" showIcon message="Нет доступа к разделу" description="Для этого раздела нет разрешения в вашей роли компании. Если доступ нужен для работы, обратитесь к системному администратору." /></div></ProtectedLayout>
   }
   return <ProtectedLayout>{children}</ProtectedLayout>
@@ -83,9 +85,10 @@ function EntrancePermissionGate({ permission, children }: { permission: string; 
   return <ProtectedLayout>{children}</ProtectedLayout>
 }
 
-function ProtectedLayout({ children }: { children: React.ReactNode }) {
+function ProtectedLayout({ children, verifyAssemblyAccess = false }: { children: React.ReactNode; verifyAssemblyAccess?: boolean }) {
   const location = useLocation()
   const [currentUser, setCurrentUser] = useState<User | null>(getCurrentUser())
+  const [accessCheck, setAccessCheck] = useState<'pending' | 'ready' | 'failed'>('pending')
   const [publicUsers, setPublicUsers] = useState<User[]>([])
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [desktopSidebarVisible, setDesktopSidebarVisible] = useState(() => localStorage.getItem('calc_sidebar_hidden') !== '1')
@@ -93,12 +96,16 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!isAuthed()) return
     authApi
-      .getMe()
+      .getMe(verifyAssemblyAccess ? 5000 : undefined)
       .then((u) => {
         setCurrentUser(u)
         localStorage.setItem('calc_dev_user', JSON.stringify(u))
+        setAccessCheck('ready')
       })
-      .catch((e) => console.error(e))
+      .catch((e) => {
+        console.error(e)
+        setAccessCheck(verifyAssemblyAccess && !e.response && hasFirePermission('labels.assembly') ? 'ready' : 'failed')
+      })
 
     // Список сотрудников доступен только системному администратору.
     if (getCurrentUser()?.platform_admin) {
@@ -114,6 +121,16 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   }, [location.pathname])
 
   if (!isAuthed()) return <Navigate to="/login" replace />
+
+  let content = children
+  if (verifyAssemblyAccess) {
+    if (accessCheck === 'pending') content = pageLoader
+    else if (accessCheck === 'failed') {
+      content = <Alert type="error" showIcon message="Не удалось проверить доступ к терминалу" action={<Button onClick={() => window.location.reload()}>Повторить</Button>} />
+    } else if (!hasFirePermission('labels.assembly', currentUser)) {
+      content = <Alert type="warning" showIcon message="Нет доступа к терминалу сборщика" description="Нужно разрешение «Сборка (терминал печати этикеток)» в компании «Противопожарные двери»." />
+    }
+  }
 
   if (Array.isArray(currentUser?.companies) && currentUser.companies.length === 0 && !currentUser.platform_admin) {
     return (
@@ -161,12 +178,14 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
   if (hasFirePermission('production.view', currentUser)) productionItems.push({ path: '/door-scheme', label: 'Схема полотна', icon: <EditOutlined /> })
   if (hasFirePermission('labels.assembly', currentUser)) productionItems.push({ path: '/assembly', label: 'Сборка (этикетки)', icon: <TagOutlined /> })
   if (hasFirePermission('calculator.pp.view', currentUser)) calculatorItems.push({ path: '/calculator', label: 'Противопожарные двери', icon: <FireOutlined /> })
-  if (hasFirePermission('calculator.pp.view', currentUser)) calculatorItems.push({ path: '/quick-labels', label: 'Быстрые этикетки', icon: <TagOutlined /> })
+  if (hasAnyFirePermission(quickLabelPermissions, currentUser)) calculatorItems.push({ path: '/quick-labels', label: 'Быстрые этикетки', icon: <TagOutlined /> })
   if (hasEntrancePermission('calculator.entrance.view', currentUser)) calculatorItems.push({ path: '/calculator/entrance', label: 'Входные и межкомнатные', icon: <CalculatorOutlined /> })
   if (hasFirePermission('settings.view', currentUser) && hasFirePermission('calculator.pp.view', currentUser)) documentItems.push({ path: '/naryad', label: 'Макеты и документы', icon: <FileExcelOutlined /> })
   if (hasFirePermission('analytics.view', currentUser)) analyticsItems.push({ path: '/analytics', label: 'Аналитика', icon: <AppstoreOutlined /> })
   if (currentUser?.platform_admin) {
     settingsItems.push({ path: '/admin', label: 'Настройки и прайсы', icon: <SettingOutlined /> })
+  } else if (hasFirePermission('settings.edit', currentUser)) {
+    settingsItems.push({ path: '/admin', label: 'Общие настройки', icon: <SettingOutlined /> })
   } else if (canEditPrices) {
     settingsItems.push({ path: '/admin', label: 'Прайс-лист', icon: <DollarOutlined /> })
   }
@@ -260,6 +279,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
             {navigationIsOpen ? 'Скрыть меню' : 'Показать меню'}
           </Button>
           <div className="app-header-page-title">{activeNavItem?.label || 'Рабочий раздел'}</div>
+          {verifyAssemblyAccess && <div id="assembly-header-status" />}
         </div>
 
         <div className="app-header-actions">
@@ -312,7 +332,7 @@ function ProtectedLayout({ children }: { children: React.ReactNode }) {
           <div className="app-company-context">{activeCompanyLabel}</div>
           <nav className="app-sidebar-nav" aria-label="Основная навигация">{renderNavigation(mobileNavOpen)}</nav>
         </aside>
-        <main className="app-main-content"><Suspense fallback={pageLoader}>{children}</Suspense></main>
+        <main className="app-main-content"><Suspense fallback={pageLoader}>{content}</Suspense></main>
       </div>
     </div>
   )
@@ -323,7 +343,10 @@ export default function App() {
   useLocation()
   const currentUser = getCurrentUser()
   const canEditPrices = currentUser?.platform_admin || hasFirePermission('prices.edit', currentUser)
-  const defaultPath = currentUser?.platform_admin && !getFireAccess(currentUser) && !hasEntrancePermission('calculator.entrance.view', currentUser)
+  const fireRole = getFireAccess(currentUser)?.role ?? currentUser?.role
+  const defaultPath = fireRole === 'assembler' && hasFirePermission('labels.assembly', currentUser)
+    ? '/assembly'
+    : currentUser?.platform_admin && !getFireAccess(currentUser) && !hasEntrancePermission('calculator.entrance.view', currentUser)
     ? '/company-access'
     : hasFirePermission('orders.view', currentUser) ? '/orders'
       : hasFirePermission('calculator.pp.view', currentUser) ? '/calculator'
@@ -342,15 +365,15 @@ export default function App() {
       <Route path="/production-monitor" element={<FirePermissionGate permission="orders.view"><Suspense fallback={pageLoader}><ProductionMonitorPage /></Suspense></FirePermissionGate>} />
       <Route path="/planning" element={<FirePermissionGate permission="orders.view"><Suspense fallback={pageLoader}><ProductionPlanningPage /></Suspense></FirePermissionGate>} />
       <Route path="/calculator" element={<FirePermissionGate permission="calculator.pp.view"><PPCalculatorPage /></FirePermissionGate>} />
-      <Route path="/quick-labels" element={<FirePermissionGate permission="calculator.pp.view"><QuickLabelsPage /></FirePermissionGate>} />
-      <Route path="/assembly" element={<FirePermissionGate permission="labels.assembly"><AssemblyTerminalPage /></FirePermissionGate>} />
+      <Route path="/quick-labels" element={<FirePermissionGate permission={quickLabelPermissions}><QuickLabelsPage /></FirePermissionGate>} />
+      <Route path="/assembly" element={<ProtectedLayout verifyAssemblyAccess><AssemblyTerminalPage /></ProtectedLayout>} />
       <Route path="/calculator/entrance" element={<EntrancePermissionGate permission="calculator.entrance.view"><EntranceCalculatorPage /></EntrancePermissionGate>} />
       <Route path="/steklo" element={hasAnyFirePermission(['glass.request', 'production.view', 'history.view', 'settings.view'], currentUser) ? <ProtectedLayout><StekloPage /></ProtectedLayout> : <ProtectedLayout><Alert type="warning" showIcon message="Нет доступа к разделу" /></ProtectedLayout>} />
       <Route
         path="/admin"
         element={
           <ProtectedLayout>
-            {currentUser?.platform_admin || canEditPrices ? <AdminPage /> : <Navigate to={defaultPath} replace />}
+            {canEditPrices || hasFirePermission('settings.edit', currentUser) ? <AdminPage /> : <Navigate to={defaultPath} replace />}
           </ProtectedLayout>
         }
       />

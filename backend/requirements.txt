@@ -11,3 +11,4 @@ pandas
 requests
 xlrd
 qrcode
+reportlab

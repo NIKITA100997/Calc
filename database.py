@@ -1,4 +1,5 @@
 import sqlite3
+import hashlib
 import json
 import bcrypt
 from datetime import datetime
@@ -802,6 +803,16 @@ def init_db():
             )
         ''')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_label_batch_items_scan_code ON label_batch_items(scan_code)')
+        batch_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(label_batches)')}
+        if 'order_id' not in batch_columns:
+            cursor.execute('ALTER TABLE label_batches ADD COLUMN order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL')
+        if 'packing_order_signature' not in batch_columns:
+            cursor.execute('ALTER TABLE label_batches ADD COLUMN packing_order_signature TEXT')
+        label_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(label_batch_items)')}
+        if 'packed_at' not in label_columns:
+            cursor.execute('ALTER TABLE label_batch_items ADD COLUMN packed_at TEXT')
+        if 'packed_by' not in label_columns:
+            cursor.execute('ALTER TABLE label_batch_items ADD COLUMN packed_by INTEGER REFERENCES users(id)')
 
         # Additive company ownership for business rows. The default deliberately
         # keeps legacy Streamlit writes in the existing fire-door workspace.
@@ -3631,7 +3642,7 @@ def get_unassigned_production_items():
             JOIN orders o ON o.id = oi.order_id
             JOIN clients c ON c.id = o.client_id
             WHERE o.company_code = 'fire_doors'
-              AND o.stage IN ('in_production', 'approved', 'ready')
+              AND o.stage IN ('in_production', 'approved')
               AND o.archived_at IS NULL
             ORDER BY o.id DESC, oi.item_number ASC
         ''')
@@ -3777,14 +3788,114 @@ def delete_production_schedule_batch(schedule_id: int):
 # ============================================================================
 # СБОРОЧНЫЕ ПАРТИИ ЭТИКЕТОК (ПОШТУЧНАЯ ПЕЧАТЬ И QR-ЛИСТЫ)
 # ============================================================================
-def create_label_batch(invoice_num: str, labels_fields: list, orientation: str = 'horizontal', source_filename: str = '', user_id: int = None):
+def _packing_order_items(conn, order_id):
+    return conn.execute('''
+        SELECT id, item_number, door_description, client_marking, width, height, panels, quantity, params_json
+        FROM order_items WHERE order_id = ? AND company_code = ? ORDER BY item_number, id
+    ''', (order_id, FIRE_COMPANY_CODE)).fetchall()
+
+
+def _packing_order_signature(items):
+    payload = json.dumps([dict(item) for item in items], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def _create_order_from_label_specification(conn, invoice_num, user_id, specification):
+    client_name = specification['client_name']
+    clients = conn.execute('''
+        SELECT id FROM clients WHERE company_code = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+    ''', (FIRE_COMPANY_CODE, client_name)).fetchall()
+    if len(clients) > 1:
+        raise ValueError('Найдено несколько клиентов с таким названием. Уточните клиента в заказе вручную.')
+    client_id = clients[0]['id'] if clients else conn.execute(
+        'INSERT INTO clients (name, company_code) VALUES (?, ?)', (client_name, FIRE_COMPANY_CODE)
+    ).lastrowid
+    order_id = conn.execute('''
+        INSERT INTO orders (client_id, title, notes, stage, created_by, assigned_to, invoice_num, company_code,
+                            launch_date, ready_date, ship_date, starting_shield_num)
+        VALUES (?, ?, ?, 'in_production', ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (client_id, f'Спецификация № {invoice_num}', 'Импорт производственной спецификации. Цены не рассчитаны.',
+          user_id, user_id, invoice_num, FIRE_COMPANY_CODE, *specification['dates'])).lastrowid
+    for number, item in enumerate(specification['items'], start=1):
+        conn.execute('''
+            INSERT INTO order_items (order_id, item_number, door_description, client_marking, width,
+                                    height, panels, quantity, params_json, company_code)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (order_id, number, item['title'], item['marking'], item['width'], item['height'], item['panels'],
+              item['quantity'], json.dumps(item['params'], ensure_ascii=False), FIRE_COMPANY_CODE))
+    conn.execute('''
+        INSERT INTO order_stage_history (order_id, stage, changed_by, company_code)
+        VALUES (?, 'in_production', ?, ?)
+    ''', (order_id, user_id, FIRE_COMPANY_CODE))
+    return order_id
+
+
+def create_label_batch(invoice_num: str, labels_fields: list, orientation: str = 'horizontal', source_filename: str = '', user_id: int = None, link_production_order: bool = False, validate_launch=None, verify_packing=None, create_specification_order=None, selected_order_id: int = None):
     """Создаёт сборочную партию этикеток из распознанной спецификации."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        production_order_id = None
+        packing_signature = None
+        start_production = False
+        if link_production_order:
+            cursor.execute('BEGIN IMMEDIATE')
+            orders = cursor.execute('''
+                SELECT o.*, COALESCE(NULLIF(o.client_name, ''), c.name, 'Без клиента') AS client_display_name
+                FROM orders o
+                LEFT JOIN clients c ON c.id = o.client_id AND c.company_code = o.company_code
+                WHERE LOWER(TRIM(o.invoice_num)) = LOWER(TRIM(?)) AND o.company_code = ? AND o.archived_at IS NULL
+            ''', (invoice_num, FIRE_COMPANY_CODE)).fetchall()
+            if selected_order_id is not None:
+                orders = [row for row in orders if row['id'] == selected_order_id]
+                if not orders:
+                    raise ValueError('Выбранный заказ не найден среди действующих заказов с этим номером счёта.')
+            if not orders and create_specification_order:
+                if conn.execute('''
+                    SELECT 1 FROM orders WHERE company_code = ? AND LOWER(TRIM(invoice_num)) = LOWER(TRIM(?))
+                ''', (FIRE_COMPANY_CODE, invoice_num)).fetchone():
+                    raise ValueError('Счёт уже есть у архивного заказа. Проверьте этот заказ перед повторной передачей.')
+                production_order_id = _create_order_from_label_specification(
+                    conn, invoice_num, user_id, create_specification_order()
+                )
+                orders = cursor.execute('SELECT * FROM orders WHERE id = ?', (production_order_id,)).fetchall()
+                packing_signature = _packing_order_signature(_packing_order_items(conn, production_order_id))
+            if not orders:
+                raise ValueError(
+                    f'Счёт № {invoice_num}: действующий заказ не найден. '
+                    'Укажите клиента, если нужно создать новый заказ по спецификации.'
+                )
+            if len(orders) > 1:
+                raise ValueError(
+                    f'Счёт № {invoice_num}: найдено несколько действующих заказов ({len(orders)}). '
+                    f'Выберите номер карточки из списка: {", ".join(str(row["id"]) for row in orders)}.'
+                )
+            order = orders[0]
+            start_production = order['stage'] == 'approved' and validate_launch is not None
+            if order['stage'] != 'in_production' and not start_production:
+                raise ValueError('Передать спецификацию можно для согласованного заказа или заказа в производстве.')
+            production_order_id = order['id']
+            items = cursor.execute('''
+                SELECT * FROM order_items WHERE order_id = ? AND company_code = ? ORDER BY item_number, id
+            ''', (production_order_id, FIRE_COMPANY_CODE)).fetchall()
+            qty = sum(item['quantity'] for item in items)
+            if qty != len(labels_fields):
+                raise ValueError(f'В заказе {qty} дверей, а в комплекте {len(labels_fields)}. Проверьте спецификацию.')
+            if start_production:
+                production_dates = validate_launch(dict(order), items)
+            packing_items = _packing_order_items(conn, production_order_id)
+            if verify_packing and verify_packing(packing_items, labels_fields):
+                packing_signature = _packing_order_signature(packing_items)
         cursor.execute('''
-            INSERT INTO label_batches (invoice_num, source_filename, orientation, total_doors, printed_doors, created_by, company_code)
-            VALUES (?, ?, ?, ?, 0, ?, ?)
-        ''', (invoice_num, source_filename or None, orientation or 'horizontal', len(labels_fields), user_id, FIRE_COMPANY_CODE))
+            INSERT INTO label_batches (invoice_num, source_filename, orientation, total_doors, printed_doors, created_by, company_code, order_id, packing_order_signature)
+            SELECT ?, ?, ?, ?, 0, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM label_batches
+                WHERE company_code = ? AND (LOWER(TRIM(invoice_num)) = LOWER(TRIM(?)) OR order_id = ?)
+            )
+        ''', (invoice_num, source_filename or None, orientation or 'horizontal', len(labels_fields),
+              user_id, FIRE_COMPANY_CODE, production_order_id, packing_signature, FIRE_COMPANY_CODE, invoice_num, production_order_id))
+        if cursor.rowcount != 1:
+            return None
         batch_id = cursor.lastrowid
         for idx, fields in enumerate(labels_fields, start=1):
             scan_code = f"LBL-{batch_id}-{idx}"
@@ -3793,6 +3904,16 @@ def create_label_batch(invoice_num: str, labels_fields: list, orientation: str =
                 INSERT INTO label_batch_items (batch_id, seq_num, scan_code, door_num, fields_json, printed_count)
                 VALUES (?, ?, ?, ?, ?, 0)
             ''', (batch_id, idx, scan_code, door_num, json.dumps(fields, ensure_ascii=False)))
+        if start_production:
+            cursor.execute("""
+                UPDATE orders SET stage = 'in_production', launch_date = ?, ready_date = ?,
+                                  ship_date = ?, starting_shield_num = ?
+                WHERE id = ? AND company_code = ?
+            """, (*production_dates, production_order_id, FIRE_COMPANY_CODE))
+            cursor.execute("""
+                INSERT INTO order_stage_history (order_id, stage, changed_by, company_code)
+                VALUES (?, 'in_production', ?, ?)
+            """, (production_order_id, user_id, FIRE_COMPANY_CODE))
         conn.commit()
         return batch_id
 
@@ -3812,14 +3933,33 @@ def get_label_batches(limit: int = 50):
         return [dict(row) for row in cursor.fetchall()]
 
 
+def get_offline_label_batches():
+    with get_db_connection() as conn:
+        entries = conn.execute('''
+            SELECT b.id, b.invoice_num, b.orientation, b.total_doors, b.printed_doors
+            FROM label_batches b
+            LEFT JOIN orders o ON o.id = b.order_id
+            WHERE b.company_code = ?
+              AND (b.order_id IS NULL OR (
+                  o.stage NOT IN ('shipped', 'cancelled') AND o.archived_at IS NULL
+              ))
+              AND EXISTS (
+                  SELECT 1 FROM label_batch_items i WHERE i.batch_id = b.id AND i.packed_at IS NULL
+              )
+            ORDER BY b.id DESC
+        ''', (FIRE_COMPANY_CODE,)).fetchall()
+        return [dict(row) for row in entries]
+
+
 def get_label_batch_detail(batch_id: int):
     """Возвращает партию этикеток и все её двери."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            SELECT b.*, u.full_name as created_by_name
+            SELECT b.*, u.full_name as created_by_name, o.stage AS order_stage
             FROM label_batches b
             LEFT JOIN users u ON b.created_by = u.id
+            LEFT JOIN orders o ON o.id = b.order_id AND o.company_code = b.company_code
             WHERE b.id = ? AND b.company_code = ?
         ''', (batch_id, FIRE_COMPANY_CODE))
         batch_row = cursor.fetchone()
@@ -3881,22 +4021,54 @@ def get_label_batch_item_by_id(item_id: int):
         return d
 
 
-def mark_label_batch_item_printed(item_id: int, user_id: int = None):
+def assign_transom_label(batch_id: int, transom_id: int, door_id: int, is_transom) -> bool:
+    with get_db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("""
+            SELECT i.* FROM label_batch_items i
+            JOIN label_batches b ON b.id = i.batch_id
+            WHERE i.batch_id = ? AND b.company_code = ? AND i.id IN (?, ?)
+        """, (batch_id, FIRE_COMPANY_CODE, transom_id, door_id)).fetchall()
+        items = {row["id"]: row for row in rows}
+        if len(items) != 2 or any(row["packed_at"] for row in rows):
+            return False
+        transom = json.loads(items[transom_id]["fields_json"])
+        door = json.loads(items[door_id]["fields_json"])
+        if not is_transom(transom) or is_transom(door):
+            return False
+        transom["door_num"] = items[door_id]["door_num"]
+        conn.execute("UPDATE label_batch_items SET door_num = ?, fields_json = ? WHERE id = ?",
+                     (transom["door_num"], json.dumps(transom, ensure_ascii=False), transom_id))
+        conn.commit()
+        return True
+
+
+def mark_label_batch_item_printed(item_id: int, user_id: int = None, allow_duplicate: bool = True, related_ids: tuple[int, ...] = (), before_commit=None):
     """Увеличивает счётчик печати двери и обновляет printed_doors у партии."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('SELECT batch_id FROM label_batch_items WHERE id = ?', (item_id,))
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute('SELECT batch_id, printed_count FROM label_batch_items WHERE id = ?', (item_id,))
         row = cursor.fetchone()
         if not row:
             return None
         batch_id = row['batch_id']
-        cursor.execute('''
+        ids = (item_id, *related_ids)
+        if not allow_duplicate and row["printed_count"]:
+            return None
+        placeholders = ", ".join("?" for _ in ids)
+        cursor.execute(f"""
             UPDATE label_batch_items
             SET printed_count = printed_count + 1,
                 last_printed_at = CURRENT_TIMESTAMP,
-                last_printed_by = ?
-            WHERE id = ?
-        ''', (user_id, item_id))
+                last_printed_by = ?,
+                packed_by = CASE WHEN packed_at IS NULL THEN ? ELSE packed_by END,
+                packed_at = COALESCE(packed_at, CURRENT_TIMESTAMP)
+            WHERE batch_id = ? AND id IN ({placeholders})
+        """, (user_id, user_id, batch_id, *ids))
+        if cursor.rowcount != len(ids):
+            conn.rollback()
+            return None
         cursor.execute('''
             UPDATE label_batches
             SET printed_doors = (
@@ -3905,18 +4077,90 @@ def mark_label_batch_item_printed(item_id: int, user_id: int = None):
             )
             WHERE id = ?
         ''', (batch_id, batch_id))
+        if before_commit is not None:
+            before_commit()
+        _complete_verified_packing(conn, batch_id, user_id)
         conn.commit()
     return get_label_batch_item_by_id(item_id)
+
+
+def get_order_packing_progress(order_id: int):
+    with get_db_connection() as conn:
+        row = conn.execute('''
+            SELECT b.total_doors, COUNT(i.packed_at) AS packed_doors
+            FROM label_batches b
+            LEFT JOIN label_batch_items i ON i.batch_id = b.id
+            WHERE b.order_id = ? AND b.company_code = ?
+            GROUP BY b.id
+        ''', (order_id, FIRE_COMPANY_CODE)).fetchone()
+        return dict(row) if row else None
+
+
+def confirm_label_item_packed(item_id: int, batch_id: int, user_id: int, related_ids: tuple[int, ...] = ()):
+    """Record physical packing once, independently of label printing."""
+    with get_db_connection() as conn:
+        ids = (item_id, *related_ids)
+        placeholders = ", ".join("?" for _ in ids)
+        cursor = conn.execute(f"""
+            UPDATE label_batch_items
+            SET packed_at = COALESCE(packed_at, CURRENT_TIMESTAMP),
+                packed_by = CASE WHEN packed_at IS NULL THEN ? ELSE packed_by END
+            WHERE id IN ({placeholders}) AND batch_id = ? AND printed_count > 0
+              AND EXISTS (SELECT 1 FROM label_batches WHERE id = ? AND company_code = ?)
+        """, (user_id, *ids, batch_id, batch_id, FIRE_COMPANY_CODE))
+        if cursor.rowcount != len(ids):
+            conn.rollback()
+            return None
+        _complete_verified_packing(conn, batch_id, user_id)
+        conn.commit()
+    return get_label_batch_detail(batch_id)
+
+
+def _complete_verified_packing(conn, batch_id, user_id):
+    batch = conn.execute('''
+        SELECT b.order_id, b.packing_order_signature
+        FROM label_batches b JOIN orders o ON o.id = b.order_id
+        WHERE b.id = ? AND b.company_code = ? AND o.company_code = b.company_code
+          AND o.stage = 'in_production' AND o.archived_at IS NULL
+          AND LOWER(TRIM(o.invoice_num)) = LOWER(TRIM(b.invoice_num))
+          AND b.packing_order_signature IS NOT NULL AND b.total_doors > 0
+          AND b.total_doors = (SELECT COUNT(*) FROM label_batch_items
+                               WHERE batch_id = b.id AND packed_at IS NOT NULL)
+    ''', (batch_id, FIRE_COMPANY_CODE)).fetchone()
+    if not batch:
+        return
+    order_id = batch['order_id']
+    if _packing_order_signature(_packing_order_items(conn, order_id)) != batch['packing_order_signature']:
+        return
+    cursor = conn.execute("""
+        UPDATE orders SET stage = 'ready' WHERE id = ? AND company_code = ? AND stage = 'in_production'
+    """, (order_id, FIRE_COMPANY_CODE))
+    if cursor.rowcount:
+        conn.execute("""
+            INSERT INTO order_stage_history (order_id, stage, changed_by, company_code)
+            VALUES (?, 'ready', ?, ?)
+        """, (order_id, user_id, FIRE_COMPANY_CODE))
 
 
 def delete_label_batch(batch_id: int):
     """Удаляет сборочную партию этикеток."""
     with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute('DELETE FROM label_batch_items WHERE batch_id = ?', (batch_id,))
-        cursor.execute('DELETE FROM label_batches WHERE id = ? AND company_code = ?', (batch_id, FIRE_COMPANY_CODE))
+        conn.execute('BEGIN IMMEDIATE')
+        cursor = conn.execute(
+            'SELECT id FROM label_batches WHERE id = ? AND company_code = ?',
+            (batch_id, FIRE_COMPANY_CODE),
+        )
+        if cursor.fetchone() is None:
+            return False
+        if conn.execute(
+            'SELECT 1 FROM label_batch_items WHERE batch_id = ? AND packed_at IS NOT NULL LIMIT 1',
+            (batch_id,),
+        ).fetchone():
+            raise ValueError('Комплект с подтверждённой упаковкой нельзя удалить')
+        conn.execute('DELETE FROM label_batch_items WHERE batch_id = ?', (batch_id,))
+        conn.execute('DELETE FROM label_batches WHERE id = ? AND company_code = ?', (batch_id, FIRE_COMPANY_CODE))
         conn.commit()
-        return cursor.rowcount > 0
+        return True
 
 
 if __name__ == "__main__":

@@ -61,6 +61,8 @@ interface MonitorOrder {
   client_name: string
   items: MonitorOrderItem[]
   total_doors: number
+  packing_total?: number | null
+  packed_doors?: number
 }
 
 const STAGE_CONFIG: Record<string, { label: string; color: string; nextLabel?: string; nextStage?: string }> = {
@@ -364,6 +366,11 @@ export default function ProductionMonitorPage() {
                     <Tag color={stageCfg.color} style={{ fontSize: 12, fontWeight: 700, padding: '2px 8px' }}>
                       {stageCfg.label}
                     </Tag>
+                    {order.packing_total != null && (
+                      <Tag color={order.packed_doors === order.packing_total ? 'green' : 'blue'}>
+                        Упаковано {order.packed_doors || 0} из {order.packing_total}
+                      </Tag>
+                    )}
                   </div>
 
                   {/* Даты и Сроки */}

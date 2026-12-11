@@ -491,8 +491,8 @@ export const stekloApi = {
 }
 
 export const authApi = {
-  getMe: async () => {
-    const { data } = await api.get<User>('/api/auth/me')
+  getMe: async (timeout?: number) => {
+    const { data } = await api.get<User>('/api/auth/me', { timeout })
     return data
   },
   getUsers: async () => {

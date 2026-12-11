@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Alert,
   Button,
   Card,
-  Col,
+  Collapse,
+  ConfigProvider,
   Empty,
   Input,
-  Progress,
   Radio,
-  Row,
+  Select,
   Space,
   Spin,
-  Table,
   Tag,
   Typography,
   message,
+  theme,
 } from 'antd'
 import {
   CameraOutlined,
@@ -26,6 +27,29 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
+import './AssemblyTerminalPage.css'
+import { assemblyOfflineStore, assemblyPrintFormat, offlineLabelKey, readOfflineBatch, syncAssemblyOffline, updateOfflineBatch, type AssemblySyncConflict } from '../assemblyOffline'
+
+const labelGroup = (item: any, detail: any) =>
+  (item.assembly_group_ids ?? [item.id]).map((id: number) =>
+    detail.items.find((entry: any) => entry.id === id),
+  ).filter(Boolean) as any[]
+
+const assemblyTheme = {
+  algorithm: theme.darkAlgorithm,
+  token: {
+    colorBgBase: '#111a24',
+    colorBgContainer: '#243344',
+    colorBgElevated: '#26394a',
+    colorText: '#e5edf4',
+    colorTextSecondary: '#b1c3d2',
+    colorBorder: '#53697e',
+    colorPrimary: '#246c90',
+    colorSuccess: '#70d3a0',
+    colorWarning: '#edbc68',
+    colorError: '#ff9494',
+  },
+}
 import QrCameraScannerModal from '../components/QrCameraScannerModal'
 
 function normalizeScanCode(raw: string): string {
@@ -52,24 +76,30 @@ export default function AssemblyTerminalPage() {
 
   const [batches, setBatches] = useState<any[]>([])
   const [loadingBatches, setLoadingBatches] = useState(false)
+  const [offline, setOffline] = useState(false)
+  const [syncState, setSyncState] = useState<'updating' | 'saved' | 'paused' | 'waiting' | null>(null)
+  const [syncConflicts, setSyncConflicts] = useState<AssemblySyncConflict[]>([])
   const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null)
+  const selectedBatchIdRef = useRef<number | null>(null)
   const [selectedBatchDetail, setSelectedBatchDetail] = useState<any | null>(null)
   const [loadingBatchDetail, setLoadingBatchDetail] = useState(false)
 
   const [invoiceSearch, setInvoiceSearch] = useState('')
-  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | 'active' | 'done'>('all')
   const [doorSearch, setDoorSearch] = useState('')
   const [printing, setPrinting] = useState(false)
-
-  const [lastPrintedInfo, setLastPrintedInfo] = useState<{ item: any; imageUrl: string } | null>(null)
-  const [duplicateWarningItem, setDuplicateWarningItem] = useState<any | null>(null)
+  const [networkPrinter, setNetworkPrinter] = useState<{ configured: boolean } | null>(null)
+  const [directPrint, setDirectPrint] = useState(false)
+  const [lastPrintedInfo, setLastPrintedInfo] = useState<{ item: any; direct?: boolean } | null>(null)
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'warning'; text: string } | null>(null)
+  const detailRequestRef = useRef(0)
+  const scanSeenRef = useRef({ code: '', at: 0 })
 
   const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false)
   const [scannerListenMode, setScannerListenMode] = useState(false)
   const [serialConnected, setSerialConnected] = useState(false)
+  const [connectingScanner, setConnectingScanner] = useState(false)
   const [sheetCodeType, setSheetCodeType] = useState<'qr' | 'barcode'>('barcode')
 
-  const doorSearchInputRef = useRef<any>(null)
   const scanningRef = useRef(false)
   const scanBufferRef = useRef<{ value: string; lastTs: number }>({ value: '', lastTs: 0 })
   const handleScanPrintRef = useRef<(code?: string) => void>(() => {})
@@ -82,7 +112,37 @@ export default function AssemblyTerminalPage() {
     navigator.maxTouchPoints > 0 ||
     /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent)
 
-  const printLabelImageOnGodex = (imageDataUrl: string, labelOrientation: string) => {
+  const printLabelPdf = (pdf: Blob) => new Promise<void>((resolve, reject) => {
+    const url = URL.createObjectURL(pdf)
+    const frame = document.createElement('iframe')
+    frame.title = 'Печать этикетки'
+    Object.assign(frame.style, { position: 'fixed', bottom: '0', right: '0', width: '0', height: '0', border: '0' })
+    const cleanup = () => {
+      frame.remove()
+      URL.revokeObjectURL(url)
+    }
+    const timeout = window.setTimeout(() => {
+      cleanup()
+      reject(new Error('PDF этикетки не загрузился'))
+    }, 10000)
+    frame.onload = () => {
+      window.clearTimeout(timeout)
+      try {
+        if (!frame.contentWindow) throw new Error('Окно печати недоступно')
+        frame.contentWindow.focus()
+        frame.contentWindow.print()
+        window.setTimeout(cleanup, 120000)
+        resolve()
+      } catch (error) {
+        cleanup()
+        reject(error)
+      }
+    }
+    frame.src = url
+    document.body.appendChild(frame)
+  })
+
+  const printLabelImageOnGodex = async (imageDataUrls: string[], labelOrientation: string) => {
     const isHoriz = labelOrientation !== 'vertical'
     const wMm = isHoriz ? 100 : 80
     const hMm = isHoriz ? 80 : 100
@@ -96,23 +156,37 @@ export default function AssemblyTerminalPage() {
       #godex-print-root { display: none; }
       @media print {
         @page { size: ${wMm}mm ${hMm}mm; margin: 0; }
-        html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+        html, body {
+          display: block !important;
+          position: static !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          width: auto !important;
+          height: auto !important;
+          min-height: 0 !important;
+          overflow: visible !important;
+          background: #fff !important;
+        }
         body > *:not(#godex-print-root) { display: none !important; }
-        #godex-print-root {
-          display: flex !important;
+        #godex-print-root { display: block !important; }
+        .assembly-print-page {
+          display: flex;
           align-items: center;
           justify-content: center;
-          width: 100vw;
-          height: 100vh;
+          box-sizing: border-box;
+          width: 100%;
+          max-width: ${wMm - 0.5}mm;
+          height: ${hMm - 0.5}mm;
           margin: 0;
           padding: 0;
           background: #fff;
         }
+        .assembly-print-page + .assembly-print-page { break-before: page; }
         #godex-print-root img {
           max-width: 100%;
           max-height: 100%;
-          width: ${wMm}mm;
-          height: ${hMm}mm;
+          width: 100%;
+          height: 100%;
           object-fit: contain;
           display: block;
         }
@@ -120,50 +194,61 @@ export default function AssemblyTerminalPage() {
     `
     const root = document.createElement('div')
     root.id = 'godex-print-root'
-    const img = document.createElement('img')
-    img.src = imageDataUrl
-    root.appendChild(img)
+    const images = imageDataUrls.map((src) => {
+      const page = document.createElement('div')
+      page.className = 'assembly-print-page'
+      const img = document.createElement('img')
+      img.src = src
+      page.appendChild(img)
+      root.appendChild(page)
+      return img
+    })
 
     document.head.appendChild(style)
     document.body.appendChild(root)
 
-    const triggerPrint = () => {
-      window.setTimeout(() => {
-        window.print()
-        doorSearchInputRef.current?.focus?.()
-      }, 80)
-    }
-    if (!img.complete) {
-      img.onload = triggerPrint
-    } else {
-      triggerPrint()
-    }
+    await Promise.all(images.map((img) => img.decode()))
+    window.print()
   }
 
   const loadBatches = useCallback(async () => {
     setLoadingBatches(true)
     try {
-      const { data } = await api.get<any[]>('/api/labels/batches')
+      const { data } = await api.get<any[]>('/api/labels/batches', { timeout: 8000 })
       setBatches(data || [])
-      if (data?.length && !selectedBatchId) {
-        setSelectedBatchId(data[0].id)
-      }
+      setOffline(false)
     } catch (err: any) {
+      if (!err.response) {
+        const saved = await (await assemblyOfflineStore()?.read('index'))?.json()
+        setBatches(saved || [])
+        setOffline(true)
+        return
+      }
       messageApi.error(err?.response?.data?.detail || 'Не удалось загрузить список счетов')
     } finally {
       setLoadingBatches(false)
     }
-  }, [selectedBatchId, messageApi])
+  }, [messageApi])
 
   const loadBatchDetail = useCallback(async (batchId: number) => {
+    const request = ++detailRequestRef.current
     setLoadingBatchDetail(true)
     try {
-      const { data } = await api.get(`/api/labels/batches/${batchId}`)
-      setSelectedBatchDetail(data)
+      const { data } = await api.get(`/api/labels/batches/${batchId}`, { timeout: 8000 })
+      if (request === detailRequestRef.current) setSelectedBatchDetail(data)
+      void updateOfflineBatch(data).catch(() => {})
     } catch (err: any) {
-      messageApi.error(err?.response?.data?.detail || 'Не удалось загрузить двери счёта')
+      if (!err.response && request === detailRequestRef.current) {
+        const saved = await readOfflineBatch(batchId)
+        if (request === detailRequestRef.current) {
+          setSelectedBatchDetail(saved)
+          setOffline(true)
+        }
+        return
+      }
+      if (request === detailRequestRef.current) messageApi.error(err?.response?.data?.detail || 'Не удалось загрузить двери счёта')
     } finally {
-      setLoadingBatchDetail(false)
+      if (request === detailRequestRef.current) setLoadingBatchDetail(false)
     }
   }, [messageApi])
 
@@ -172,64 +257,187 @@ export default function AssemblyTerminalPage() {
   }, [loadBatches])
 
   useEffect(() => {
+    let active = true
+    const loadPrinter = () => {
+      void api.get('/api/labels/batches/network-printer', { timeout: 5000 }).then(({ data }) => {
+        if (active) setNetworkPrinter(data)
+      }).catch(() => {})
+    }
+    loadPrinter()
+    window.addEventListener('online', loadPrinter)
+    return () => {
+      active = false
+      window.removeEventListener('online', loadPrinter)
+    }
+  }, [])
+
+  useEffect(() => {
+    let stopped = false
+    let running = false
+    const refresh = async (prepareShell = false) => {
+      if (running || stopped || !navigator.onLine) return
+      running = true
+      setSyncState('updating')
+      try {
+        const conflicts = await syncAssemblyOffline(prepareShell)
+        if (!stopped) {
+          setSyncConflicts(conflicts)
+          setSyncState('saved')
+          void loadBatches()
+          if (selectedBatchIdRef.current !== null && !scanningRef.current) {
+            void loadBatchDetail(selectedBatchIdRef.current)
+          }
+        }
+      } catch (error: any) {
+        if (!stopped) setSyncState(error.response ? 'paused' : 'waiting')
+      } finally {
+        running = false
+      }
+    }
+    const reconnect = () => { void refresh(true) }
+    const timer = window.setInterval(() => void refresh(), 60000)
+    window.addEventListener('online', reconnect)
+    void refresh(true)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      window.removeEventListener('online', reconnect)
+    }
+  }, [loadBatches, loadBatchDetail])
+
+  useEffect(() => {
+    selectedBatchIdRef.current = selectedBatchId
     if (selectedBatchId) {
       void loadBatchDetail(selectedBatchId)
       setDoorSearch('')
-      window.setTimeout(() => doorSearchInputRef.current?.focus?.(), 80)
+      setFeedback(null)
     }
   }, [selectedBatchId, loadBatchDetail])
 
-  const handleScanPrint = async (codeOverride?: string, allowDuplicate: boolean = false) => {
-    const code = normalizeScanCode(codeOverride || '')
-    if (!code) return
+  const requestPrint = async (target: { code: string } | { item: any; repeat: boolean }) => {
+    if (scanningRef.current || !selectedBatchId) return
+    const byScan = 'code' in target
+    const code = byScan ? normalizeScanCode(target.code) : ''
+    if (byScan) {
+      if (!code) return
+      const now = Date.now()
+      if (scanSeenRef.current.code === code && now - scanSeenRef.current.at < 1500) return
+      scanSeenRef.current = { code, at: now }
+    } else if (target.item.batch_id !== selectedBatchId) {
+      return
+    }
+
+    const matchingDoor = byScan
+      ? selectedBatchDetail?.items?.find((item: any) => item.scan_code === code)
+      : target.item
+    if ((byScan || !target.repeat) && matchingDoor && assemblyOfflineStore()?.pending().some((event) =>
+      event.kind === 'print' && event.batchId === selectedBatchId && event.itemId === matchingDoor.id
+    )) {
+      setFeedback({ type: 'warning', text: 'Этикетка уже отправлялась с этого ноутбука. Для повтора выберите дверь вручную.' })
+      return
+    }
+
     scanningRef.current = true
     setPrinting(true)
+    setFeedback(null)
+    setLastPrintedInfo(null)
     try {
-      const { data } = await api.post('/api/labels/batches/scan-print', {
-        scan_code: code,
-        allow_duplicate: allowDuplicate,
-      })
+      if (!navigator.onLine) throw new Error('Offline')
+      const print_format = assemblyPrintFormat()
+      const { data } = byScan
+        ? await api.post('/api/labels/batches/scan-print', {
+            assembly: true,
+            direct_print: directPrint,
+            print_format,
+            scan_code: code,
+            expected_batch_id: selectedBatchId,
+            allow_duplicate: false,
+          }, { timeout: 8000 })
+        : await api.post('/api/labels/batches/items/' + target.item.id + '/print', {
+            assembly: true,
+            direct_print: directPrint,
+            print_format,
+            allow_duplicate: target.repeat,
+          }, { timeout: 8000 })
       if (data.already_printed) {
-        setDuplicateWarningItem(data.item)
-        messageApi.warning(`Дверь №${data.item?.door_num} (${data.item?.scan_code}) уже была напечатана!`)
+        setFeedback({ type: 'warning', text: 'Этикетка двери № ' + data.item.door_num + ' уже отправлялась. Для повторной печати выберите дверь вручную.' })
+        void loadBatchDetail(selectedBatchId)
         return
       }
-      setDuplicateWarningItem(null)
-      setLastPrintedInfo({ item: data.item, imageUrl: data.image_data_url })
       if (data.batch) {
-        setSelectedBatchId(data.batch.id)
+        detailRequestRef.current += 1
+        setLoadingBatchDetail(false)
         setSelectedBatchDetail(data.batch)
-        setBatches((prev) => prev.map((b) => (b.id === data.batch.id ? { ...b, printed_doors: data.batch.printed_doors } : b)))
+        void updateOfflineBatch(data.batch).catch(() => {})
+        setBatches((prev) => prev.map((batch) => batch.id === data.batch.id ? { ...batch, printed_doors: data.batch.printed_doors } : batch))
       }
-      printLabelImageOnGodex(data.image_data_url, data.item?.orientation || 'horizontal')
-      messageApi.success(`Печать этикетки: Дверь №${data.item?.door_num}`)
+      if (!data.sent_directly) {
+        if (data.pdf_data_url) {
+          await printLabelPdf(await (await fetch(data.pdf_data_url)).blob())
+        } else {
+          await printLabelImageOnGodex(data.image_data_urls ?? [data.image_data_url], data.item?.orientation || 'horizontal')
+        }
+      }
+      setLastPrintedInfo({ item: data.item, direct: data.sent_directly })
     } catch (err: any) {
-      messageApi.error(err?.response?.data?.detail || 'Код не найден')
+      if (directPrint) {
+        setFeedback({ type: 'error', text: err.response?.data?.detail ||
+          'Отправку на GoDEX подтвердить не удалось. Проверьте, вышли ли этикетки. Для печати без сети выберите «Через браузер».' })
+        return
+      }
+      if ((!navigator.onLine || (err.isAxiosError && !err.response)) && selectedBatchDetail?.id === selectedBatchId) {
+        try {
+          const store = assemblyOfflineStore()
+          const local = await readOfflineBatch(selectedBatchId)
+          const item = local?.items.find((entry: any) => byScan ? entry.scan_code === code : entry.id === target.item.id)
+          if (store && item) {
+            if (item.is_transom && (item.assembly_group_ids?.length ?? 0) < 2) {
+              throw new Error('Укажите дверь для фрамуги в сохранённом комплекте этикеток')
+            }
+            if (item.printed_count > 0 && (byScan || !target.repeat)) {
+              setFeedback({ type: 'warning', text: 'Этикетка уже отправлялась. Повторите печать вручную.' })
+              return
+            }
+            const group = labelGroup(item, local)
+            const [primary, ...transoms] = group
+            const format = assemblyPrintFormat()
+            const vector = format === 'pdf' && primary.pdf_revision && primary.assembly_group_ids
+              ? await store.read(offlineLabelKey(selectedBatchId, primary, 'pdf')) : null
+            if (vector) {
+              await printLabelPdf(await vector.blob())
+            } else {
+              const pages = [primary, ...(primary.is_transom ? [] : [primary]), ...transoms]
+              const cached = await Promise.all(pages.map((entry) =>
+                store.read(offlineLabelKey(selectedBatchId, entry, 'png'))))
+              if (cached.some((entry) => !entry)) {
+                throw new Error('Обновите офлайн-комплект при подключении к серверу')
+              }
+              const urls = await Promise.all(cached.map(async (entry) => URL.createObjectURL(await entry!.blob())))
+              try {
+                await printLabelImageOnGodex(urls, local.orientation || 'horizontal')
+              } finally {
+                window.setTimeout(() => urls.forEach((url) => URL.revokeObjectURL(url)), 120000)
+              }
+            }
+            for (const entry of group) {
+              store.enqueue({ batchId: selectedBatchId, itemId: entry.id, kind: 'print', invoice: local.invoice_num, door: primary.door_num })
+            }
+            setSelectedBatchDetail(await readOfflineBatch(selectedBatchId))
+            setLastPrintedInfo({ item: primary })
+            setOffline(true)
+            return
+          }
+          setFeedback({ type: 'error', text: 'Этикетка не сохранена на ноутбуке. Нужна связь с сервером.' })
+          return
+        } catch (error) {
+          setFeedback({ type: 'error', text: error instanceof Error ? error.message : 'Не удалось обработать этикетку в автономном режиме.' })
+          return
+        }
+      }
+      setFeedback({ type: 'error', text: err?.response?.data?.detail || 'Печать не запустилась. Проверьте принтер и статус двери.' })
     } finally {
+      setPrinting(false)
       scanningRef.current = false
-      setPrinting(false)
-    }
-  }
-
-  const handleSingleItemPrint = async (itemId: number, allowDuplicate: boolean = true) => {
-    setPrinting(true)
-    try {
-      const { data } = await api.post(`/api/labels/batches/items/${itemId}/print`, {
-        allow_duplicate: allowDuplicate,
-      })
-      setDuplicateWarningItem(null)
-      setLastPrintedInfo({ item: data.item, imageUrl: data.image_data_url })
-      if (data.batch) {
-        setSelectedBatchDetail(data.batch)
-        setBatches((prev) => prev.map((b) => (b.id === data.batch.id ? { ...b, printed_doors: data.batch.printed_doors } : b)))
-      }
-      printLabelImageOnGodex(data.image_data_url, data.item?.orientation || 'horizontal')
-      messageApi.success(`Отправлена на печать: Дверь №${data.item?.door_num}`)
-    } catch (err: any) {
-      messageApi.error(err?.response?.data?.detail || 'Не удалось напечатать этикетку')
-    } finally {
-      setPrinting(false)
-      window.setTimeout(() => doorSearchInputRef.current?.focus?.(), 100)
     }
   }
 
@@ -294,7 +502,7 @@ export default function AssemblyTerminalPage() {
 
   useEffect(() => {
     handleScanPrintRef.current = (code?: string) => {
-      void handleScanPrint(code)
+      if (code && !isCameraScannerOpen) void requestPrint({ code })
     }
   })
 
@@ -313,9 +521,10 @@ export default function AssemblyTerminalPage() {
       if (e.key === 'Enter') {
         const code = scanBufferRef.current.value.trim()
         scanBufferRef.current.value = ''
-        if (code.length >= 3 && !scanningRef.current) {
+        if (code.length >= 3) {
           e.preventDefault()
-          handleScanPrintRef.current(code)
+          e.stopPropagation()
+          if (!scanningRef.current) handleScanPrintRef.current(code)
         }
         return
       }
@@ -325,8 +534,8 @@ export default function AssemblyTerminalPage() {
       }
     }
 
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [scannerListenMode, isCameraScannerOpen])
 
   const disconnectSerialScanner = useCallback(async () => {
@@ -397,6 +606,8 @@ export default function AssemblyTerminalPage() {
   }
 
   const toggleScannerListenMode = async () => {
+    if (connectingScanner) return
+    scanBufferRef.current = { value: '', lastTs: 0 }
     if (scannerListenMode) {
       setScannerListenMode(false)
       await disconnectSerialScanner()
@@ -405,6 +616,7 @@ export default function AssemblyTerminalPage() {
     setScannerListenMode(true)
     const navSerial = (navigator as any).serial
     if (!navSerial) return
+    setConnectingScanner(true)
     try {
       const existingPorts = await navSerial.getPorts()
       const port = existingPorts?.length ? existingPorts[0] : await navSerial.requestPort()
@@ -416,6 +628,8 @@ export default function AssemblyTerminalPage() {
       if (err?.name !== 'NotFoundError') {
         messageApi.warning('COM-порт недоступен, работаем в режиме клавиатурного сканера')
       }
+    } finally {
+      setConnectingScanner(false)
     }
   }
 
@@ -425,397 +639,225 @@ export default function AssemblyTerminalPage() {
     }
   }, [disconnectSerialScanner])
 
-  const filteredBatches = useMemo(() => {
-    const q = invoiceSearch.trim().toLowerCase()
-    return batches.filter((b) => {
-      const total = Number(b.total_doors || 0)
-      const printed = Number(b.printed_doors || 0)
-      const isDone = total > 0 && printed >= total
-      if (invoiceStatusFilter === 'active' && isDone) return false
-      if (invoiceStatusFilter === 'done' && !isDone) return false
-      if (!q) return true
-      return String(b.invoice_num || '').toLowerCase().includes(q)
-    })
-  }, [batches, invoiceSearch, invoiceStatusFilter])
-
   const filteredItems = useMemo(() => {
     const items: any[] = selectedBatchDetail?.items || []
-    const q = doorSearch.trim().toLowerCase()
-    if (!q) return items
-
-    const matches = items.filter((it) => {
-      const doorNum = String(it.door_num || '').toLowerCase()
-      const marking = String(it.fields?.client_marking || '').toLowerCase()
-      const scanCode = String(it.scan_code || '').toLowerCase()
-      return doorNum.includes(q) || marking.includes(q) || scanCode === q
-    })
-
-    // Точное совпадение № двери всегда поднимаем в самый верх
-    return matches.sort((a, b) => {
-      const da = String(a.door_num || '').toLowerCase()
-      const db = String(b.door_num || '').toLowerCase()
-      const aExact = da === q ? 0 : da.startsWith(q) ? 1 : 2
-      const bExact = db === q ? 0 : db.startsWith(q) ? 1 : 2
-      if (aExact !== bExact) return aExact - bExact
-      return Number(a.seq_num || 0) - Number(b.seq_num || 0)
-    })
+    const number = doorSearch.trim().toLowerCase()
+    return number ? items.filter((item) => String(item.door_num ?? '').trim().toLowerCase() === number &&
+      (!item.is_transom || (item.assembly_group_ids?.length ?? 0) < 2)) : []
   }, [selectedBatchDetail, doorSearch])
 
-  const handleDoorSearchEnterOrPrint = () => {
-    const raw = doorSearch.trim()
-    if (!raw) return
-    const normalized = normalizeScanCode(raw)
-    if (normalized.startsWith('LBL-') || /^\d{10,}$/.test(normalized)) {
-      void handleScanPrint(normalized)
-      setDoorSearch('')
-      return
-    }
-    const q = raw.toLowerCase()
-    const exactMatch = filteredItems.find((it) => String(it.door_num || '').toLowerCase() === q)
-    const target = exactMatch || (filteredItems.length === 1 ? filteredItems[0] : null)
-    if (target) {
-      void handleSingleItemPrint(target.id, true)
-      setDoorSearch('')
-    } else if (filteredItems.length === 0) {
-      messageApi.warning(`Дверь «${raw}» не найдена в этом счёте`)
-    } else {
-      messageApi.info(`Найдено дверей: ${filteredItems.length}. Нажмите «Печать» в нужной строке или уточните номер.`)
-    }
+  const batch = selectedBatchDetail?.id === selectedBatchId ? selectedBatchDetail : null
+  const findInvoiceMatches = (number: string) => number ? batches.filter((entry) =>
+    String(entry.invoice_num).trim().toLowerCase() === number
+  ) : []
+  const invoiceNumber = invoiceSearch.trim().toLowerCase()
+  const invoiceOptions = findInvoiceMatches(invoiceNumber)
+    .map((entry) => ({ value: entry.id, label: `№ ${entry.invoice_num}` }))
+  const packedCount = batch?.items?.filter((item: any) => item.packed_at).length ?? 0
+  const doors = batch?.items?.filter((item: any) => !item.is_transom || (item.assembly_group_ids?.length ?? 0) < 2) ?? []
+  const packedDoors = doors.filter((item: any) => labelGroup(item, batch).every((entry) => entry.packed_at)).length
+  const lastPrintedDoor = batch?.items?.find((item: any) => item.id === lastPrintedInfo?.item.id)
+  const chooseBatch = (id: number | null) => {
+    if (scanningRef.current || scannerListenMode || id === selectedBatchId) return
+    detailRequestRef.current += 1
+    scanSeenRef.current = { code: '', at: 0 }
+    setSelectedBatchDetail(null)
+    setLastPrintedInfo(null)
+    setDoorSearch('')
+    setFeedback(null)
+    setSelectedBatchId(id)
+  }
+
+  const headerStatus = document.getElementById('assembly-header-status')
+  const status = offline ? 'offline' : syncState
+  const pendingCount = offline ? assemblyOfflineStore()?.pending().length ?? 0 : 0
+  const statusLabels = {
+    updating: ['Обновление…', 'Обновляем комплекты на ноутбуке'],
+    saved: ['Сохранено', 'Комплекты в работе сохранены на ноутбуке'],
+    paused: ['Сбой обновления', 'Синхронизация остановлена. Проверьте комплект и права доступа.'],
+    waiting: ['Ожидаем сеть', 'Синхронизация продолжится при восстановлении связи'],
+    offline: [pendingCount ? `Офлайн · ${pendingCount}` : 'Офлайн', `Автономный режим. Ожидают отправки: ${pendingCount}`],
   }
 
   return (
-    <div style={{ padding: '12px 16px', maxWidth: 1480, margin: '0 auto' }}>
+    <ConfigProvider theme={assemblyTheme}>
+    <main className="assembly-terminal">
       {messageContext}
-
-      {/* Верхняя панель терминала */}
-      <Card
-        size="small"
-        style={{
-          marginBottom: 14,
-          borderColor: scannerListenMode ? '#16a34a' : '#d9d9d9',
-          background: scannerListenMode ? '#f6ffed' : '#ffffff',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          <div>
-            <Typography.Title level={4} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <PrinterOutlined style={{ color: '#1677ff' }} />
-              <span>Сборка — печать этикеток</span>
-            </Typography.Title>
-            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-              Выберите счёт слева → введите № двери и нажмите Enter или кнопку «Печать»
-            </Typography.Text>
-          </div>
-          <Space wrap>
-            <Button
-              size="large"
-              type={scannerListenMode ? 'primary' : 'default'}
-              style={scannerListenMode ? { background: '#16a34a', borderColor: '#16a34a' } : undefined}
-              icon={<ThunderboltOutlined />}
-              onClick={() => void toggleScannerListenMode()}
-            >
-              {scannerListenMode
-                ? (serialConnected ? 'Режим сканирования: ВКЛ (COM)' : 'Режим сканирования: ВКЛ')
-                : 'Режим сканирования'}
-            </Button>
-            <Button size="large" icon={<CameraOutlined />} onClick={() => setIsCameraScannerOpen(true)}>
-              Камера
-            </Button>
-            <Button size="large" icon={<ReloadOutlined />} loading={loadingBatches} onClick={() => void loadBatches()}>
-              Обновить
-            </Button>
-          </Space>
-        </div>
-      </Card>
-
-      <Row gutter={[16, 16]}>
-        {/* Левая колонка: Список счетов (30+) с большим поиском */}
-        <Col xs={24} lg={8} xl={7}>
-          <Card
-            size="small"
-            title={
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 16, fontWeight: 700 }}>Счета в работе</span>
-                <Tag color="blue" style={{ margin: 0, fontSize: 13 }}>{filteredBatches.length}</Tag>
-              </div>
-            }
-            styles={{ body: { padding: 12 } }}
-          >
-            <Input
-              allowClear
-              size="large"
-              prefix={<SearchOutlined style={{ fontSize: 18, color: '#1677ff' }} />}
-              placeholder="Поиск № счёта..."
-              value={invoiceSearch}
-              onChange={(e) => setInvoiceSearch(e.target.value)}
-              style={{ height: 48, fontSize: 18, fontWeight: 600, marginBottom: 10 }}
+      {headerStatus && createPortal(
+        <div className="assembly-header-status" data-state={status ?? undefined} role="status">
+          {status && <span title={statusLabels[status][1]}>{statusLabels[status][0]}</span>}
+        </div>,
+        headerStatus,
+      )}
+      {syncConflicts.length > 0 && (
+        <Alert type="warning" showIcon message="Некоторые отметки требуют сверки"
+          description={<ul style={{ margin: 0, paddingInlineStart: 20 }}>
+            {syncConflicts.map((event) => (
+              <li key={`${event.batchId}/${event.itemId}/${event.kind}`}>
+                {event.invoice ? `Счёт № ${event.invoice}` : `Комплект № ${event.batchId}`},
+                {' '}{event.door ? `дверь № ${event.door}` : `этикетка № ${event.itemId}`} · {event.kind === 'print' ? 'Печать' : 'Упаковка'} — {event.reason}
+              </li>
+            ))}
+          </ul>}
+        />
+      )}
+      <div className="assembly-workspace">
+        <Card className="assembly-invoices" size="small" title={<span className="assembly-column-title">Номер счёта</span>}
+          extra={
+            <Button size="large" aria-label="Обновить данные счетов" icon={<ReloadOutlined />} loading={loadingBatches} disabled={printing}
+              onClick={() => {
+                void loadBatches()
+                if (selectedBatchId) void loadBatchDetail(selectedBatchId)
+              }}
             />
-
-            <Radio.Group
-              block
-              optionType="button"
-              buttonStyle="solid"
-              size="middle"
-              value={invoiceStatusFilter}
-              onChange={(e) => setInvoiceStatusFilter(e.target.value)}
-              style={{ marginBottom: 10, width: '100%', display: 'flex' }}
-              options={[
-                { label: 'Все', value: 'all' },
-                { label: 'В работе', value: 'active' },
-                { label: 'Готовые', value: 'done' },
-              ]}
+          }>
+          <Input
+            className="assembly-invoice-select"
+            size="large"
+            aria-label="Номер счёта"
+            placeholder="Введите полный номер счёта"
+            allowClear
+            prefix={<SearchOutlined />}
+            disabled={loadingBatches || printing || scannerListenMode}
+            value={invoiceSearch}
+            onChange={(event) => {
+              const value = event.target.value
+              const matches = findInvoiceMatches(value.trim().toLowerCase())
+              setInvoiceSearch(value)
+              chooseBatch(matches.length === 1 ? matches[0].id : null)
+            }}
+          />
+          {invoiceOptions.length > 1 && (
+            <Select
+              className="assembly-invoice-select"
+              aria-label="Комплект этикеток по номеру счёта"
+              placeholder="Выберите комплект"
+              disabled={printing || scannerListenMode}
+              value={selectedBatchId ?? undefined}
+              onChange={chooseBatch}
+              options={invoiceOptions}
             />
-
-            {loadingBatches && batches.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: 40 }}><Spin /></div>
-            ) : filteredBatches.length === 0 ? (
-              <Empty description="Счета не найдены" style={{ margin: '24px 0' }} />
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 'calc(100vh - 300px)', minHeight: 360, overflowY: 'auto', paddingRight: 2 }}>
-                {filteredBatches.map((b) => {
-                  const total = Number(b.total_doors || 0)
-                  const printed = Number(b.printed_doors || 0)
-                  const pct = total ? Math.round((printed / total) * 100) : 0
-                  const isSel = selectedBatchId === b.id
-                  const isDone = total > 0 && printed >= total
-                  return (
-                    <div
-                      key={b.id}
-                      onClick={() => setSelectedBatchId(b.id)}
-                      style={{
-                        cursor: 'pointer',
-                        padding: '10px 12px',
-                        borderRadius: 8,
-                        border: isSel ? '2px solid #1677ff' : '1px solid #e5e7eb',
-                        background: isSel ? '#eff6ff' : '#ffffff',
-                        transition: 'all 0.15s',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                        <span style={{ fontSize: 17, fontWeight: 700, color: '#111827' }}>
-                          Счёт № {b.invoice_num}
-                        </span>
-                        <Tag color={isDone ? 'green' : 'blue'} style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>
-                          {printed} / {total}
-                        </Tag>
-                      </div>
-                      <Progress percent={pct} size="small" showInfo={false} status={isDone ? 'success' : 'active'} />
-                      <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>
-                        {b.created_at?.slice(0, 16)}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </Card>
-        </Col>
-
-        {/* Правая колонка: Поиск двери и печать */}
-        <Col xs={24} lg={16} xl={17}>
-          <Card
-            size="small"
-            title={
-              selectedBatchDetail ? (
-                <Space size={12} wrap>
-                  <span style={{ fontSize: 20, fontWeight: 700 }}>Счёт № {selectedBatchDetail.invoice_num}</span>
-                  <Tag
-                    color={
-                      selectedBatchDetail.printed_doors >= selectedBatchDetail.total_doors ? 'green' : 'blue'
-                    }
-                    style={{ fontSize: 14, padding: '2px 10px' }}
-                  >
-                    Отпечатано: {selectedBatchDetail.printed_doors} из {selectedBatchDetail.total_doors}
-                  </Tag>
-                </Space>
-              ) : (
-                <span style={{ fontSize: 18 }}>Выберите счёт слева</span>
-              )
-            }
-            extra={
-              selectedBatchDetail ? (
-                <Space wrap size={6}>
-                  <Radio.Group
-                    size="small"
-                    optionType="button"
-                    buttonStyle="solid"
-                    value={sheetCodeType}
-                    onChange={(e) => setSheetCodeType(e.target.value)}
-                    options={[
-                      { label: '1D', value: 'barcode' },
-                      { label: 'QR', value: 'qr' },
-                    ]}
-                  />
-                  <Button
-                    icon={<PrinterOutlined />}
-                    onClick={() => void handlePrintSheet(selectedBatchDetail.id)}
-                  >
-                    Печать листа А4
-                  </Button>
-                  <Button
-                    icon={<QrcodeOutlined />}
-                    onClick={() => void handleDownloadSheet(selectedBatchDetail.id, selectedBatchDetail.invoice_num)}
-                  >
-                    Скачать А4
-                  </Button>
-                </Space>
-              ) : null
-            }
-          >
-            {!selectedBatchDetail && !loadingBatchDetail ? (
-              <Empty description="Выберите счёт из списка слева" style={{ padding: '48px 0' }} />
-            ) : loadingBatchDetail ? (
-              <div style={{ textAlign: 'center', padding: 60 }}><Spin size="large" /></div>
-            ) : (
-              <>
-                {/* Большое поле поиска двери */}
-                <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
-                  <Input
-                    ref={doorSearchInputRef}
-                    allowClear
-                    size="large"
-                    prefix={<SearchOutlined style={{ fontSize: 22, color: '#1677ff' }} />}
-                    placeholder="Введите № двери (напр. 5, 11) или маркировку → Enter для печати"
-                    value={doorSearch}
-                    onChange={(e) => setDoorSearch(e.target.value)}
-                    onPressEnter={handleDoorSearchEnterOrPrint}
-                    style={{
-                      flex: 1,
-                      minWidth: 260,
-                      height: 56,
-                      fontSize: 20,
-                      fontWeight: 600,
-                      borderWidth: 2,
-                      borderColor: '#1677ff',
-                    }}
-                  />
-                  <Button
-                    type="primary"
-                    size="large"
-                    icon={<PrinterOutlined />}
-                    loading={printing}
-                    onClick={handleDoorSearchEnterOrPrint}
-                    style={{ height: 56, paddingInline: 28, fontSize: 18, fontWeight: 700 }}
-                  >
-                    Печать
-                  </Button>
-                </div>
-
-                {lastPrintedInfo && (
-                  <Alert
-                    style={{ marginBottom: 12 }}
-                    type="success"
-                    showIcon
-                    icon={<CheckCircleOutlined />}
-                    message={
-                      <span style={{ fontSize: 15, fontWeight: 600 }}>
-                        Отпечатана дверь №{lastPrintedInfo.item?.door_num} ({lastPrintedInfo.item?.scan_code})
-                      </span>
-                    }
-                    description={`${lastPrintedInfo.item?.fields?.door_title || ''} · ${lastPrintedInfo.item?.fields?.dims_and_side || ''}`}
-                  />
-                )}
-
-                {duplicateWarningItem && (
-                  <Alert
-                    style={{ marginBottom: 12 }}
-                    type="warning"
-                    showIcon
-                    message={`Дверь №${duplicateWarningItem.door_num} (${duplicateWarningItem.scan_code}) уже печаталась (${duplicateWarningItem.printed_count} раз)!`}
-                    action={
-                      <Space>
-                        <Button size="small" type="primary" onClick={() => void handleScanPrint(duplicateWarningItem.scan_code, true)}>
-                          Напечатать дубликат
-                        </Button>
-                        <Button size="small" onClick={() => setDuplicateWarningItem(null)}>Отмена</Button>
-                      </Space>
-                    }
-                  />
-                )}
-
-                <Table
-                  size="middle"
-                  rowKey="id"
-                  loading={printing}
-                  pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOptions: ['20', '50', '100'] }}
-                  dataSource={filteredItems}
-                  columns={[
-                    {
-                      title: '№ двери',
-                      key: 'door_num',
-                      width: 130,
-                      render: (_, it: any) => (
-                        <div>
-                          <span style={{ fontSize: 20, fontWeight: 800, color: '#111827' }}>
-                            №{it.door_num}
-                          </span>
-                          {it.fields?.client_marking && (
-                            <div style={{ fontSize: 12, color: '#4b5563', fontWeight: 600 }}>
-                              ({it.fields.client_marking})
-                            </div>
-                          )}
-                        </div>
-                      ),
-                    },
-                    {
-                      title: 'Дверь / параметры',
-                      key: 'title',
-                      render: (_, it: any) => (
-                        <div>
-                          <div style={{ fontWeight: 600, fontSize: 14, color: '#111827' }}>
-                            {it.fields?.door_title}
-                          </div>
-                          <div style={{ fontSize: 12, color: '#6b7280' }}>
-                            {it.fields?.dims_and_side} · {it.fields?.color}
-                          </div>
-                        </div>
-                      ),
-                    },
-                    {
-                      title: 'Статус',
-                      key: 'status',
-                      width: 150,
-                      render: (_, it: any) =>
-                        it.printed_count > 0 ? (
-                          <Tag color="green" icon={<CheckCircleOutlined />} style={{ fontSize: 13, padding: '2px 8px' }}>
-                            Напечатана ({it.printed_count})
-                          </Tag>
-                        ) : (
-                          <Tag style={{ fontSize: 13, padding: '2px 8px' }}>Не печаталась</Tag>
-                        ),
-                    },
-                    {
-                      title: 'Печать',
-                      key: 'act',
-                      width: 145,
-                      align: 'right' as const,
-                      render: (_, it: any) => (
-                        <Button
-                          size="large"
-                          type={it.printed_count > 0 ? 'default' : 'primary'}
-                          icon={<PrinterOutlined />}
-                          onClick={() => void handleSingleItemPrint(it.id, true)}
-                          style={{ fontWeight: 600 }}
-                        >
-                          {it.printed_count > 0 ? 'Повтор' : 'Печать'}
-                        </Button>
-                      ),
-                    },
-                  ]}
+          )}
+          {invoiceNumber && !loadingBatches && invoiceOptions.length === 0 && (
+            <Typography.Text type="secondary" role="status">Счёт с таким номером не найден</Typography.Text>
+          )}
+        </Card>
+        <section className="assembly-actions" aria-label="Действия с этикетками">
+      <Card size="small" title={<span className="assembly-column-title">Номер наряда</span>}>
+              <Space direction="vertical" style={{ width: '100%' }}>
+                <Input size="large" allowClear prefix={<SearchOutlined />}
+                  aria-label="Номер наряда"
+                  placeholder={batch ? 'Введите полный номер наряда' : 'Сначала выберите счёт'}
+                  disabled={!batch || loadingBatchDetail || printing}
+                  value={doorSearch} onChange={(event) => {
+                    setDoorSearch(event.target.value)
+                  }}
                 />
-              </>
-            )}
-          </Card>
-        </Col>
-      </Row>
-
+                {batch && !loadingBatchDetail && doorSearch.trim() && (filteredItems.length ? (
+                  <div className="assembly-door-list">
+                    {filteredItems.map((item) => (
+                      <div key={item.id} className="assembly-door-entry">
+                      <button type="button" className="assembly-door"
+                        disabled={printing || item.is_transom}
+                        data-state={item.packed_at ? 'packed' : item.printed_count > 0 ? 'printed' : 'new'}
+                        onClick={() => void requestPrint({ item, repeat: item.printed_count > 0 })}>
+                        <span className="assembly-door-details">
+                          <strong>Дверь № {item.door_num}{item.fields?.client_marking ? ' · ' + item.fields.client_marking : ''}</strong>
+                          <span title={item.fields?.door_title}>{item.fields?.door_title}</span>
+                          <span>{item.fields?.dims_and_side}</span>
+                          {(item.assembly_group_ids?.length ?? 0) > 1 && <span>Вместе с фрамугой</span>}
+                        </span>
+                        <span className="assembly-door-action">
+                          {item.is_transom ? 'Привяжите к двери' : <><PrinterOutlined /> {item.printed_count > 0 ? 'Повтор' : 'Печать'}</>}
+                        </span>
+                      </button>
+                      {item.packed_at && <Tag color="green">Упаковано</Tag>}
+                      </div>
+                    ))}
+                  </div>
+                ) : <Empty description="В этом счёте двери не найдены" />)}
+              </Space>
+      </Card>
+      <Card size="small" title={selectedBatchId ? `Счёт № ${batches.find((entry) => entry.id === selectedBatchId)?.invoice_num ?? batch?.invoice_num ?? '—'}` : 'Действия с этикетками'}>
+        <Space direction="vertical" size="small" style={{ width: '100%' }}>
+          <Radio.Group
+            aria-label="Способ печати"
+            optionType="button"
+            buttonStyle="solid"
+            disabled={printing}
+            value={directPrint ? 'direct' : 'browser'}
+            onChange={(event) => setDirectPrint(event.target.value === 'direct')}
+            options={[
+              { label: 'Через браузер', value: 'browser' },
+              { label: 'Сетевой GoDEX', value: 'direct', disabled: !networkPrinter?.configured || offline },
+            ]}
+          />
+          {navigator.onLine && !offline && networkPrinter && !networkPrinter.configured && (
+            <Typography.Text type="secondary">Сетевой GoDEX пока не настроен</Typography.Text>
+          )}
+          {batch && <span className="assembly-packing" data-complete={packedCount === batch.total_doors}>
+            Упаковано <strong>{packedDoors} из {doors.length}</strong>
+          </span>}
+          {batch?.order_stage === 'ready' && <Alert type="success" showIcon message="Заказ готов к отгрузке" />}
+          {batch?.order_stage === 'in_production' && packedCount === batch.total_doors && (
+            <Alert type={offline ? 'info' : 'warning'} showIcon message={offline
+              ? 'Все двери отмечены. Статус заказа проверится после синхронизации.'
+              : 'Все двери упакованы. Мастер должен подтвердить готовность после сверки.'} />
+          )}
+          <div className="assembly-scan" data-active={scannerListenMode} aria-live="polite">
+            <Typography.Title level={3}>
+              {printing ? 'Открываем печать…' : !selectedBatchId ? 'Выберите счёт' : scannerListenMode ? 'Сканируйте код двери' : 'Подключите сканер или откройте камеру'}
+            </Typography.Title>
+            {scannerListenMode && <Tag color="green">{serialConnected ? 'Сканер подключён по COM' : 'Приём с клавиатурного сканера включён'}</Tag>}
+            {scannerListenMode && <p>Чтобы сменить счёт, отключите режим сканирования.</p>}
+            <Space wrap>
+              <Button size="large" color={scannerListenMode ? 'gold' : 'primary'} variant="solid" icon={<ThunderboltOutlined />}
+                loading={connectingScanner} disabled={!selectedBatchId || printing} aria-pressed={scannerListenMode} onClick={() => void toggleScannerListenMode()}>
+                {scannerListenMode ? 'Отключить сканер' : 'Включить сканер'}
+              </Button>
+              <Button size="large" color="cyan" variant="solid" icon={<CameraOutlined />} disabled={!selectedBatchId || printing} onClick={() => setIsCameraScannerOpen(true)}>
+                Камера
+              </Button>
+            </Space>
+          </div>
+          {feedback && <Alert type={feedback.type} showIcon message={feedback.text} role="alert" />}
+          {lastPrintedInfo && (
+            <Alert type="success" showIcon icon={<CheckCircleOutlined />}
+              message={(lastPrintedInfo.direct ? 'На GoDEX отправлены этикетки двери № ' : 'Вызвана печать этикетки двери № ') + lastPrintedInfo.item.door_num}
+              description={[lastPrintedInfo.item.fields?.client_marking, lastPrintedInfo.item.fields?.dims_and_side].filter(Boolean).join(' · ')}
+              action={lastPrintedDoor?.packed_at && <Tag color="green">Упаковано</Tag>}
+            />
+          )}
+        </Space>
+      </Card>
+      {selectedBatchId && loadingBatchDetail && <Spin />}
+      {batch && !loadingBatchDetail && (
+        <Collapse items={[
+          {
+            key: 'sheet',
+            label: 'Лист кодов А4',
+            children: (
+              <Space wrap>
+                <Radio.Group value={sheetCodeType} onChange={(event) => setSheetCodeType(event.target.value)}
+                  options={[{ label: 'Штрихкод', value: 'barcode' }, { label: 'QR', value: 'qr' }]} />
+                <Button size="large" disabled={printing || scannerListenMode} icon={<PrinterOutlined />} onClick={() => void handlePrintSheet(batch.id)}>Печать А4</Button>
+                <Button size="large" disabled={printing} icon={<QrcodeOutlined />} onClick={() => void handleDownloadSheet(batch.id, batch.invoice_num)}>Скачать А4</Button>
+              </Space>
+            ),
+          },
+        ]} />
+      )}
+        </section>
+      </div>
       <QrCameraScannerModal
         open={isCameraScannerOpen}
         onClose={() => setIsCameraScannerOpen(false)}
         onDetected={(code) => {
-          void handleScanPrint(code)
+          setIsCameraScannerOpen(false)
+          void requestPrint({ code })
         }}
       />
-    </div>
+    </main>
+    </ConfigProvider>
   )
 }

@@ -331,6 +331,8 @@ def parse_specification(
         groups: list[dict[str, Any]] = []
         issues: list[dict[str, Any]] = []
         source_total = 0
+        door_number = 0
+        preceding_doors: list[str] = []
         footer_total = None
 
         for row_num in range(header_row + 1, ws.max_row + 1):
@@ -339,13 +341,15 @@ def parse_specification(
             description = _cell_text(ws.cell(row_num, columns["description"]).value) if columns.get("description") else ""
             customer_text = _cell_text(ws.cell(row_num, columns["customer_name"]).value) if columns.get("customer_name") else ""
             item_label = _cell_text(item_value)
-            if "итого" in _norm(item_value) or "всего" in _norm(item_value):
+            if any(re.fullmatch(r"(?:итого|всего)\s*:?", _norm(value))
+                   for value in (item_value, description, customer_text)):
                 footer_total = _number(qty_value)
-                continue
+                break
             if not description and not customer_text:
                 continue
             quantity = _number(qty_value)
             if quantity is None:
+                preceding_doors = []
                 issues.append({"kind": "quantity", "row": row_num,
                                "message": f"Строка {row_num}: не распознано количество дверей."})
                 continue
@@ -384,16 +388,30 @@ def parse_specification(
                     issues.append({"kind": "field", "row": row_num,
                                    "message": f"Строка {row_num}: не распознано поле «{label_name}». Заполните его в редакторе."})
 
+            standalone_transom = door_title.lstrip().casefold().startswith("фрамуг")
+            if standalone_transom:
+                row_numbers = [""] * quantity
+                if len(preceding_doors) == 1:
+                    row_numbers = preceding_doors * quantity
+                elif len(preceding_doors) == quantity:
+                    row_numbers = preceding_doors
+                if not row_numbers[0]:
+                    issues.append({"kind": "field", "row": row_num,
+                                   "message": f"Строка {row_num}: укажите номера дверей для фрамуг вручную."})
+            else:
+                row_numbers = [str(number) for number in range(door_number + 1, door_number + quantity + 1)]
+                door_number += quantity
+                preceding_doors = row_numbers
             label_start = len(labels)
-            for unit_index in range(quantity):
+            for unit_index, number in enumerate(row_numbers, start=1):
                 labels.append({
-                    "id": f"r{row_num}-d{unit_index + 1}",
+                    "id": f"r{row_num}-d{unit_index}",
                     "source_row": row_num,
                     "item_number": item_label or str(len(groups) + 1),
-                    "unit_index": unit_index + 1,
+                    "unit_index": unit_index,
                     "fields": {
                         "order_num": invoice,
-                        "door_num": str(len(labels) + 1),
+                        "door_num": number,
                         "client_marking": client_marking,
                         "door_title": door_title,
                         "dims_and_side": dims,

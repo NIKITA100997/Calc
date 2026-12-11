@@ -212,6 +212,7 @@ def get_order_details(order_id: int):
     order["kp_is_stale"] = bool(order.get("kp_sent_hash") and order["kp_sent_hash"] != current_hash)
     order["kp_generation_stale"] = bool(order.get("kp_snapshot_hash") and order["kp_snapshot_hash"] != current_hash)
     order["kp_generated"] = bool(order.get("kp_snapshot_hash"))
+    order["packing"] = db.get_order_packing_progress(order_id)
     return {
         "order": order,
         "items": items,
@@ -441,26 +442,16 @@ def delete_door_item(order_id: int, item_id: int):
     return {"ok": True}
 
 
-@router.post("/{order_id}/approve")
-def approve_order(order_id: int, data: ApproveOrderIn, user: dict = Depends(get_fire_company_user)):
-    """
-    Утверждает заказ клиентом и запускает в производство:
-    - Сохраняет даты (запуск, готовность, отгрузка)
-    - Сохраняет номер счёта и начальный номер шильды
-    - Переводит статус в 'in_production'
-    """
-    order = db.get_order(order_id)
-    if not order:
-        raise HTTPException(status_code=404, detail="Заказ не найден")
+def validate_production_launch(order, items, *, invoice_num, launch_date, ready_date, ship_date, user, require_dates=True):
     if user.get("company_role") not in ("manager", "admin", "director", "head_sales"):
         raise HTTPException(status_code=403, detail="Передать заказ в производство может менеджер или руководитель")
 
-    if not db.get_order_items(order_id):
+    if not items:
         raise HTTPException(status_code=400, detail="Добавьте хотя бы одну позицию перед передачей заказа в производство")
     if order.get("stage") not in ("approved", "in_production", "ready", "shipped"):
         raise HTTPException(status_code=409, detail="Сначала отправьте актуальное КП и подтвердите согласование заказа")
     if order.get("stage") == "approved":
-        approved_items = db.get_order_items(order_id)
+        approved_items = [dict(item) for item in items]
         for item in approved_items:
             try:
                 item["params"] = json.loads(item.get("params_json") or "{}")
@@ -469,10 +460,10 @@ def approve_order(order_id: int, data: ApproveOrderIn, user: dict = Depends(get_
         current_hash = _order_kp_snapshot_hash(order, approved_items)
         if not order.get("kp_snapshot_hash") or order["kp_snapshot_hash"] != current_hash or order.get("kp_sent_hash") != current_hash:
             raise HTTPException(status_code=409, detail="После изменения заказа сформируйте актуальное КП и повторно подтвердите согласование")
-    if not (data.invoice_num or "").strip():
+    if not (invoice_num or "").strip():
         raise HTTPException(status_code=400, detail="Укажите номер счёта")
-    raw_dates = [data.launch_date, data.ready_date, data.ship_date]
-    if any(not (value or "").strip() for value in raw_dates):
+    raw_dates = [launch_date, ready_date, ship_date]
+    if require_dates and any(not (value or "").strip() for value in raw_dates):
         raise HTTPException(status_code=400, detail="Укажите даты запуска, готовности и отгрузки")
 
     def parse_order_date(value: str):
@@ -483,14 +474,25 @@ def approve_order(order_id: int, data: ApproveOrderIn, user: dict = Depends(get_
                 pass
         raise HTTPException(status_code=400, detail="Проверьте формат дат: используйте ДД.ММ.ГГГГ")
 
-    launch, ready, ship = [parse_order_date(value) for value in raw_dates]
-    if launch > ready:
+    launch, ready, ship = [parse_order_date(value) if (value or "").strip() else None for value in raw_dates]
+    if launch and ready and launch > ready:
         raise HTTPException(status_code=400, detail="Дата готовности должна быть не раньше даты запуска")
-    if ready > ship:
+    if ready and ship and ready > ship:
         raise HTTPException(status_code=400, detail="Дата отгрузки должна быть не раньше даты готовности")
+    if launch and ship and launch > ship:
+        raise HTTPException(status_code=400, detail="Дата отгрузки должна быть не раньше даты запуска")
 
-    if order.get("stage") == "cancelled":
-        raise HTTPException(status_code=409, detail="Сначала восстановите отменённый заказ")
+
+@router.post("/{order_id}/approve")
+def approve_order(order_id: int, data: ApproveOrderIn, user: dict = Depends(get_fire_company_user)):
+    """Запускает согласованный заказ и сохраняет производственные реквизиты."""
+    order = db.get_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    validate_production_launch(
+        order, db.get_order_items(order_id), invoice_num=data.invoice_num,
+        launch_date=data.launch_date, ready_date=data.ready_date, ship_date=data.ship_date, user=user,
+    )
     next_stage = order.get("stage") if order.get("stage") in ("ready", "shipped") else "in_production"
     db.update_order(
         order_id,

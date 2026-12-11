@@ -17,14 +17,7 @@ export default function LoginPage() {
       const { access_token, user } = await login(values.username, values.password)
       localStorage.setItem('calc_dev_token', access_token)
       localStorage.setItem('calc_dev_user', JSON.stringify(user))
-      const companyPermissions = user.companies || []
-      const fire = companyPermissions.find((company) => company.code === 'fire_doors')
-      const entrance = companyPermissions.find((company) => company.code === 'entrance_interior')
-      const landingPath = fire?.permissions?.['orders.view'] ? '/orders'
-        : fire?.permissions?.['calculator.pp.view'] ? '/calculator'
-          : entrance?.permissions?.['calculator.entrance.view'] ? '/calculator/entrance'
-            : user.platform_admin ? '/company-access' : '/no-access'
-      navigate(landingPath)
+      navigate('/', { replace: true })
     } catch {
       setError('Неверный логин или пароль')
     } finally {

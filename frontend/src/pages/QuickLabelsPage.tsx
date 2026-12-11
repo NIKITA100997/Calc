@@ -8,6 +8,7 @@ import {
   Descriptions,
   Divider,
   Empty,
+  Form,
   Input,
   Progress,
   Popconfirm,
@@ -36,6 +37,7 @@ import {
   FileExcelOutlined,
   InfoCircleOutlined,
   PrinterOutlined,
+  PlusOutlined,
   QrcodeOutlined,
   ReloadOutlined,
   SendOutlined,
@@ -132,19 +134,32 @@ const EDITABLE_FIELDS: { key: keyof LabelFields; label: string; required?: boole
   { key: 'email', label: 'Email', required: true },
 ]
 
+const isStandaloneTransom = (label: DoorLabel) => /^фрамуг/i.test(label.fields.door_title.trim())
+
 function getOrderNumberProblems(labels: DoorLabel[]) {
-  const seen = new Map<string, string>()
+  const doors = new Set<string>()
   const duplicates = new Set<string>()
   const missing: string[] = []
-  labels.forEach((label) => {
-    const orderNumber = label.fields.door_num.trim()
-    if (!orderNumber) missing.push(label.id)
-    if (orderNumber) {
-      if (seen.has(orderNumber)) duplicates.add(orderNumber)
-      else seen.set(orderNumber, label.id)
-    }
-  })
+  for (const label of labels.filter((entry) => !isStandaloneTransom(entry))) {
+    const number = label.fields.door_num.trim().toLowerCase()
+    if (!number) missing.push(label.id)
+    else if (doors.has(number)) duplicates.add(number)
+    else doors.add(number)
+  }
+  for (const label of labels.filter(isStandaloneTransom)) {
+    if (!doors.has(label.fields.door_num.trim().toLowerCase())) missing.push(label.id)
+  }
   return { duplicates, missing }
+}
+
+const MANUAL_FIELDS = [
+  { key: 'order_num', label: 'Номер счёта / заявки', required: true } as const,
+  ...EDITABLE_FIELDS,
+]
+
+const EMPTY_MANUAL_LABEL: LabelFields = {
+  order_num: '', door_num: '', door_title: '', client_marking: '', dims_and_side: '', color: '',
+  company: 'НОВЫЙ ГОРОД-ГРУПП', email: 'info@newcity-group.ru',
 }
 
 function printableFields(fields: LabelFields): LabelFields {
@@ -166,8 +181,21 @@ export default function QuickLabelsPage() {
   const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [manualLabel, setManualLabel] = useState<LabelFields | null>(null)
+  const [manualOrientation, setManualOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
+  const [manualPreview, setManualPreview] = useState<{ label: LabelFields; orientation: string; url?: string } | null>(null)
   const [filterMode, setFilterMode] = useState<'all' | 'errors' | 'valid'>('all')
   const [messageApi, messageContext] = message.useMessage()
+
+  const canAssignTransom = (() => {
+    try {
+      const user = JSON.parse(localStorage.getItem('calc_dev_user') || '{}')
+      return !!user?.platform_admin || !!user?.companies?.find((company: { code: string }) =>
+        company.code === 'fire_doors')?.permissions?.['orders.edit']
+    } catch {
+      return false
+    }
+  })()
 
   const canExport = (() => {
     try {
@@ -177,6 +205,41 @@ export default function QuickLabelsPage() {
       return false
     }
   })()
+
+  const canCreateManualLabel = canExport && (() => {
+    try {
+      const user = JSON.parse(localStorage.getItem('calc_dev_user') || '{}')
+      return !!user?.platform_admin || !!user?.companies?.find((company: { code: string }) =>
+        company.code === 'fire_doors')?.permissions?.['production.manage']
+    } catch {
+      return false
+    }
+  })()
+  const manualReady = !!manualLabel && MANUAL_FIELDS.every(({ key, required }) =>
+    !required || !!manualLabel[key].trim()
+  ) && /\d[\d ]*\s*[xх×]\s*\d/i.test(manualLabel.dims_and_side)
+  const currentManualPreview = manualPreview?.label === manualLabel && manualPreview?.orientation === manualOrientation
+    ? manualPreview : null
+
+  useEffect(() => {
+    if (!manualLabel || !manualReady) return
+    let active = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const { data } = await api.post('/api/labels/preview', {
+          fields: printableFields(manualLabel),
+          orientation: manualOrientation,
+        })
+        if (active) setManualPreview({ label: manualLabel, orientation: manualOrientation, url: data.image_data_url })
+      } catch {
+        if (active) setManualPreview({ label: manualLabel, orientation: manualOrientation })
+      }
+    }, 250)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [manualLabel, manualOrientation, manualReady])
 
   const labels = parsed?.labels ?? []
   const selected = labels.find((label) => label.id === selectedId) ?? labels[0] ?? null
@@ -337,8 +400,8 @@ export default function QuickLabelsPage() {
 
       const doorNum = (label.fields.door_num || '').trim()
       if (!doorNum || missingSet.has(label.id)) {
-        errors.push('Не указан порядковый номер двери в заказе')
-      } else if (orderProblems.duplicates.has(doorNum)) {
+        errors.push(isStandaloneTransom(label) ? 'Укажите номер двери, к которой относится фрамуга' : 'Не указан порядковый номер двери в заказе')
+      } else if (orderProblems.duplicates.has(doorNum.toLowerCase())) {
         errors.push(`Повторяется порядковый номер двери: "${doorNum}"`)
       }
 
@@ -391,7 +454,7 @@ export default function QuickLabelsPage() {
     if (!parsed) return { errors: [] as string[], warnings: [] as string[] }
     const errors: string[] = []
     const warnings: string[] = []
-    if (orderProblems.missing.length) errors.push(`${orderProblems.missing.length} дверям нужно указать порядковый номер в заказе.`)
+    if (orderProblems.missing.length) errors.push(`Укажите номер двери для позиций с ошибкой, включая связанные фрамуги.`)
     if (orderProblems.duplicates.size) errors.push(`Повторяются порядковые номера в заказе: ${[...orderProblems.duplicates].join(', ')}.`)
     if (!parsed.invoice_num.trim()) errors.push('Укажите общий номер счёта / заявки из ячейки B2 или отредактируйте его в поле «Счёт».')
     const missingFields = new Set<string>()
@@ -439,8 +502,13 @@ export default function QuickLabelsPage() {
     } : current)
   }
 
-  const exportPdf = async (mode: 'download' | 'print') => {
-    if (!parsed || validation.errors.length || !canExport) return
+  const exportPdf = async (mode: 'download' | 'print', manual = false) => {
+    if (!canExport || exporting) return
+    const fields = manual
+      ? canCreateManualLabel && manualReady && manualLabel && currentManualPreview?.url ? [manualLabel] : []
+      : parsed && validation.errors.length === 0
+        ? parsed.labels.map((label) => ({ ...label.fields, order_num: parsed.invoice_num })) : []
+    if (!fields.length) return
     const printWindow = mode === 'print' ? window.open('about:blank', '_blank') : null
     if (mode === 'print' && !printWindow) {
       messageApi.error('Разрешите всплывающие окна, чтобы открыть PDF для печати')
@@ -449,19 +517,19 @@ export default function QuickLabelsPage() {
     setExporting(true)
     try {
       const { data } = await api.post('/api/labels/specification/pdf', {
-        labels: parsed.labels.map(({ fields }) => ({ fields: printableFields({ ...fields, order_num: parsed.invoice_num }) })),
-        orientation,
+        labels: fields.map((label) => ({ fields: printableFields(label) })),
+        orientation: manual ? manualOrientation : orientation,
       }, { responseType: 'blob' })
       const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
       if (mode === 'print' && printWindow) printWindow.location.href = url
       else {
         const link = document.createElement('a')
         link.href = url
-        link.download = `Этикетки_счёт_${parsed.invoice_num || 'без-номера'}_${labels.length}шт.pdf`
+        link.download = `Этикетки_счёт_${fields[0].order_num || 'без-номера'}_${fields.length}шт.pdf`
         link.click()
       }
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-      messageApi.success(`Подготовлено этикеток: ${labels.length}`)
+      messageApi.success(`Подготовлено этикеток: ${fields.length}`)
     } catch (error: any) {
       printWindow?.close()
       const detail = error?.response?.data?.detail
@@ -479,6 +547,10 @@ export default function QuickLabelsPage() {
   const [selectedBatchDetail, setSelectedBatchDetail] = useState<any | null>(null)
   const [loadingBatchDetail, setLoadingBatchDetail] = useState(false)
   const [sendingToAssembly, setSendingToAssembly] = useState(false)
+  const [productionDetails, setProductionDetails] = useState<{
+    launch_date: string; ready_date: string; ship_date: string; starting_shield_num: string
+    new_order_client: string; selected_order_id: string
+  } | null>(null)
   const [scanInput, setScanInput] = useState('')
   const [scanning, setScanning] = useState(false)
   const [assemblySearch, setAssemblySearch] = useState('')
@@ -500,7 +572,8 @@ export default function QuickLabelsPage() {
     setLoadingBatches(true)
     try {
       const { data } = await api.get<any[]>('/api/labels/batches')
-      setBatches(data || [])
+      setBatches([...(data || [])].sort((a, b) =>
+        String(a.invoice_num).localeCompare(String(b.invoice_num), 'ru', { numeric: true }) || a.id - b.id))
       if (data?.length && !selectedBatchId) {
         setSelectedBatchId(data[0].id)
       }
@@ -602,7 +675,7 @@ export default function QuickLabelsPage() {
     }
   }
 
-  const handleSendToAssembly = async () => {
+  const handleSendToAssembly = async (linkProductionOrder = false) => {
     if (!parsed || validation.errors.length) return
     setSendingToAssembly(true)
     try {
@@ -610,8 +683,16 @@ export default function QuickLabelsPage() {
         labels: parsed.labels.map(({ fields }) => ({ fields: printableFields({ ...fields, order_num: parsed.invoice_num }) })),
         orientation,
         source_filename: selectedFile?.name || '',
+        link_production_order: linkProductionOrder,
+        ...(linkProductionOrder && productionDetails ? {
+          ...productionDetails,
+          selected_order_id: productionDetails.selected_order_id.trim() || null,
+        } : {}),
       })
-      messageApi.success(`Спецификация №${parsed.invoice_num} передана на сборку (${labels.length} дверей)!`)
+      setProductionDetails(null)
+      messageApi.success(data.batch?.order_id
+        ? `Счёт № ${parsed.invoice_num} передан в производство. Заказ № ${data.batch.order_id}.`
+        : `Спецификация №${parsed.invoice_num} передана на сборку (${labels.length} дверей)!`)
       await loadAssemblyBatches()
       setSelectedBatchId(data.batch_id)
       setSelectedBatchDetail(data.batch)
@@ -958,7 +1039,7 @@ export default function QuickLabelsPage() {
       width: 105,
       render: (val, label) => {
         const isMissing = !val || orderProblems.missing.includes(label.id)
-        const isDup = val && orderProblems.duplicates.has(val)
+        const isDup = val && orderProblems.duplicates.has(val.toLowerCase())
         if (isMissing || isDup) {
           return (
             <Tooltip title={isMissing ? 'Не указан номер' : `Дубликат номера "${val}"`}>
@@ -1181,7 +1262,7 @@ export default function QuickLabelsPage() {
       <Space align="start" size={12} style={{ marginBottom: 12 }}>
         <FileExcelOutlined style={{ fontSize: 26, color: '#278451', marginTop: 3 }} />
         <div>
-          <Typography.Title level={2} style={{ margin: 0 }}>Быстрые этикетки из спецификации</Typography.Title>
+          <Typography.Title level={2} style={{ margin: 0 }}>Быстрые этикетки</Typography.Title>
           <Typography.Text type="secondary">Пакетная выгрузка или поштучная печать на сборке (Godex G500) по сканеру QR-кода и вручную.</Typography.Text>
         </div>
       </Space>
@@ -1195,6 +1276,69 @@ export default function QuickLabelsPage() {
             label: 'Загрузка спецификации',
             children: (
               <>
+      {canCreateManualLabel && (
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => {
+          setManualPreview(null)
+          setManualLabel({ ...EMPTY_MANUAL_LABEL })
+        }}>
+          Создать этикетку вручную
+        </Button>
+      )}
+      <Modal
+        title="Создать этикетку вручную"
+        open={manualLabel !== null}
+        onCancel={() => setManualLabel(null)}
+        width={880}
+        footer={[
+          <Button key="cancel" onClick={() => setManualLabel(null)}>Закрыть</Button>,
+          <Button key="download" icon={<DownloadOutlined />} loading={exporting}
+            disabled={!currentManualPreview?.url} onClick={() => void exportPdf('download', true)}>
+            Скачать PDF
+          </Button>,
+          <Button key="print" type="primary" icon={<PrinterOutlined />} loading={exporting}
+            disabled={!currentManualPreview?.url} onClick={() => void exportPdf('print', true)}>
+            Открыть для печати
+          </Button>,
+        ]}
+      >
+        {manualLabel && (
+          <Row gutter={[24, 12]}>
+            <Col xs={24} md={13}>
+              <Form layout="vertical">
+                <Row gutter={[8, 0]}>
+                  {MANUAL_FIELDS.map(({ key, label, required }) => (
+                    <Col xs={24} sm={key === 'door_title' ? 24 : 12} key={key}>
+                      <Form.Item label={label} htmlFor={`manual-label-${key}`} required={required} style={{ marginBottom: 10 }}>
+                        <Input id={`manual-label-${key}`} maxLength={key === 'client_marking' ? 59 : 180}
+                          placeholder={key === 'dims_and_side' ? '970×2070 Левая' : undefined}
+                          value={manualLabel[key]} onChange={(event) => {
+                            const value = event.target.value
+                            setManualLabel((current) => current ? { ...current, [key]: value } : current)
+                          }} />
+                      </Form.Item>
+                    </Col>
+                  ))}
+                </Row>
+              </Form>
+            </Col>
+            <Col xs={24} md={11}>
+              <Space direction="vertical" style={{ width: '100%' }}>
+                <Radio.Group size="small" aria-label="Размер ручной этикетки" value={manualOrientation}
+                  onChange={(event) => setManualOrientation(event.target.value)}>
+                  <Radio.Button value="horizontal">100×80 мм</Radio.Button>
+                  <Radio.Button value="vertical">80×100 мм</Radio.Button>
+                </Radio.Group>
+                {currentManualPreview?.url
+                  ? <img src={currentManualPreview.url} alt="Предпросмотр ручной этикетки" style={{ maxWidth: '100%', maxHeight: 290 }} />
+                  : manualReady ? currentManualPreview
+                    ? <Alert type="error" showIcon message="Не удалось загрузить предпросмотр" />
+                    : <Spin />
+                    : <Typography.Text type="secondary">Заполните обязательные поля. Размер укажите в формате «ширина × высота».</Typography.Text>}
+              </Space>
+            </Col>
+          </Row>
+        )}
+      </Modal>
       {!parsed && (
         <Card style={{ marginTop: 20 }}>
           <Upload.Dragger
@@ -1211,6 +1355,42 @@ export default function QuickLabelsPage() {
           </Upload.Dragger>
         </Card>
       )}
+
+      <Modal open={productionDetails !== null}
+        title={`Передать в производство · счёт № ${parsed?.invoice_num || '—'}`}
+        okText="Передать"
+        cancelText="Отмена"
+        confirmLoading={sendingToAssembly}
+        onCancel={() => { if (!sendingToAssembly) setProductionDetails(null) }}
+        onOk={() => void handleSendToAssembly(true)}
+      >
+        <Typography.Paragraph>
+          Если счёт уже есть, комплект будет привязан к заказу. Для нового счёта укажите клиента. Передавайте только согласованные спецификации.
+          Даты и начальный номер шильды необязательны.
+        </Typography.Paragraph>
+        <Space direction="vertical" style={{ width: '100%' }}>
+          {([
+            ['new_order_client', 'Клиент для нового заказа'],
+            ['selected_order_id', 'Номер карточки, если найдено несколько заказов'],
+            ['launch_date', 'Дата запуска'],
+            ['ready_date', 'Дата готовности'],
+            ['ship_date', 'Дата отгрузки'],
+            ['starting_shield_num', 'Начальный номер шильды'],
+          ] as const).map(([field, label]) => (
+            <label key={field} style={{ display: 'block' }}>
+              {label}
+              <Input type={field.endsWith('_date') ? 'date' : field === 'selected_order_id' ? 'number' : 'text'}
+                disabled={sendingToAssembly}
+                value={productionDetails?.[field] || ''}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setProductionDetails((current) => current && { ...current, [field]: value })
+                }}
+              />
+            </label>
+          ))}
+        </Space>
+      </Modal>
 
       {/* Модальное окно: Единая таблица сопоставления и предпросмотра колонок Excel */}
       <Modal
@@ -1378,11 +1558,17 @@ export default function QuickLabelsPage() {
               showIcon
               message={
                 <div style={{ fontWeight: 700, fontSize: 14 }}>
-                  Обнаружены ошибки перед печатью ({validation.errors.length} общих замечаний, {labelsWithErrors.length} проблемных этикеток)
+                  Печать заблокирована до исправления ошибок
                 </div>
               }
               description={
                 <div style={{ marginTop: 6 }}>
+                  {parsed.issues.some((issue) => issue.kind === 'quantity') && (
+                    <Typography.Paragraph>
+                      Строки Excel с нераспознанным количеством перечислены ниже. Для них этикетки ещё не созданы.
+                      Исправьте количество в Excel или проверьте назначение столбца, затем загрузите файл заново.
+                    </Typography.Paragraph>
+                  )}
                   <ul style={{ margin: '0 0 10px 0', paddingLeft: 20 }}>
                     {validation.errors.map((error) => (
                       <li key={error}>{error}</li>
@@ -1518,7 +1704,7 @@ export default function QuickLabelsPage() {
                             }
                             if (field.key === 'door_num') {
                               const v = selected.fields.door_num?.trim() || ''
-                              if (!v || orderProblems.duplicates.has(v)) return 'error'
+                              if (!v || orderProblems.duplicates.has(v.toLowerCase())) return 'error'
                             }
                             return undefined
                           })()}
@@ -1567,10 +1753,17 @@ export default function QuickLabelsPage() {
                     icon={<SendOutlined />}
                     loading={sendingToAssembly}
                     disabled={!canExport || validation.errors.length > 0}
-                    onClick={() => void handleSendToAssembly()}
+                    onClick={() => setProductionDetails({
+                      launch_date: '', ready_date: '', ship_date: '', starting_shield_num: '',
+                      new_order_client: '', selected_order_id: '',
+                    })}
                     style={{ background: '#1677ff' }}
                   >
-                    На сборку (QR + поштучно)
+                    Передать в производство
+                  </Button>
+                  <Button loading={sendingToAssembly} disabled={!canExport || validation.errors.length > 0}
+                    onClick={() => void handleSendToAssembly()}>
+                    Только комплект этикеток
                   </Button>
                   <Button icon={<DownloadOutlined />} loading={exporting} disabled={!canExport || validation.errors.length > 0} onClick={() => void exportPdf('download')}>
                     Скачать PDF · {labels.length} этикеток
@@ -1751,7 +1944,12 @@ export default function QuickLabelsPage() {
                                     <Popconfirm
                                       title="Удалить партию?"
                                       onConfirm={async () => {
-                                        await api.delete(`/api/labels/batches/${b.id}`)
+                                        try {
+                                          await api.delete(`/api/labels/batches/${b.id}`)
+                                        } catch (error: any) {
+                                          messageApi.error(error?.response?.data?.detail || 'Не удалось удалить комплект')
+                                          return
+                                        }
                                         if (selectedBatchId === b.id) {
                                           setSelectedBatchId(null)
                                           setSelectedBatchDetail(null)
@@ -1848,6 +2046,27 @@ export default function QuickLabelsPage() {
                                 <div>
                                   <div>{r.fields?.door_title}</div>
                                   {r.fields?.client_marking && <Typography.Text type="secondary" style={{ fontSize: 12 }}>Марк.: {r.fields.client_marking}</Typography.Text>}
+                                  {canAssignTransom && r.is_transom && !r.packed_at && (r.assembly_group_ids?.length ?? 0) < 2 && (
+                                    <Select<number>
+                                      size="small"
+                                      aria-label="Дверь для фрамуги"
+                                      placeholder="Укажите дверь для фрамуги"
+                                      style={{ width: '100%', marginTop: 4 }}
+                                      options={selectedBatchDetail.items
+                                        .filter((door: any) => !door.is_transom && !door.packed_at)
+                                        .map((door: any) => ({ value: door.id, label: `№ ${door.door_num} · ${door.fields?.door_title || ''}` }))}
+                                      onChange={async (doorId) => {
+                                        const batchId = selectedBatchDetail.id
+                                        try {
+                                          const { data } = await api.patch(`/api/labels/batches/${batchId}/items/${r.id}/transom-door`, { door_id: doorId })
+                                          setSelectedBatchDetail((current: any) => current?.id === batchId ? data.batch : current)
+                                          messageApi.success('Фрамуга привязана к двери')
+                                        } catch (error: any) {
+                                          messageApi.error(error.response?.data?.detail || 'Не удалось привязать фрамугу')
+                                        }
+                                      }}
+                                    />
+                                  )}
                                 </div>
                               ),
                             },

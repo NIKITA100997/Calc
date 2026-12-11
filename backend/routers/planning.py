@@ -278,9 +278,13 @@ def get_shop_monitor_data(user: dict = Depends(get_current_user)):
         cursor.execute('''
             SELECT o.id, o.title, o.stage, o.invoice_num, o.contract_num,
                    o.launch_date, o.ready_date, o.ship_date, o.starting_shield_num,
-                   COALESCE(NULLIF(o.client_name, ''), c.name, 'Без клиента') as client_name
+                   COALESCE(NULLIF(o.client_name, ''), c.name, 'Без клиента') as client_name,
+                   b.total_doors AS packing_total,
+                   (SELECT COUNT(*) FROM label_batch_items i
+                    WHERE i.batch_id = b.id AND i.packed_at IS NOT NULL) AS packed_doors
             FROM orders o
             LEFT JOIN clients c ON o.client_id = c.id AND c.company_code = 'fire_doors'
+            LEFT JOIN label_batches b ON b.order_id = o.id AND b.company_code = o.company_code
             WHERE o.company_code = 'fire_doors'
               AND o.archived_at IS NULL
               AND o.stage IN ('approved', 'in_production', 'ready')

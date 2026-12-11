@@ -1383,6 +1383,13 @@ export default function OrdersPage() {
                     <div>🛠 Готовность: <b>{selectedOrder.ready_date || '—'}</b></div>
                     <div>🚚 Отгрузка: <b>{selectedOrder.ship_date || '—'}</b></div>
                     <div>🏷 Начальный номер шильды: <b>{selectedOrder.starting_shield_num || '—'}</b></div>
+                    {selectedOrder.packing && (
+                      <div>
+                        Упаковано <b>{selectedOrder.packing.packed_doors} из {selectedOrder.packing.total_doors}</b>
+                        {selectedOrder.stage === 'in_production' && selectedOrder.packing.packed_doors === selectedOrder.packing.total_doors
+                          && <div>Сверьте комплект с заказом и подтвердите готовность.</div>}
+                      </div>
+                    )}
                   </div>
                 }
               />

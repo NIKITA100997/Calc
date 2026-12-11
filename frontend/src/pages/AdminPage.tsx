@@ -4,6 +4,7 @@ import {
   Tabs,
   Table,
   Button,
+  Alert,
   Space,
   Typography,
   message,
@@ -25,6 +26,7 @@ import {
   PlusOutlined,
   DeleteOutlined,
   SaveOutlined,
+  PrinterOutlined,
   ReloadOutlined,
   TeamOutlined,
   SafetyCertificateOutlined,
@@ -74,8 +76,18 @@ export default function AdminPage() {
   // roles must not see controls that the API correctly reserves for platform admins.
   const canManageUsers = !!currentUser?.platform_admin
 
+  const firePermissions = currentUser?.companies?.find((company) => company.code === 'fire_doors')?.permissions
+  const canEditSettings = canManageUsers || !!firePermissions?.['settings.edit']
+  const canEditPrices = canManageUsers || !!firePermissions?.['prices.edit']
+
+  const [printerAddress, setPrinterAddress] = useState('')
+  const [printerLoading, setPrinterLoading] = useState(true)
+  const [printerLoaded, setPrinterLoaded] = useState(false)
+  const [printerSaving, setPrinterSaving] = useState(false)
+  const [printerError, setPrinterError] = useState('')
+
   const [loading, setLoading] = useState(false)
-  const [activeTab, setActiveTab] = useState(canManageUsers ? 'users' : 'prices')
+  const [activeTab, setActiveTab] = useState(canManageUsers ? 'users' : canEditSettings ? 'general' : 'prices')
 
   // --- Раздел 1: Пользователи ---
   const [usersList, setUsersList] = useState<User[]>([])
@@ -118,44 +130,46 @@ export default function AdminPage() {
     setLoading(true)
     try {
       // 1. Загрузка цен и каталога (доступна всем, кто может просматривать/редактировать прайс)
-      try {
-        const pricesData = await doorPricesApi.getAll()
-        setCategories(pricesData.categories || [])
-        setCustomItems(pricesData.custom_items || [])
+      if (canEditPrices) {
+        try {
+          const pricesData = await doorPricesApi.getAll()
+          setCategories(pricesData.categories || [])
+          setCustomItems(pricesData.custom_items || [])
 
-        const initialPrices: Record<string, Record<string, number>> = {}
-        const initialNames: Record<string, Record<string, string>> = {}
-        const initialDoorTypes: Record<string, Record<string, string[]>> = {}
-        const initialLeafTypes: Record<string, Record<string, string[]>> = {}
-        const initialLimits: Record<string, Record<string, { min_w?: number; max_w?: number; min_h?: number; max_h?: number; max_glass_pct?: number }>> = {}
-        for (const cat of pricesData.categories || []) {
-          initialPrices[cat.id] = {}
-          initialNames[cat.id] = {}
-          initialDoorTypes[cat.id] = {}
-          initialLeafTypes[cat.id] = {}
-          initialLimits[cat.id] = {}
-          for (const it of cat.items) {
-            initialPrices[cat.id][it.key] = it.price
-            initialNames[cat.id][it.key] = it.name
-            initialDoorTypes[cat.id][it.key] = it.door_types || []
-            initialLeafTypes[cat.id][it.key] = it.leaf_types || []
-            initialLimits[cat.id][it.key] = {
-              min_w: it.min_w,
-              max_w: it.max_w,
-              min_h: it.min_h,
-              max_h: it.max_h,
-              max_glass_pct: it.max_glass_pct,
+          const initialPrices: Record<string, Record<string, number>> = {}
+          const initialNames: Record<string, Record<string, string>> = {}
+          const initialDoorTypes: Record<string, Record<string, string[]>> = {}
+          const initialLeafTypes: Record<string, Record<string, string[]>> = {}
+          const initialLimits: Record<string, Record<string, { min_w?: number; max_w?: number; min_h?: number; max_h?: number; max_glass_pct?: number }>> = {}
+          for (const cat of pricesData.categories || []) {
+            initialPrices[cat.id] = {}
+            initialNames[cat.id] = {}
+            initialDoorTypes[cat.id] = {}
+            initialLeafTypes[cat.id] = {}
+            initialLimits[cat.id] = {}
+            for (const it of cat.items) {
+              initialPrices[cat.id][it.key] = it.price
+              initialNames[cat.id][it.key] = it.name
+              initialDoorTypes[cat.id][it.key] = it.door_types || []
+              initialLeafTypes[cat.id][it.key] = it.leaf_types || []
+              initialLimits[cat.id][it.key] = {
+                min_w: it.min_w,
+                max_w: it.max_w,
+                min_h: it.min_h,
+                max_h: it.max_h,
+                max_glass_pct: it.max_glass_pct,
+              }
             }
           }
+          setEditedPrices(initialPrices)
+          setEditedNames(initialNames)
+          setEditedDoorTypes(initialDoorTypes)
+          setEditedLeafTypes(initialLeafTypes)
+          setEditedLimits(initialLimits)
+        } catch (priceErr: any) {
+          console.error('Ошибка загрузки цен:', priceErr)
+          message.error('Ошибка загрузки прайс-листа: ' + (priceErr.response?.data?.detail || priceErr.message))
         }
-        setEditedPrices(initialPrices)
-        setEditedNames(initialNames)
-        setEditedDoorTypes(initialDoorTypes)
-        setEditedLeafTypes(initialLeafTypes)
-        setEditedLimits(initialLimits)
-      } catch (priceErr: any) {
-        console.error('Ошибка загрузки цен:', priceErr)
-        message.error('Ошибка загрузки прайс-листа: ' + (priceErr.response?.data?.detail || priceErr.message))
       }
 
       // 2. Загрузка пользователей и ролевых прав (только если есть доступ к управлению пользователями)
@@ -1470,7 +1484,66 @@ export default function AdminPage() {
     )
   }
 
+  useEffect(() => {
+    if (!canEditSettings) return
+    let active = true
+    void api.get('/api/labels/batches/network-printer', { timeout: 5000 })
+      .then(({ data }) => {
+        if (!active) return
+        if (!data.can_edit) {
+          setPrinterError('Нет права менять настройки принтера')
+          return
+        }
+        setPrinterAddress(data.ip_address ?? '')
+        setPrinterLoaded(true)
+      })
+      .catch((error) => {
+        if (active) setPrinterError(error.response?.data?.detail || 'Не удалось загрузить настройки принтера')
+      })
+      .finally(() => {
+        if (active) setPrinterLoading(false)
+      })
+    return () => { active = false }
+  }, [canEditSettings])
+
+  const saveNetworkPrinter = async () => {
+    if (!printerLoaded || printerSaving) return
+    setPrinterSaving(true)
+    setPrinterError('')
+    try {
+      const { data } = await api.put('/api/labels/batches/network-printer', { ip_address: printerAddress.trim() })
+      setPrinterAddress(data.ip_address ?? '')
+      message.success(data.configured ? 'Адрес GoDEX сохранён' : 'Сетевая печать отключена')
+    } catch (error: any) {
+      setPrinterError(error.response?.data?.detail || 'Не удалось сохранить настройки принтера')
+    } finally {
+      setPrinterSaving(false)
+    }
+  }
+
   const mainTabs = []
+  if (canEditSettings) {
+    mainTabs.push({
+      key: 'general',
+      label: 'Общие настройки',
+      children: (
+        <Card title={<Space><PrinterOutlined />Сетевой принтер GoDEX</Space>} loading={printerLoading}>
+          <Form layout="vertical" onFinish={() => void saveNetworkPrinter()}>
+            <Form.Item label="IP-адрес принтера" htmlFor="assembly-printer-ip"
+              extra="Адрес общий для терминалов сборки. Пустое поле отключает прямую печать.">
+              <Input id="assembly-printer-ip" value={printerAddress} placeholder="192.168.1.37"
+                inputMode="decimal" autoComplete="off" disabled={!printerLoaded || printerSaving}
+                onChange={(event) => setPrinterAddress(event.target.value)} />
+            </Form.Item>
+            {printerError && <Alert type="error" showIcon message={printerError} style={{ marginBottom: 12 }} />}
+            <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={printerSaving} disabled={!printerLoaded}>
+              Сохранить
+            </Button>
+          </Form>
+        </Card>
+      ),
+    })
+  }
   if (canManageUsers) {
     mainTabs.push(
       {
@@ -1493,7 +1566,7 @@ export default function AdminPage() {
       },
     )
   }
-  mainTabs.push(
+  if (canEditPrices) mainTabs.push(
     {
       key: 'prices',
       label: (
@@ -1522,12 +1595,12 @@ export default function AdminPage() {
     <div style={{ padding: '24px', maxWidth: 1400, margin: '0 auto' }}>
       <div style={{ marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>
-          {canManageUsers ? '⚙️ Панель администратора' : '💰 Прайс-лист дверей и фурнитуры'}
+          {canManageUsers ? '⚙️ Панель администратора' : canEditSettings ? 'Настройки' : '💰 Прайс-лист дверей и фурнитуры'}
         </Title>
         <Text type="secondary">
           {canManageUsers
             ? 'Управление учётными записями, ролями доступа сотрудников, прайсами и правилами видимости калькуляторов.'
-            : 'Управление ценами, наименованиями и типами дверей для позиций каталога фабрики.'}
+            : canEditSettings ? 'Настройки оборудования для производства.' : 'Управление ценами, наименованиями и типами дверей для позиций каталога фабрики.'}
         </Text>
       </div>
 

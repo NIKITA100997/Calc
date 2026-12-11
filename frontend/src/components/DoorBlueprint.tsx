@@ -24,6 +24,8 @@ export interface BlueprintProps {
   isFramuga?: boolean
   framugaType?: string
   framugaHeight?: number
+  framugaGlassWidth?: number
+  framugaGlassHeight?: number
   withNalichnik?: boolean
   hasNizhnik?: boolean
   glazing2Type?: string
@@ -34,6 +36,7 @@ export interface BlueprintProps {
   onSelectSection?: (section: 'dimensions' | 'finishing' | 'glazing' | 'hardware' | 'base_items') => void
   activeTab?: string
   showSectionSelector?: boolean
+  displayScale?: number
 }
 
 export const RAL_HEX_MAP: Record<string, string> = {
@@ -71,6 +74,8 @@ export default function DoorBlueprint({
   bumper = 'none',
   framugaType = 'none',
   framugaHeight = 300,
+  framugaGlassWidth,
+  framugaGlassHeight,
   glazing2Type = 'none',
   glass2Width = 300,
   glass2Height = 500,
@@ -80,6 +85,7 @@ export default function DoorBlueprint({
   onSelectSection,
   activeTab,
   showSectionSelector = true,
+  displayScale = 1,
 }: BlueprintProps) {
   if (isFramuga) {
     const fw = Math.max(width || 900, 200)
@@ -105,9 +111,10 @@ export default function DoorBlueprint({
     return (
       <div style={{ textAlign: 'center', padding: '10px 0' }}>
         <svg
-          width={sW + pad * 2}
-          height={sH + pad * 2}
-          style={{ overflow: 'visible' }}
+          width={(sW + pad * 2) * displayScale}
+          height={(sH + pad * 2) * displayScale}
+          viewBox={`0 0 ${sW + pad * 2} ${sH + pad * 2}`}
+          style={{ maxWidth: '100%', height: 'auto', overflow: 'visible' }}
         >
           <g stroke="#94a3b8" strokeWidth={1} fill="none">
             <line x1={pad} y1={pad - 6} x2={pad + sW} y2={pad - 6} />
@@ -171,6 +178,8 @@ export default function DoorBlueprint({
   const boxW = Math.round(width * scale)
   const boxH = Math.round(height * scale)
   const framugaH = hasFramuga ? Math.round((framugaHeight || 300) * scale) : 0
+  const upperGlassW = Math.max(1, Math.min(boxW - 8, framugaGlassWidth ? framugaGlassWidth * scale : boxW - 16))
+  const upperGlassH = Math.max(1, Math.min(framugaH - 4, framugaGlassHeight ? framugaGlassHeight * scale : framugaH - 8))
   const pad = 24
 
   // Полотно
@@ -262,9 +271,10 @@ export default function DoorBlueprint({
       </div>
 
       <svg
-        width={boxW + pad * 2}
-        height={boxH + framugaH + pad * 2}
-        style={{ overflow: 'visible' }}
+        width={(boxW + pad * 2) * displayScale}
+        height={(boxH + framugaH + pad * 2) * displayScale}
+        viewBox={`0 0 ${boxW + pad * 2} ${boxH + framugaH + pad * 2}`}
+        style={{ maxWidth: '100%', height: 'auto', overflow: 'visible' }}
       >
         {/* Стрелки габаритов */}
         <g
@@ -315,18 +325,25 @@ export default function DoorBlueprint({
             />
             {framugaType === 'with_glass' && (
               <rect
-                x={pad + 8}
-                y={pad + 6}
-                width={boxW - 16}
-                height={Math.max(10, framugaH - 12)}
+                x={pad + (boxW - upperGlassW) / 2}
+                y={pad + (framugaH - upperGlassH) / 2}
+                width={upperGlassW}
+                height={upperGlassH}
                 fill="#bae0ff"
                 stroke="#0958d9"
                 strokeWidth={1}
                 rx={1}
               />
             )}
-            <text x={pad + boxW / 2} y={pad + framugaH / 2 + 3} fill="#ffffff" fontSize={8} textAnchor="middle">
-              Фрамуга {framugaHeight} мм
+            {framugaType === 'with_vent' && [1, 2, 3, 4].map((slat) => (
+              <line key={slat} x1={pad + 6} x2={pad + boxW - 6}
+                y1={pad + framugaH * slat / 5} y2={pad + framugaH * slat / 5} stroke="#334155" />
+            ))}
+            <path d={`M ${pad + boxW + 5} ${pad} h 7 m -3 0 v ${framugaH} m -4 0 h 7`}
+              fill="none" stroke="#64748b" />
+            <text x={pad + boxW + 17} y={pad + framugaH / 2} fill="#475569" fontSize={8} textAnchor="middle"
+              transform={`rotate(-90 ${pad + boxW + 17} ${pad + framugaH / 2})`}>
+              {framugaHeight} мм
             </text>
           </g>
         )}

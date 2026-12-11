@@ -159,11 +159,12 @@ def render_label_image(
 
     line_y = int(122 * scale)
     line_width = max(2, int(4 * scale))
-    draw.line([(15, line_y), (w_px - 15, line_y)], fill="black", width=line_width)
+    side_inset = int(15 * scale)
+    draw.line([(side_inset, line_y), (w_px - side_inset, line_y)], fill="black", width=line_width)
 
     # 2. Колонки
-    x_left = 15
-    x_right = w_px - 15
+    x_left = side_inset
+    x_right = w_px - side_inset
     total_w = x_right - x_left
 
     if has_client_mark:
@@ -215,6 +216,8 @@ def render_label_image(
     ):
         cx = xs[col_idx]
         cw = col_widths[col_idx]
+        if not text.strip():
+            return
         avail_len = max_text_width if max_text_width else (bottom_y - start_y - int(18 * scale))
         avail_thickness = cw - int(12 * scale)
 
@@ -260,19 +263,20 @@ def render_label_image(
                 spacing = max(3, int(6 * scale))
                 total_th = len(lines) * line_h + (len(lines) - 1) * spacing
 
-        # Чистый RGB на белом фоне без альфа-канала предотвращает полутоновые артефакты при повороте
-        pad = max(8, int(16 * scale))
-        txt_im = Image.new("RGB", (max_w + pad * 2, total_th + pad * 2), "white")
-        d = ImageDraw.Draw(txt_im)
-        curr_y = pad
+        # Маска точного размера не закрашивает рамку белыми полями.
+        mask = Image.new("L", (max(1, max_w), max(1, total_th)))
+        d = ImageDraw.Draw(mask)
+        curr_y = 0
         for l in lines:
-            d.text((pad, curr_y), l, fill="black", font=chosen_font)
+            left, top, _, _ = draw.textbbox((0, 0), l, font=chosen_font)
+            d.text((-left, curr_y - top), l, fill=255, font=chosen_font)
             curr_y += line_h + spacing
 
-        # Точный ортогональный поворот на 270 градусов без интерполяционных искажений
-        rot_im = txt_im.transpose(Image.ROTATE_270)
+        # Если название не поместилось даже минимальным шрифтом, уменьшаем весь текст.
+        mask.thumbnail((max(1, avail_len), max(1, avail_thickness)), Image.Resampling.LANCZOS)
+        rot_im = mask.transpose(Image.ROTATE_270)
         px = cx + (cw - rot_im.width) // 2
-        im.paste(rot_im, (px, start_y))
+        im.paste((0, 0, 0), (px, start_y, px + rot_im.width, start_y + rot_im.height), rot_im)
 
     # Колонка 0: Заявка: {номер} + линия + крупный номер двери
     order_val = fields.get("order_num", "1")
@@ -314,6 +318,85 @@ def render_label_image(
     return im
 
 
+def is_transom_label(fields: Dict[str, str]) -> bool:
+    return (fields.get("door_title") or "").lstrip().casefold().startswith("фрамуг")
+
+
+def generate_vector_label_pdf(fields: Dict[str, str], orientation: str) -> bytes:
+    return generate_vector_labels_pdf([fields], orientation)
+
+
+def generate_vector_labels_pdf(labels: List[Dict[str, str]], orientation: str) -> bytes:
+    """Печатная этикетка с текстом и линиями PDF, в физических размерах."""
+    from reportlab.lib.units import mm
+    from reportlab.lib.utils import simpleSplit
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen.canvas import Canvas
+
+    font_name = "DoorLabelBold"
+    if font_name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(font_name, _get_font(bold=True).path))
+
+    buffer = io.BytesIO()
+    dimensions = (80 * mm, 100 * mm) if orientation == "vertical" else (100 * mm, 80 * mm)
+    page = Canvas(buffer, pagesize=dimensions)
+    for fields in labels:
+        if orientation == "vertical":
+            page.translate(0, 100 * mm)
+            page.rotate(-90)
+
+        def write(text: str, x: float, bottom: float, width: float, height: float, size: float, *, centered: bool = False):
+            if not text.strip():
+                return
+            text = " ".join(text.split())
+            while True:
+                lines = simpleSplit(text, font_name, size, width * mm)
+                leading = size * 1.15
+                if len(lines) * leading <= height * mm and all(
+                    pdfmetrics.stringWidth(line, font_name, size) <= width * mm for line in lines
+                ):
+                    break
+                size *= 0.92
+            page.setFont(font_name, size)
+            first_baseline = (bottom + height / 2) * mm + (len(lines) - 1) * leading / 2 - size * 0.33
+            draw_line = page.drawCentredString if centered else page.drawString
+            anchor_x = x + width / 2 if centered else x
+            for index, line in enumerate(lines):
+                draw_line(anchor_x * mm, first_baseline - index * leading, line)
+
+        page.saveState()
+        page.translate(0, 2 * mm)
+        page.rotate(90)
+        write(fields.get("company", DEFAULT_COMPANY), 0, -11, 76, 10, 22, centered=True)
+        write(fields.get("email", DEFAULT_EMAIL), 0, -18, 76, 7, 15, centered=True)
+        page.restoreState()
+
+        marking = (fields.get("client_marking") or "").strip()
+        rows = [
+            (fields.get("door_title", ""), 30),
+            (fields.get("dims_and_side", ""), 28),
+            ("ЦВЕТ: " + fields.get("color", ""), 28),
+        ]
+        if marking:
+            rows.insert(1, ("МАРКИРОВКА: " + marking, 26))
+
+        page.setLineWidth(0.55)
+        page.rect(19 * mm, 2 * mm, 79 * mm, 76 * mm)
+        row_height = 58 / len(rows)
+        for index, (value, size) in enumerate(rows, start=1):
+            bottom = 78 - index * row_height
+            page.line(19 * mm, bottom * mm, 98 * mm, bottom * mm)
+            write(value, 21, bottom + 1, 75, row_height - 2, size)
+
+        page.line(72 * mm, 2 * mm, 72 * mm, 20 * mm)
+        write("Заявка: " + str(fields.get("order_num", "1")), 21, 3, 49, 16, 24)
+        write(str(fields.get("door_num", "1")), 74, 3, 22, 16, 38)
+        page.showPage()
+    page.save()
+    return buffer.getvalue()
+
+
 def generate_single_label_pdf(fields: Dict[str, str], orientation: str = "horizontal", dpi: int = 300) -> bytes:
     """Генерирует PDF-файл этикетки 100x80 мм (или 80x100 мм) с чётким разрешением 300 DPI."""
     im = render_label_image(fields, orientation=orientation, dpi=dpi)
@@ -340,8 +423,19 @@ def generate_single_label_png(fields: Dict[str, str], orientation: str = "vertic
     """Возвращает чёткие байты PNG для предпросмотра в интерфейсе."""
     im = render_label_image(fields, orientation=orientation, dpi=dpi)
     buf = io.BytesIO()
-    im.save(buf, "PNG")
+    im.save(buf, "PNG", dpi=(dpi, dpi))
     return buf.getvalue()
+
+
+def generate_thermal_label_png(fields: Dict[str, str], orientation: str) -> bytes:
+    """Однобитный растр для термоголовки 8 точек/мм."""
+    image = render_label_image(fields, orientation=orientation, dpi=600).convert("L")
+    size = (800, 640) if orientation == "horizontal" else (640, 800)
+    grayscale = image.resize(size, Image.Resampling.LANCZOS)
+    monochrome = grayscale.point([0] * 168 + [255] * 88, mode="1")
+    buffer = io.BytesIO()
+    monochrome.save(buffer, "PNG", dpi=(203.2, 203.2))
+    return buffer.getvalue()
 
 
 _CODE128_PATTERNS = [
