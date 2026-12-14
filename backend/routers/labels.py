@@ -11,7 +11,6 @@ import json
 import os
 import re
 import sys
-from collections import Counter
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote
 
@@ -23,7 +22,7 @@ import database as db
 import label_generator as lg
 from backend.auth import get_fire_company_user, get_optional_user
 from backend.routers.orders import validate_production_launch
-from backend.services import assembly_godex
+from backend.services import assembly_godex, packing_status
 from backend.services.specification_labels import parse_specification, preview_specification
 
 router = APIRouter(prefix="/api/labels", tags=["labels"])
@@ -53,40 +52,8 @@ def _label_revision(fields: dict | list[dict], orientation: str, format: str = "
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def _packing_key(fields: dict) -> tuple:
-    def normalize(value: str) -> str:
-        return " ".join(str(value or "").casefold().split())
-
-    size_and_side = normalize(fields.get("dims_and_side", ""))
-    size_and_side = re.sub(r"(?<=\d)\s*(?:x|х|×)\s*(?=\d)", "х", size_and_side)
-    size_and_side = re.sub(r"(?<=\d)\s(?=\d)", "", size_and_side)
-    return (
-        normalize(fields.get("door_title", "")),
-        normalize(fields.get("client_marking", "")),
-        size_and_side,
-        normalize(fields.get("color", "")),
-    )
-
-
 def _verify_specification_for_packing(items, labels) -> bool:
-    expected = Counter()
-    for item in items:
-        try:
-            params = json.loads(item["params_json"])
-            if not isinstance(params, dict):
-                return False
-            fields = lg.format_label_fields(
-                {**params, "width": item["width"], "height": item["height"], "panels": item["panels"]},
-                client_marking=item["client_marking"] or "", door_description=item["door_description"],
-            )
-        except (TypeError, ValueError):
-            return False
-        key = _packing_key(fields)
-        # One label signature must resolve to one order position.
-        if key in expected or not all(key[index] for index in (0, 2, 3)):
-            return False
-        expected[key] = item["quantity"]
-    return expected == Counter(_packing_key(label) for label in labels)
+    return packing_status.verify_packing(items, labels)
 
 
 class LabelPreviewIn(BaseModel):
@@ -478,6 +445,7 @@ def create_assembly_label_batch(data: CreateLabelBatchIn, user: dict = Depends(g
             link_production_order=data.link_production_order,
             validate_launch=validate_specification_launch,
             verify_packing=_verify_specification_for_packing,
+            resolve_packing=packing_status.resolve_order_item_ids,
             create_specification_order=create_specification_order if (data.new_order_client or "").strip() else None,
             selected_order_id=data.selected_order_id,
         )

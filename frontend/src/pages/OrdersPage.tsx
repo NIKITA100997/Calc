@@ -59,21 +59,22 @@ import { CopyOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { api, authApi } from '../api'
 
-type PositionColumnKey = 'item_number' | 'door_description' | 'client_marking' | 'size' | 'quantity' | 'unit_price' | 'total_price' | 'actions'
+type PositionColumnKey = 'item_number' | 'door_description' | 'client_marking' | 'size' | 'quantity' | 'assembly' | 'unit_price' | 'total_price' | 'actions'
 type PositionColumnWidths = Record<PositionColumnKey, number>
 
 const POSITION_COLUMN_KEYS: PositionColumnKey[] = [
-  'item_number', 'door_description', 'client_marking', 'size', 'quantity', 'unit_price', 'total_price', 'actions',
+  'item_number', 'door_description', 'client_marking', 'size', 'quantity', 'assembly', 'unit_price', 'total_price', 'actions',
 ]
 const POSITION_COLUMN_DEFAULTS: PositionColumnWidths = {
   item_number: 5,
-  door_description: 26,
-  client_marking: 13,
+  door_description: 24,
+  client_marking: 12,
   size: 8,
   quantity: 6,
-  unit_price: 11,
-  total_price: 11,
-  actions: 20,
+  assembly: 9,
+  unit_price: 10,
+  total_price: 10,
+  actions: 16,
 }
 const POSITION_COLUMN_MIN_PX: PositionColumnWidths = {
   item_number: 38,
@@ -81,9 +82,22 @@ const POSITION_COLUMN_MIN_PX: PositionColumnWidths = {
   client_marking: 72,
   size: 58,
   quantity: 48,
+  assembly: 96,
   unit_price: 74,
   total_price: 74,
   actions: 112,
+}
+
+// Времена упаковки и печати хранятся в БД в UTC (CURRENT_TIMESTAMP) — показываем в местном времени.
+function formatUtcDateTime(value?: string | null): string | null {
+  if (!value) return null
+  const normalized = value.trim().replace(' ', 'T')
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/i.test(normalized)
+  const date = new Date(hasZone ? normalized : normalized + 'Z')
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString('ru-RU', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  })
 }
 
 function loadPositionColumnWidths(): PositionColumnWidths {
@@ -1383,13 +1397,28 @@ export default function OrdersPage() {
                     <div>🛠 Готовность: <b>{selectedOrder.ready_date || '—'}</b></div>
                     <div>🚚 Отгрузка: <b>{selectedOrder.ship_date || '—'}</b></div>
                     <div>🏷 Начальный номер шильды: <b>{selectedOrder.starting_shield_num || '—'}</b></div>
-                    {selectedOrder.packing && (
-                      <div>
-                        Упаковано <b>{selectedOrder.packing.packed_doors} из {selectedOrder.packing.total_doors}</b>
-                        {selectedOrder.stage === 'in_production' && selectedOrder.packing.packed_doors === selectedOrder.packing.total_doors
-                          && <div>Сверьте комплект с заказом и подтвердите готовность.</div>}
-                      </div>
-                    )}
+                    {selectedOrder.packing && (() => {
+                      const packing = selectedOrder.packing
+                      const total = packing.total_doors ?? 0
+                      const printedAt = formatUtcDateTime(packing.last_printed_at)
+                      const packedAt = formatUtcDateTime(packing.last_packed_at)
+                      const fullyPacked = total > 0 && packing.packed_doors === total
+                      return (
+                        <div>
+                          <div>
+                            🖨 Напечатано <b>{packing.printed_doors ?? 0} из {total}</b>
+                            {printedAt && <span> · {printedAt}{packing.last_printed_by_name ? ' · ' + packing.last_printed_by_name : ''}</span>}
+                          </div>
+                          <div>
+                            📦 Упаковано <b>{packing.packed_doors} из {total}</b>
+                            {packedAt && <span> · {packedAt}{packing.last_packed_by_name ? ' · ' + packing.last_packed_by_name : ''}</span>}
+                          </div>
+                          {packing.batch_count > 1 && <div>Комплектов этикеток: {packing.batch_count}</div>}
+                          {selectedOrder.stage === 'in_production' && fullyPacked
+                            && <div>Сверьте комплект с заказом и подтвердите готовность.</div>}
+                        </div>
+                      )
+                    })()}
                   </div>
                 }
               />
@@ -1527,6 +1556,37 @@ export default function OrdersPage() {
                   dataIndex: 'quantity',
                   ...positionColumnProps('quantity', 'Количество'),
                   render: (q: number) => <b>{q} шт.</b>,
+                },
+                {
+                  title: 'Сборка',
+                  key: 'assembly',
+                  ...positionColumnProps('assembly', 'Сборка'),
+                  render: (_: any, r: any) => {
+                    const packing = r.packing
+                    if (!packing) {
+                      return <span style={{ color: '#cbd5e1' }} title="По этой позиции нет этикеток в комплектах заказа">—</span>
+                    }
+                    const printedAt = formatUtcDateTime(packing.last_printed_at)
+                    const packedAt = formatUtcDateTime(packing.last_packed_at)
+                    const fullyPacked = packing.total_doors > 0 && packing.packed_doors === packing.total_doors
+                    return (
+                      <Tooltip
+                        title={
+                          <div style={{ fontSize: 12 }}>
+                            <div>Печать: {printedAt ? `${printedAt}${packing.last_printed_by_name ? ' · ' + packing.last_printed_by_name : ''}` : 'пока не печаталось'}</div>
+                            <div>Упаковка: {packedAt ? `${packedAt}${packing.last_packed_by_name ? ' · ' + packing.last_packed_by_name : ''}` : 'пока не упаковано'}</div>
+                          </div>
+                        }
+                      >
+                        <div style={{ fontSize: 12, lineHeight: 1.5, cursor: 'help' }}>
+                          <div>🖨 {packing.printed_doors} / {packing.total_doors}</div>
+                          <div style={{ color: fullyPacked ? '#16a34a' : undefined, fontWeight: fullyPacked ? 600 : 400 }}>
+                            📦 {packing.packed_doors} / {packing.total_doors}
+                          </div>
+                        </div>
+                      </Tooltip>
+                    )
+                  },
                 },
                 {
                   title: 'Цена за шт.',

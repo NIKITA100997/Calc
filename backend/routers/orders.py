@@ -31,6 +31,7 @@ import pasport_generator as pg
 import label_generator as lg
 from backend.auth import get_current_user, get_fire_company_user, get_optional_user
 from backend.services import materials_summary as ms
+from backend.services import packing_status
 from backend.naryad_glazing import validate_glazing_position
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
@@ -213,6 +214,20 @@ def get_order_details(order_id: int):
     order["kp_generation_stale"] = bool(order.get("kp_snapshot_hash") and order["kp_snapshot_hash"] != current_hash)
     order["kp_generated"] = bool(order.get("kp_snapshot_hash"))
     order["packing"] = db.get_order_packing_progress(order_id)
+
+    # Статус печати и упаковки по каждой позиции: привязанные этикетки плюс старые
+    # комплекты без привязки, которые сопоставляются по названию, размеру и цвету.
+    legacy_labels = db.get_unlinked_label_items(order_id)
+    packing_by_item = packing_status.item_packing_progress(
+        raw_items,
+        db.get_order_items_packing_progress(order_id),
+        legacy_labels,
+        db.get_user_names(
+            row[key] for row in legacy_labels for key in ("last_printed_by", "packed_by")
+        ),
+    )
+    for it_dict in items:
+        it_dict["packing"] = packing_by_item.get(it_dict["id"])
     return {
         "order": order,
         "items": items,

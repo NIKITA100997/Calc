@@ -83,6 +83,17 @@ type LabelGroup = {
   label_count: number
 }
 
+type SpecRowSummary = {
+  key: string
+  source_row: number
+  item_number: string
+  description: string
+  declared: number | null
+  created: number
+  job_range: string
+  errors: string[]
+}
+
 type ParseIssue = { kind: string; row: number | null; message: string }
 type ParsedSpecification = {
   filename: string
@@ -189,6 +200,7 @@ export default function QuickLabelsPage() {
   const [manualOrientation, setManualOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
   const [manualPreview, setManualPreview] = useState<{ label: LabelFields; orientation: string; url?: string } | null>(null)
   const [filterMode, setFilterMode] = useState<'all' | 'errors' | 'valid'>('all')
+  const [selectedSpecRow, setSelectedSpecRow] = useState<number | null>(null)
   const [messageApi, messageContext] = message.useMessage()
 
   const canAssignTransom = (() => {
@@ -316,6 +328,7 @@ export default function QuickLabelsPage() {
 
       const { data } = await api.post<ParsedSpecification>('/api/labels/specification/parse', body)
       setParsed(data)
+      setSelectedSpecRow(null)
       setSelectedId(data.labels[0]?.id ?? null)
       setIsMappingModalOpen(false)
       messageApi.success(`Успешно сформировано ${data.labels.length} этикеток из ${data.groups.length} строк`)
@@ -481,14 +494,112 @@ export default function QuickLabelsPage() {
 
   const filteredLabels = useMemo(() => {
     if (!parsed) return []
+    const byRow = selectedSpecRow === null
+      ? parsed.labels
+      : parsed.labels.filter((l) => l.source_row === selectedSpecRow)
     if (filterMode === 'errors') {
-      return parsed.labels.filter((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) > 0)
+      return byRow.filter((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) > 0)
     }
     if (filterMode === 'valid') {
-      return parsed.labels.filter((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) === 0)
+      return byRow.filter((l) => (labelIssuesMap.get(l.id)?.errors.length ?? 0) === 0)
     }
-    return parsed.labels
-  }, [parsed, filterMode, labelIssuesMap])
+    return byRow
+  }, [parsed, filterMode, labelIssuesMap, selectedSpecRow])
+
+  // Сводка по строкам спецификации: что заявлено в Excel и сколько этикеток создано.
+  const specSummary = useMemo<SpecRowSummary[]>(() => {
+    if (!parsed) return []
+    const rows = new Map<number, SpecRowSummary>()
+    parsed.groups.forEach((group) => {
+      rows.set(group.source_row, {
+        key: 'row-' + group.source_row,
+        source_row: group.source_row,
+        item_number: group.item_number || '—',
+        description: group.description || '—',
+        declared: group.quantity,
+        created: 0,
+        job_range: group.job_range || '—',
+        errors: [],
+      })
+    })
+    parsed.labels.forEach((label) => {
+      const row = rows.get(label.source_row)
+      if (!row) return
+      row.created += 1
+      ;(labelIssuesMap.get(label.id)?.errors ?? []).forEach((error) => {
+        if (!row.errors.includes(error)) row.errors.push(error)
+      })
+    })
+    parsed.issues.forEach((issue) => {
+      if (issue.row === null) return
+      let row = rows.get(issue.row)
+      if (!row) {
+        row = {
+          key: 'row-' + issue.row,
+          source_row: issue.row,
+          item_number: '—',
+          description: 'Строка без этикеток',
+          declared: null,
+          created: 0,
+          job_range: '—',
+          errors: [],
+        }
+        rows.set(issue.row, row)
+      }
+      if (!row.errors.includes(issue.message)) row.errors.push(issue.message)
+    })
+    return [...rows.values()].sort((a, b) => a.source_row - b.source_row)
+  }, [parsed, labelIssuesMap])
+
+  const specSummaryColumns: ColumnsType<SpecRowSummary> = [
+    { title: 'Строка Excel', dataIndex: 'source_row', width: 95 },
+    { title: '№', dataIndex: 'item_number', width: 70 },
+    { title: 'Наименование', dataIndex: 'description', ellipsis: true },
+    {
+      title: 'Заявлено',
+      dataIndex: 'declared',
+      width: 95,
+      align: 'right',
+      render: (value: number | null) => value ?? '—',
+    },
+    {
+      title: 'Создано этикеток',
+      dataIndex: 'created',
+      width: 140,
+      align: 'right',
+      render: (value: number, row) => (
+        row.declared !== null && value !== row.declared
+          ? <Tag color="error" style={{ margin: 0, fontWeight: 700 }}>{value}</Tag>
+          : <span style={{ fontWeight: 600 }}>{value}</span>
+      ),
+    },
+    { title: 'Диапазон нарядов', dataIndex: 'job_range', width: 170, ellipsis: true },
+    {
+      title: 'Ошибки строки',
+      dataIndex: 'errors',
+      width: 150,
+      render: (errors: string[]) => {
+        if (!errors.length) return <Tag color="success" style={{ margin: 0 }}>OK</Tag>
+        return (
+          <Tooltip
+            color="#cf1322"
+            title={
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>Ошибки строки ({errors.length}):</div>
+                <ul style={{ margin: 0, paddingLeft: 16 }}>
+                  {errors.map((error, idx) => <li key={idx}>{error}</li>)}
+                </ul>
+              </div>
+            }
+          >
+            <Tag color="error" style={{ margin: 0, fontWeight: 600, cursor: 'pointer' }}>
+              {errors.length} {errors.length === 1 ? 'ошибка' : 'ошибки'}
+            </Tag>
+          </Tooltip>
+        )
+      },
+    },
+  ]
 
   const jumpToFirstError = useCallback(() => {
     if (!parsed) return
@@ -1541,6 +1652,7 @@ export default function QuickLabelsPage() {
                     icon={<ReloadOutlined />}
                     onClick={() => {
                       setParsed(null)
+                      setSelectedSpecRow(null)
                       setSelectedId(null)
                       setPreviewUrl(null)
                       setSelectedFile(null)
@@ -1624,6 +1736,38 @@ export default function QuickLabelsPage() {
           )}
           {validation.warnings.map((warning) => <Alert key={warning} type="warning" showIcon message={warning} style={{ marginBottom: 8 }} />)}
           {parsed.expected_total !== null && parsed.expected_total === labels.length && <Alert type="success" showIcon message={`Итог проверен: ${labels.length} этикеток, как в спецификации.`} style={{ marginBottom: 10 }} />}
+
+          <Card
+            size="small"
+            title="Сводка по строкам спецификации"
+            style={{ marginBottom: 14 }}
+            extra={selectedSpecRow !== null ? (
+              <Space size={6}>
+                <Tag color="blue" style={{ margin: 0 }}>Фильтр: строка {selectedSpecRow}</Tag>
+                <Button size="small" onClick={() => setSelectedSpecRow(null)}>Показать все строки</Button>
+              </Space>
+            ) : (
+              <Typography.Text type="secondary">Нажмите на строку, чтобы отфильтровать этикетки</Typography.Text>
+            )}
+          >
+            <Table<SpecRowSummary>
+              size="small"
+              rowKey="key"
+              columns={specSummaryColumns}
+              dataSource={specSummary}
+              pagination={false}
+              scroll={{ x: 900 }}
+              rowClassName={(record) => [
+                record.errors.length ? 'label-row-error' : '',
+                record.source_row === selectedSpecRow ? 'label-row-selected' : '',
+              ].filter(Boolean).join(' ')}
+              onRow={(record) => ({
+                onClick: () => setSelectedSpecRow((current) => current === record.source_row ? null : record.source_row),
+                style: { cursor: 'pointer' },
+              })}
+              locale={{ emptyText: <Empty description="Нет строк спецификации" /> }}
+            />
+          </Card>
 
           <Row gutter={[14, 14]} align="top">
             <Col xs={24} xl={15}>

@@ -813,6 +813,8 @@ def init_db():
             cursor.execute('ALTER TABLE label_batch_items ADD COLUMN packed_at TEXT')
         if 'packed_by' not in label_columns:
             cursor.execute('ALTER TABLE label_batch_items ADD COLUMN packed_by INTEGER REFERENCES users(id)')
+        if 'order_item_id' not in label_columns:
+            cursor.execute('ALTER TABLE label_batch_items ADD COLUMN order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL')
 
         # Additive company ownership for business rows. The default deliberately
         # keeps legacy Streamlit writes in the existing fire-door workspace.
@@ -3830,12 +3832,17 @@ def _create_order_from_label_specification(conn, invoice_num, user_id, specifica
     return order_id
 
 
-def create_label_batch(invoice_num: str, labels_fields: list, orientation: str = 'horizontal', source_filename: str = '', user_id: int = None, link_production_order: bool = False, validate_launch=None, verify_packing=None, create_specification_order=None, selected_order_id: int = None):
-    """Создаёт сборочную партию этикеток из распознанной спецификации."""
+def create_label_batch(invoice_num: str, labels_fields: list, orientation: str = 'horizontal', source_filename: str = '', user_id: int = None, link_production_order: bool = False, validate_launch=None, verify_packing=None, create_specification_order=None, selected_order_id: int = None, resolve_packing=None):
+    """Создаёт сборочную партию этикеток из распознанной спецификации.
+
+    resolve_packing(order_items, labels_fields) -> list[int | None] — привязка каждой
+    этикетки к позиции заказа; нужна для статуса печати и упаковки по строкам заказа.
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
         production_order_id = None
         packing_signature = None
+        packing_item_ids = None
         start_production = False
         if link_production_order:
             cursor.execute('BEGIN IMMEDIATE')
@@ -3885,6 +3892,10 @@ def create_label_batch(invoice_num: str, labels_fields: list, orientation: str =
             packing_items = _packing_order_items(conn, production_order_id)
             if verify_packing and verify_packing(packing_items, labels_fields):
                 packing_signature = _packing_order_signature(packing_items)
+            if resolve_packing is not None:
+                resolved = resolve_packing(packing_items, labels_fields)
+                if resolved is not None and len(resolved) == len(labels_fields):
+                    packing_item_ids = resolved
         cursor.execute('''
             INSERT INTO label_batches (invoice_num, source_filename, orientation, total_doors, printed_doors, created_by, company_code, order_id, packing_order_signature)
             SELECT ?, ?, ?, ?, 0, ?, ?, ?, ?
@@ -3900,10 +3911,11 @@ def create_label_batch(invoice_num: str, labels_fields: list, orientation: str =
         for idx, fields in enumerate(labels_fields, start=1):
             scan_code = f"LBL-{batch_id}-{idx}"
             door_num = str(fields.get('door_num') or idx)
+            order_item_id = packing_item_ids[idx - 1] if packing_item_ids else None
             cursor.execute('''
-                INSERT INTO label_batch_items (batch_id, seq_num, scan_code, door_num, fields_json, printed_count)
-                VALUES (?, ?, ?, ?, ?, 0)
-            ''', (batch_id, idx, scan_code, door_num, json.dumps(fields, ensure_ascii=False)))
+                INSERT INTO label_batch_items (batch_id, seq_num, scan_code, door_num, fields_json, printed_count, order_item_id)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+            ''', (batch_id, idx, scan_code, door_num, json.dumps(fields, ensure_ascii=False), order_item_id))
         if start_production:
             cursor.execute("""
                 UPDATE orders SET stage = 'in_production', launch_date = ?, ready_date = ?,
@@ -4085,15 +4097,122 @@ def mark_label_batch_item_printed(item_id: int, user_id: int = None, allow_dupli
 
 
 def get_order_packing_progress(order_id: int):
+    """Сводка по всем комплектам этикеток заказа: печать, упаковка и кто делал последним.
+
+    Возвращает None, если у заказа нет ни одного комплекта. Времена в БД — UTC.
+    """
     with get_db_connection() as conn:
-        row = conn.execute('''
-            SELECT b.total_doors, COUNT(i.packed_at) AS packed_doors
-            FROM label_batches b
-            LEFT JOIN label_batch_items i ON i.batch_id = b.id
-            WHERE b.order_id = ? AND b.company_code = ?
-            GROUP BY b.id
+        batches = conn.execute('''
+            SELECT COUNT(*) AS batch_count, COALESCE(SUM(total_doors), 0) AS total_doors
+            FROM label_batches
+            WHERE order_id = ? AND company_code = ?
         ''', (order_id, FIRE_COMPANY_CODE)).fetchone()
-        return dict(row) if row else None
+        if not batches or not batches['batch_count']:
+            return None
+
+        totals = conn.execute('''
+            SELECT
+                COUNT(i.packed_at) AS packed_doors,
+                COALESCE(SUM(CASE WHEN i.printed_count > 0 THEN 1 ELSE 0 END), 0) AS printed_doors,
+                MAX(i.packed_at) AS last_packed_at,
+                MAX(i.last_printed_at) AS last_printed_at
+            FROM label_batch_items i
+            JOIN label_batches b ON b.id = i.batch_id
+            WHERE b.order_id = ? AND b.company_code = ?
+        ''', (order_id, FIRE_COMPANY_CODE)).fetchone()
+
+        last_packed = conn.execute('''
+            SELECT u.full_name AS name
+            FROM label_batch_items i
+            JOIN label_batches b ON b.id = i.batch_id
+            LEFT JOIN users u ON u.id = i.packed_by
+            WHERE b.order_id = ? AND b.company_code = ? AND i.packed_at IS NOT NULL
+            ORDER BY i.packed_at DESC, i.id DESC
+            LIMIT 1
+        ''', (order_id, FIRE_COMPANY_CODE)).fetchone()
+
+        last_printed = conn.execute('''
+            SELECT u.full_name AS name
+            FROM label_batch_items i
+            JOIN label_batches b ON b.id = i.batch_id
+            LEFT JOIN users u ON u.id = i.last_printed_by
+            WHERE b.order_id = ? AND b.company_code = ? AND i.last_printed_at IS NOT NULL
+            ORDER BY i.last_printed_at DESC, i.id DESC
+            LIMIT 1
+        ''', (order_id, FIRE_COMPANY_CODE)).fetchone()
+
+        return {
+            'total_doors': batches['total_doors'],
+            'packed_doors': totals['packed_doors'] or 0,
+            'printed_doors': totals['printed_doors'] or 0,
+            'batch_count': batches['batch_count'],
+            'last_packed_at': totals['last_packed_at'],
+            'last_packed_by_name': last_packed['name'] if last_packed else None,
+            'last_printed_at': totals['last_printed_at'],
+            'last_printed_by_name': last_printed['name'] if last_printed else None,
+        }
+
+
+def get_order_items_packing_progress(order_id: int):
+    """Статус печати и упаковки по каждой позиции заказа — по привязанным этикеткам."""
+    with get_db_connection() as conn:
+        rows = conn.execute('''
+            SELECT i.order_item_id,
+                   COUNT(*) AS total_doors,
+                   SUM(CASE WHEN i.printed_count > 0 THEN 1 ELSE 0 END) AS printed_doors,
+                   COUNT(i.packed_at) AS packed_doors,
+                   MAX(i.last_printed_at) AS last_printed_at,
+                   MAX(i.packed_at) AS last_packed_at,
+                   (SELECT u.full_name FROM label_batch_items x
+                    JOIN label_batches bx ON bx.id = x.batch_id
+                    LEFT JOIN users u ON u.id = x.last_printed_by
+                    WHERE bx.order_id = ? AND bx.company_code = ? AND x.order_item_id = i.order_item_id
+                      AND x.last_printed_at IS NOT NULL
+                    ORDER BY x.last_printed_at DESC, x.id DESC LIMIT 1) AS last_printed_by_name,
+                   (SELECT u.full_name FROM label_batch_items x
+                    JOIN label_batches bx ON bx.id = x.batch_id
+                    LEFT JOIN users u ON u.id = x.packed_by
+                    WHERE bx.order_id = ? AND bx.company_code = ? AND x.order_item_id = i.order_item_id
+                      AND x.packed_at IS NOT NULL
+                    ORDER BY x.packed_at DESC, x.id DESC LIMIT 1) AS last_packed_by_name
+            FROM label_batch_items i
+            JOIN label_batches b ON b.id = i.batch_id
+            WHERE b.order_id = ? AND b.company_code = ? AND i.order_item_id IS NOT NULL
+            GROUP BY i.order_item_id
+        ''', (order_id, FIRE_COMPANY_CODE, order_id, FIRE_COMPANY_CODE, order_id, FIRE_COMPANY_CODE)).fetchall()
+        return {row['order_item_id']: dict(row) for row in rows}
+
+
+def get_unlinked_label_items(order_id: int):
+    """Этикетки комплектов заказа без привязки к позиции (комплекты до появления привязки)."""
+    with get_db_connection() as conn:
+        rows = conn.execute('''
+            SELECT i.id, i.fields_json, i.printed_count, i.last_printed_at, i.last_printed_by,
+                   i.packed_at, i.packed_by
+            FROM label_batch_items i
+            JOIN label_batches b ON b.id = i.batch_id
+            WHERE b.order_id = ? AND b.company_code = ? AND i.order_item_id IS NULL
+            ORDER BY b.id, i.seq_num
+        ''', (order_id, FIRE_COMPANY_CODE)).fetchall()
+        result = []
+        for row in rows:
+            entry = dict(row)
+            entry['fields'] = json.loads(entry.pop('fields_json'))
+            result.append(entry)
+        return result
+
+
+def get_user_names(user_ids):
+    """Имена пользователей по id — для подписей последней печати и упаковки."""
+    ids = sorted({user_id for user_id in user_ids if user_id})
+    if not ids:
+        return {}
+    placeholders = ', '.join('?' for _ in ids)
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            f'SELECT id, full_name FROM users WHERE id IN ({placeholders})', ids
+        ).fetchall()
+        return {row['id']: row['full_name'] for row in rows}
 
 
 def confirm_label_item_packed(item_id: int, batch_id: int, user_id: int, related_ids: tuple[int, ...] = ()):
