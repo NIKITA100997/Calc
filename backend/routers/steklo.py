@@ -157,6 +157,14 @@ DOOR_GLAZING_MAP = {
     },
 }
 
+# Формулы стеклопакетов — единый источник calc.GLAZING_FORMULAS (калькулятор);
+# здесь остаётся только раскладка (стёкла/дистанции/закалка) для заказа стекла.
+import calculator as _calc
+
+for _gk, _gcfg in DOOR_GLAZING_MAP.items():
+    if _gk in _calc.GLAZING_FORMULAS:
+        _gcfg['formula'] = _calc.GLAZING_FORMULAS[_gk]
+
 
 # --- Алгоритмы 2D-раскладки для интерактивной визуализации ---
 

@@ -1068,6 +1068,9 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
         params = {}
     if payload and payload.settings:
         params.update(payload.settings)
+    # Зеркалирование остекления второй створки — как в naryad.py (иначе наряд
+    # из заказа показывал бы доп. створку не так, как предпросмотр/расчёт).
+    calc.mirror_second_leaf_glazing(params)
     try:
         validate_glazing_position(params)
     except ValueError as exc:

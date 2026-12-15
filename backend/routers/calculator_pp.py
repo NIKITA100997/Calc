@@ -132,35 +132,36 @@ PP_VARIANTS = {
     },
 }
 
-_PP_FRAME_LABELS = {
-    'none': 'Без рамки',
-    'simple_no_zinc': 'Простая без цинка',
-    'simple_zinc': 'Простая оцинк.',
-    'volume_no_zinc': 'Объёмная без цинка',
-    'volume_zinc': 'Объёмная оцинк.',
-    'round_no_zinc': 'Круглая без цинка',
-    'round_zinc': 'Круглая оцинк.',
-    'glass_no_zinc': 'Под стекло без цинка',
-    'glass_zinc': 'Под стекло оцинк.',
-    'stainless': 'Рамка нерж.',
+# Подписи рамок для UI мастера — из единого справочника calc.FRAME_LABELS
+# (значения совпадают с прежними; новая позиция в calc.FRAMES попадает сюда сама).
+_PP_FRAME_LABELS = {k: calc.FRAME_LABELS.get(k, k) for k in calc.FRAMES}
+
+# Подписи остекления для UI мастера: название — из calc.GLAZING_LABELS (единый
+# источник), цена — из calc.GLAZING_PP/GLAZING_TECH. Прежние «витринные»
+# уточнения (диапазон размеров) сохранены для существующих позиций; новая
+# позиция в калькуляторе попадает в список автоматически, без правок здесь.
+_PP_GLAZING_LABEL_NOTES = {
+    'pp_small_300x400': 'диап. от 150×150',
+    'pp_small_600x400': 'диап. от 150×150',
+    'tech_small_300x400': 'диап. от 150×150',
+    'tech_small_600x400': 'диап. от 150×150',
 }
 
+
+def _pp_glazing_ui_label(key, price):
+    if key == 'none':
+        return '❌ Без остекления'
+    name = calc.GLAZING_LABELS.get(key, key)
+    unit = 'шт' if key in calc.GLAZING_FIXED_SIZE else 'м²'
+    price_txt = f"{float(price or 0):,.0f}".replace(',', ' ')
+    note = _PP_GLAZING_LABEL_NOTES.get(key)
+    extra = f", {note}" if note else ""
+    return f"{name} ({price_txt} ₽/{unit}{extra})"
+
+
 _PP_GLAZING_LABELS = {
-    'none': '❌ Без остекления',
-    'pp_small_300x400': 'ПП малое до 300×400 (3 500 ₽/шт, диап. от 150×150)',
-    'pp_small_600x400': 'ПП малое до 600×400 (5 000 ₽/шт, диап. от 150×150)',
-    'pp_sm3_24': 'ПП СМ3 24мм (13 600 ₽/м²)',
-    'pp_sm3_26': 'ПП СМ3 26мм (15 000 ₽/м²)',
-    'pp_sm4_26': 'ПП СМ4 закал. 26мм (16 600 ₽/м²)',
-    'pp_sm4_26_ei60': 'ПП СМ4 закал. EI-60 26мм (18 000 ₽/м²)',
-    'pp_round_d400': 'ПП круглое D≤400мм (7 000 ₽/шт)',
-    'tech_small_300x400': 'Тех. малое до 300×400 (3 000 ₽/шт, диап. от 150×150)',
-    'tech_small_600x400': 'Тех. малое до 600×400 (3 500 ₽/шт, диап. от 150×150)',
-    'tech_nonstand_24': 'Тех. нестандарт 24мм (4 500 ₽/м²)',
-    'tech_zak_24': 'Тех. закалённое 24мм (7 400 ₽/м²)',
-    'tech_tripleks_24_33': 'Тех. триплекс 3/3/12/3/3 (8 500 ₽/м²)',
-    'tech_tripleks_24_44': 'Тех. триплекс 4/4/8/4/4 (10 200 ₽/м²)',
-    'tech_tripleks_32': 'Тех. триплекс 32мм (16 600 ₽/м²)',
+    k: _pp_glazing_ui_label(k, v)
+    for k, v in {**calc.GLAZING_PP, **calc.GLAZING_TECH}.items()
 }
 
 BASE_ITEMS = [

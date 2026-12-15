@@ -156,12 +156,18 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             # Раскладка листов из калькулятора
             with_nalichnik = params.get("with_nalichnik", True)
             leaf_depth = params.get("leaf_depth") or 63
-            active_leaf_w = params.get("active_leaf_width") or (params.get("working_leaf_width") or 900)
+            # Ширина рабочей створки — как в калькуляторе и наряде (working_leaf_width,
+            # решение пользователя 2026-12-15); active_leaf_width — запасной вариант.
+            active_leaf_w = params.get("active_leaf_width") or 900
+            working_leaf_w = params.get("working_leaf_width") or None
             door_type = params.get("door_type", "ei60")
 
             metal_spec = None
             if door_type in ("ei60", "eis60"):
-                metal_spec = calc.get_pp60_metal_spec(panels, width, height, with_nalichnik, leaf_depth, active_leaf_w)
+                if working_leaf_w:
+                    metal_spec = calc.get_pp60_metal_spec(panels, width, height, with_nalichnik, leaf_depth, working_leaf_w)
+                if metal_spec is None:
+                    metal_spec = calc.get_pp60_metal_spec(panels, width, height, with_nalichnik, leaf_depth, active_leaf_w)
 
             # Ключ группировки по металлу
             metal_key = f"{leaf_t}_{'galv' if is_galv else 'xk'}"

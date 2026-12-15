@@ -311,6 +311,46 @@ GLAZING_FIXED_SIZE = {
     'tech_small_600x400': (600, 400),
 }
 
+# Названия позиций остекления (без цен — цены в GLAZING_PP/GLAZING_TECH) и
+# формулы стеклопакетов — единый источник для наряда/заказа стекла/КП.
+# Раньше формулы дублировались: в наряде свой сокращённый список из 9 позиций
+# (остальные писались «ф-ла: уточнить»), в steklo.py — полный из 14. Теперь
+# обе стороны читают один словарь.
+GLAZING_LABELS = {
+    'none': 'Без остекления',
+    'pp_small_300x400': 'ПП малое до 300×400',
+    'pp_small_600x400': 'ПП малое до 600×400',
+    'pp_sm3_24': 'ПП СМ3 24мм',
+    'pp_sm3_26': 'ПП СМ3 26мм',
+    'pp_sm4_26': 'ПП СМ4 закал. 26мм',
+    'pp_sm4_26_ei60': 'ПП СМ4 закал. EI-60 26мм',
+    'pp_round_d400': 'ПП круглое D≤400мм',
+    'tech_small_300x400': 'Тех. малое до 300×400',
+    'tech_small_600x400': 'Тех. малое до 600×400',
+    'tech_nonstand_24': 'Тех. нестандарт 24мм',
+    'tech_zak_24': 'Тех. закалённое 24мм',
+    'tech_tripleks_24_33': 'Тех. триплекс 3/3/12/3/3',
+    'tech_tripleks_24_44': 'Тех. триплекс 4/4/8/4/4',
+    'tech_tripleks_32': 'Тех. триплекс 32мм',
+}
+
+GLAZING_FORMULAS = {
+    'pp_sm3_24': '4М1-16-4М1',
+    'pp_sm3_26': '5М1-16-5М1',
+    'pp_sm4_26': '4М1(зак)-16-4М1(зак)',
+    'pp_sm4_26_ei60': '5М1(зак)-16-5М1(зак)',
+    'pp_small_300x400': '4М1-16-4М1',
+    'pp_small_600x400': '4М1-16-4М1',
+    'pp_round_d400': '4М1-16-4М1',
+    'tech_small_300x400': '4М1-16-4М1',
+    'tech_small_600x400': '4М1-16-4М1',
+    'tech_nonstand_24': '4М1-16-4М1',
+    'tech_zak_24': '4М1(зак)-16-4М1(зак)',
+    'tech_tripleks_24_33': '3.1.3-12-3.1.3',
+    'tech_tripleks_24_44': '4.1.4-8-4.1.4',
+    'tech_tripleks_32': '4.1.4',
+}
+
 FRAMES = {
     'none': 0,
     'simple_no_zinc': 1500,
@@ -324,6 +364,24 @@ FRAMES = {
     'stainless': 5000,
 }
 
+# Человекочитаемые названия позиций рамки остекления — ЕДИНЫЙ источник подписей
+# для калькулятора, наряда, КП и паспорта (решение пользователя 2026-12-15:
+# «названия в нарядах — из калькулятора, прямая зависимость по позициям»).
+# Новая позиция в FRAMES обязана получить здесь подпись — тогда она сама
+# попадёт и в выпадающий список, и в наряд, без правок генератора наряда.
+FRAME_LABELS = {
+    'none': 'Без рамки',
+    'simple_no_zinc': 'Простая без цинка',
+    'simple_zinc': 'Простая оцинк.',
+    'volume_no_zinc': 'Объёмная без цинка',
+    'volume_zinc': 'Объёмная оцинк.',
+    'round_no_zinc': 'Круглая без цинка',
+    'round_zinc': 'Круглая оцинк.',
+    'glass_no_zinc': 'Под стекло без цинка',
+    'glass_zinc': 'Под стекло оцинк.',
+    'stainless': 'Рамка нерж.',
+}
+
 FRAMUGI = {
     'none': 0,
     'deaf_up_to_06': 7100,
@@ -332,10 +390,26 @@ FRAMUGI = {
     'with_vent': 15500,
 }
 
+# Названия типов фрамуги — единый источник подписей (наряд, КП).
+FRAMUGA_LABELS = {
+    'none': 'Без фрамуги',
+    'deaf_up_to_06': 'Глухая до 0.6м²',
+    'deaf_nonstand': 'Глухая нестандарт',
+    'with_glass': 'Со стеклом',
+    'with_vent': 'С вент. решёткой',
+}
+
 GRILLES_LUKES = {
     'vent_standart': 2000,
     'vent_nonstand': 8100,
     'luke_in_leaf': 6100,
+}
+
+# Названия вент. решёток / лючков — единый источник подписей (наряд, КП).
+GRILLE_LUKE_LABELS = {
+    'vent_standart': 'Вент. решётка стандартная',
+    'vent_nonstand': 'Вент. решётка нестандартная',
+    'luke_in_leaf': 'Лючок в полотне',
 }
 
 # Порог — единый список (решение пользователя 2026-10-28: «все виды порога
@@ -645,6 +719,16 @@ BUMPERS = {
     'glass_border_stainless': 5000,
 }
 
+# Названия вариантов отбойника — единый источник подписей (наряд, КП).
+BUMPER_LABELS = {
+    'none': 'Без отбойника',
+    '1side_h300': '1 сторона, h≤300мм',
+    '2side_h300': '2 стороны, h≤300мм',
+    '2leaf_h300': '2 створки, h≤300мм',
+    '2leaf_2side_h300': '2 створки с 2 сторон',
+    'glass_border_stainless': 'Обрамление стекла нерж.',
+}
+
 BOX_EXTRAS = {
     'disassemblable': 3000,
     'extended_1p': 500,
@@ -893,11 +977,22 @@ def calculate_cost(params, custom_hardware=None):
     # === 1. МЕТАЛЛ ===
     with_nalichnik = params.get('with_nalichnik', True)
     leaf_depth = params.get('leaf_depth') or 63
+    # Ширина рабочей створки для выбора варианта расхода металла — working_leaf_width,
+    # как в наряде и схеме (решение пользователя 2026-12-15). Раньше здесь был
+    # active_leaf_width: в мастере ПП он не редактируется и всегда 900, поэтому у
+    # двупольных дверей с рабочей створкой 1020 мм металл считался по варианту
+    # «рабочая 900». Если для рабочей створки варианта в таблицах нет — берём
+    # active_leaf_width (старые записи и старое приложение, где это отдельное поле).
     active_leaf_width = params.get('active_leaf_width') or 900
+    working_leaf_width = params.get('working_leaf_width') or None
     metal_spec = None
     if door_type in ('ei60', 'eis60'):
-        metal_spec = get_pp60_metal_spec(panels, width, height, with_nalichnik,
-                                          leaf_depth, active_leaf_width)
+        if working_leaf_width:
+            metal_spec = get_pp60_metal_spec(panels, width, height, with_nalichnik,
+                                              leaf_depth, working_leaf_width)
+        if metal_spec is None:
+            metal_spec = get_pp60_metal_spec(panels, width, height, with_nalichnik,
+                                              leaf_depth, active_leaf_width)
 
     if door_type == 'framuga':
         area_m2 = (width / 1000) * (height / 1000)

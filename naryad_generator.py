@@ -24,7 +24,7 @@ from datetime import datetime
 
 from openpyxl import load_workbook
 
-from openpyxl.styles import PatternFill, Font
+from openpyxl.styles import PatternFill, Font, Alignment
 
 from openpyxl.drawing.image import Image as XLImage
 
@@ -262,8 +262,9 @@ def get_auto_params(params):
         if _custom:
             auto['closer_type_text'] = _custom
         else:
-            _lbl = calc.CLOSER_LABELS.get(params.get('closer', 'none'), '')
-            auto['closer_type_text'] = re.sub(r'\s*\([^)]*\d+[^)]*\)', '', _lbl).strip()
+            auto['closer_type_text'] = _calc_label(calc.CLOSER_LABELS, params.get('closer', 'none'),
+
+                                              own_default='Свой доводчик')
     else:
         auto['closer_type_text'] = ''
 
@@ -315,31 +316,43 @@ def get_auto_params(params):
 
     auto['has_glazing'] = glazing_type != 'none'
 
-    glass_formulas = {
+    # Название позиции остекления и формула стеклопакета — из справочников
 
-        'pp_sm3_24': '4м1/16/4м1',
+    # калькулятора (calc.GLAZING_LABELS / calc.GLAZING_FORMULAS): прямая
 
-        'pp_sm3_26': '5м1/16/5м1',
+    # зависимость, новая позиция в калькуляторе попадает в наряд без правок
 
-        'pp_sm4_26': '4м1зак/16/4м1зак',
+    # генератора. Раньше формулы дублировались (9 из 14 позиций, остальные —
 
-        'pp_sm4_26_ei60': '5м1зак/16/5м1зак',
+    # «ф-ла: уточнить»), теперь список единый.
 
-        'tech_nonstand_24': '4м1/16/4м1',
 
-        'tech_zak_24': '4зак/16/4зак',
 
-        'tech_tripleks_24_33': '3/3/12/3/3',
+    def _glass_formula(g_type):
 
-        'tech_tripleks_24_44': '4/4/8/4/4',
+        return calc.GLAZING_FORMULAS.get(g_type, 'уточнить')
 
-        'tech_tripleks_32': 'триплекс 32мм',
 
-    }
+
+    def _glass_name(g_type):
+
+        return _clean_label(calc.GLAZING_LABELS.get(g_type, g_type))
+
+
 
     if auto['has_glazing']:
 
-        auto['glass_formula'] = glass_formulas.get(glazing_type, 'уточнить')
+
+
+        auto['glass_formula'] = _glass_formula(glazing_type)
+
+
+
+        auto['glass_name'] = _glass_name(glazing_type)
+
+
+
+        auto['glazing_qty'] = int(params.get('glazing_qty', 1) or 1)
 
         _visible_w = params.get('glass_width', 0)
         _visible_h = params.get('glass_height', 0)
@@ -351,6 +364,26 @@ def get_auto_params(params):
         auto['frame_type'] = 'объемная' if 'round' in params.get('frame', '') or 'volume' in params.get('frame', '') else 'плоская'
 
         auto['frame_zinc'] = 'оцинк' if 'zinc' in params.get('frame', '') else 'без цинка'
+
+
+
+        # Название рамки — из calc.FRAME_LABELS (оцинковка уже в самой подписи;
+
+        # раньше frame_zinc считался, но в наряд не попадал).
+
+        _frame_code = params.get('frame', 'none')
+
+        auto['frame_label'] = _clean_label(calc.FRAME_LABELS.get(_frame_code, _frame_code))
+
+
+
+        # Дополнительная рамка рабочей створки — раньше не попадала в наряд вовсе.
+
+        _ef1 = params.get('extra_frame', 'none') if params.get('has_extra_frame') else 'none'
+
+        auto['extra_frame_on'] = _ef1 != 'none'
+
+        auto['extra_frame_label'] = _clean_label(calc.FRAME_LABELS.get(_ef1, _ef1)) if auto['extra_frame_on'] else ''
 
         _g1_mode = params.get('glass_position_mode')
         _g1_bot = params.get('glass_pos_bottom_mm')
@@ -374,7 +407,15 @@ def get_auto_params(params):
 
     if auto['has_glazing2']:
 
-        auto['glass2_formula'] = glass_formulas.get(glazing2_type, 'уточнить')
+        auto['glass2_formula'] = _glass_formula(glazing2_type)
+
+
+
+        auto['glass2_name'] = _glass_name(glazing2_type)
+
+
+
+        auto['glazing2_qty'] = int(params.get('glazing2_qty', 1) or 1)
 
         _visible_w2 = params.get('glass2_width', 0)
         _visible_h2 = params.get('glass2_height', 0)
@@ -387,6 +428,26 @@ def get_auto_params(params):
 
         auto['frame2_type'] = 'объемная' if ('round' in frame2 or 'volume' in frame2) else 'плоская'
 
+
+
+        auto['frame2_label'] = _clean_label(calc.FRAME_LABELS.get(frame2, frame2))
+
+
+
+        _ef2 = params.get('extra_frame2', 'none') if params.get('has_extra_frame2') else 'none'
+
+        auto['extra_frame2_on'] = _ef2 != 'none'
+
+        auto['extra_frame2_label'] = _clean_label(calc.FRAME_LABELS.get(_ef2, _ef2)) if auto['extra_frame2_on'] else ''
+
+
+
+        # Позиционирование рамки доп. створки — раньше в наряд не переносилось.
+
+        _pos2 = params.get('frame2_position', 'petlevaya')
+
+        auto['frame2_position_text'] = {'petlevaya': 'петлевая', 'pritvornaya': 'притворная'}.get(_pos2, _pos2)
+
         _g2_mode = params.get('glass2_position_mode')
         _g2_bot = params.get('glass2_pos_bottom_mm')
         if params.get('_g2_same'):
@@ -397,6 +458,52 @@ def get_auto_params(params):
             else 'Стандарт — по решению конструктора' if _g2_mode == 'standard'
             else ''
         )
+
+
+
+    # Доводчик на вторую створку (closer_on_both/closer2) — раньше в наряд не
+
+    # попадал вовсе, хотя цена считалась (calculator.py).
+
+    auto['closer2_on'] = bool(params.get('panels', 1) == 2 and params.get('closer_on_both')
+
+                              and params.get('closer2') not in ('none', '', None))
+
+    if auto['closer2_on']:
+
+        _custom2 = (params.get('closer2_custom_name') or '').strip()
+
+        auto['closer2_type_text'] = _custom2 or _calc_label(calc.CLOSER_LABELS, params.get('closer2'),
+
+                                                           own_default='Свой доводчик')
+
+    else:
+
+        auto['closer2_type_text'] = ''
+
+
+
+    # Оцинковка наличника — раньше в наряд не переносилась.
+
+    auto['nalichnik_zinc_on'] = bool(params.get('nalichnik_zinc'))
+
+
+
+    # Заклёпки: калькулятор хранит zaklepki_painter_qty / zaklepki_assembler_qty,
+
+    # наряд раньше читал несуществующие zaklepki_malyar_qty / zaklepki_sborka_qty —
+
+    # в наряде всегда было 8 и 2 шт. Старые имена оставлены алиасами, чтобы не
+
+    # ломать уже настроенные привязки шаблона и сохранённые правки редактора.
+
+    auto['zaklepki_painter_qty'] = _param_with_legacy(params, 'zaklepki_painter_qty', 'zaklepki_malyar_qty', 8)
+
+    auto['zaklepki_assembler_qty'] = _param_with_legacy(params, 'zaklepki_assembler_qty', 'zaklepki_sborka_qty', 2)
+
+    auto['zaklepki_malyar_qty'] = auto['zaklepki_painter_qty']
+
+    auto['zaklepki_sborka_qty'] = auto['zaklepki_assembler_qty']
 
 
 
@@ -452,21 +559,19 @@ def get_auto_params(params):
 
     auto['ral'] = params.get('color_ral', '7035')
 
-    auto['paint_type'] = {
+    # Тип покрытия — название из справочника калькулятора calc.PAINT_TYPE_LABELS
 
-        'shagren': 'шагрень',
+    # (прямая зависимость); старые коды до 2026-10-21 — только для древних записей.
 
-        'muar': 'муар',
+    _LEGACY_PAINT_NAMES = {'ral_classic': 'Шагрень', 'ral_nonstand': 'Шагрень'}
 
-        'matte': 'матовый',
+    _paint_code = params.get('paint_type', 'shagren')
 
-        'ral_custom': 'RAL',
+    auto['paint_type'] = (calc.PAINT_TYPE_LABELS.get(_paint_code)
 
-        # старые записи до 2026-10-21 (переименование типов покрытия)
+                          or _LEGACY_PAINT_NAMES.get(_paint_code)
 
-        'ral_classic': 'шагрень', 'ral_nonstand': 'шагрень',
-
-    }.get(params.get('paint_type', 'shagren'), 'шагрень')
+                          or _paint_code)
 
     # Короб/полотно в разные цвета (diff_colors) — раньше D40 показывал только
 
@@ -487,6 +592,10 @@ def get_auto_params(params):
     auto['handle'] = _get_handle_name(params.get('handle', 'doorlock_black'), params.get('handle_custom_name'))
 
     auto['auto_threshold'] = 'ДА' if 'auto' in params.get('threshold', '') else ''
+
+
+
+    auto['threshold_text'] = _threshold_text(params.get('threshold', 'standard'))
 
     auto['closer'] = 'ДА' if has_closer else ''
 
@@ -566,13 +675,7 @@ def get_auto_params(params):
 
     if auto['bumper_on']:
 
-        auto['bumper_text'] = {
-
-            '1side_h300': '1 сторона, h≤300мм', '2side_h300': '2 стороны, h≤300мм',
-
-            '2leaf_h300': '2 створки, h≤300мм', '2leaf_2side_h300': '2 створки с 2 сторон',
-
-        }.get(bumper, bumper)
+        auto['bumper_text'] = _clean_label(calc.BUMPER_LABELS.get(bumper, bumper))
 
 
 
@@ -592,11 +695,7 @@ def get_auto_params(params):
 
     if auto['framuga_on']:
 
-        _framuga_names = {'deaf_up_to_06': 'Глухая до 0.6м²', 'deaf_nonstand': 'Глухая нестандарт',
-
-                           'with_glass': 'Со стеклом', 'with_vent': 'С вент. решёткой'}
-
-        auto['framuga_text'] = _framuga_names.get(framuga_type, framuga_type)
+        auto['framuga_text'] = _clean_label(calc.FRAMUGA_LABELS.get(framuga_type, framuga_type))
 
         if framuga_type != 'deaf_up_to_06':
 
@@ -652,25 +751,153 @@ def get_auto_params(params):
 
 
 
-def _get_lock_name(lock_code, custom_name=None):
+# Цена в скобках — часть «витринной» подписи калькулятора, в наряде она лишняя
 
-    """2026-10-24: имена теперь берутся из calc.LOCK_LABELS (единый источник
+# (сборщику нужна позиция, а не цена). Раньше вырезалась только у доводчика, у
 
-    с калькулятором/КП) — старые коды (standard_fire/apex_30r/...) больше не
+# замка/ручки/цилиндра оставалась — теперь одинаково для всех позиций.
 
-    существуют в каталоге, но .get(x, x) безопасно покажет сам код, если
+_PRICE_SUFFIX_RE = re.compile(r'\s*\([^()]*(?:₽|€|\$)[^()]*\)')
 
-    встретится древняя запись. 'own_entry' — показывает вписанное название."""
 
-    if not lock_code or lock_code == 'none':
+
+
+
+def _clean_label(label):
+
+    """Подпись позиции из справочника калькулятора без цены в скобках."""
+
+    if not label:
 
         return ''
 
-    if lock_code == 'own_entry':
+    return _PRICE_SUFFIX_RE.sub('', str(label)).strip()
 
-        return (custom_name or '').strip() or 'Свой замок'
 
-    return calc.LOCK_LABELS.get(lock_code, lock_code)
+
+
+
+def _calc_label(labels, code, custom_name=None, own_key='own_entry', own_default=''):
+
+    """Название позиции из справочника калькулятора — прямая зависимость.
+
+
+
+    labels — словарь подписей калькулятора (calc.LOCK_LABELS, calc.FRAME_LABELS,
+
+    ...). Своя позиция (own_entry) показывает вписанное название; неизвестный
+
+    код — сам код (как раньше у замка/ручки), чтобы новая или чужая запись была
+
+    видна, а не подменялась молча.
+
+    """
+
+    if not code or code == 'none':
+
+        return ''
+
+    if code == own_key:
+
+        return (custom_name or '').strip() or own_default
+
+    return _clean_label(labels.get(code, code))
+
+
+
+
+
+def _wrap_cell(ws, cell_ref, chars_per_line=22):
+
+    """Перенос текста + высота строки под содержимое: длинное название позиции
+
+    из справочника калькулятора не обрезается соседней ячейкой."""
+
+    cell = ws[cell_ref]
+
+    text = str(cell.value or '')
+
+    al = cell.alignment
+
+    cell.alignment = Alignment(horizontal=al.horizontal, vertical=al.vertical or 'center',
+
+                               wrap_text=True, indent=al.indent)
+
+    try:
+
+        row = _split_ref(ws.resolve(cell_ref))[1]
+
+        lines = max(1, -(-len(text) // max(8, chars_per_line)))
+
+        current = ws.row_dimensions[row].height or 15
+
+        needed = lines * 14.5
+
+        if needed > current:
+
+            ws.row_dimensions[row].height = needed
+
+    except Exception:
+
+        pass
+
+
+
+
+
+def _param_with_legacy(params, key, legacy_key, default):
+
+    """Значение параметра калькулятора; старое имя — только для древних записей."""
+
+    val = params.get(key)
+
+    if val in (None, ''):
+
+        val = params.get(legacy_key)
+
+    return default if val in (None, '') else val
+
+
+
+
+
+# Старые коды порога (до слияния «Порог»/«Профиль порога» в один список) —
+
+# только для совместимости с древними записями; актуальные названия — в
+
+# calc.THRESHOLD_LABELS.
+
+_LEGACY_THRESHOLD_NAMES = {
+
+    'low': '13/24',
+
+    'low_14': '14мм',
+
+    'auto': 'Авто',
+
+    'auto_standard': 'Авто',
+
+}
+
+
+
+
+
+def _threshold_text(code):
+
+    """Название порога из справочника калькулятора (прямая зависимость)."""
+
+    return calc.THRESHOLD_LABELS.get(code) or _LEGACY_THRESHOLD_NAMES.get(code) or code
+
+
+
+
+
+def _get_lock_name(lock_code, custom_name=None):
+
+    """Название замка — из calc.LOCK_LABELS (единый источник с калькулятором/КП)."""
+
+    return _calc_label(calc.LOCK_LABELS, lock_code, custom_name, own_default='Свой замок')
 
 
 
@@ -680,15 +907,7 @@ def _get_handle_name(handle_code, custom_name=None):
 
     """См. _get_lock_name — тот же принцип, calc.HANDLE_LABELS."""
 
-    if not handle_code or handle_code == 'none':
-
-        return ''
-
-    if handle_code == 'own_entry':
-
-        return (custom_name or '').strip() or 'Своя ручка'
-
-    return calc.HANDLE_LABELS.get(handle_code, handle_code)
+    return _calc_label(calc.HANDLE_LABELS, handle_code, custom_name, own_default='Своя ручка')
 
 
 
@@ -1234,6 +1453,34 @@ _VARIABLE_LABELS = {
 
     'frame_zinc': ('Оцинковка рамки остекления (раб. створка)', 'Остекление'),
 
+    'frame_label': ('Рамка остекления — название (раб. створка)', 'Остекление'),
+
+    'frame2_label': ('Рамка остекления — название (доп. створка)', 'Остекление'),
+
+    'extra_frame_on': ('Доп. рамка вкл/выкл (раб. створка)', 'Остекление'),
+
+    'extra_frame_label': ('Доп. рамка — название (раб. створка)', 'Остекление'),
+
+    'extra_frame2_on': ('Доп. рамка вкл/выкл (доп. створка)', 'Остекление'),
+
+    'extra_frame2_label': ('Доп. рамка — название (доп. створка)', 'Остекление'),
+
+    'frame2_position_text': ('Позиционирование рамки (доп. створка)', 'Остекление'),
+
+    'glass_name': ('Остекление — название (раб. створка)', 'Остекление'),
+
+    'glass2_name': ('Остекление — название (доп. створка)', 'Остекление'),
+
+    'glazing_qty': ('Остекление — кол-во (раб. створка)', 'Остекление'),
+
+    'glazing2_qty': ('Остекление — кол-во (доп. створка)', 'Остекление'),
+
+    'closer2_on': ('Доводчик на 2-ю створку вкл/выкл', 'Сборщику'),
+
+    'closer2_type_text': ('Доводчик на 2-ю створку — тип/модель', 'Сборщику'),
+
+    'nalichnik_zinc_on': ('Наличник оцинкованный вкл/выкл', 'Наличник'),
+
     'glass_anchor_text': ('Привязка остекления (раб. створка)', 'Остекление'),
 
     'has_glazing2': ('Остекление доп. створки: есть/нет', 'Остекление'),
@@ -1310,9 +1557,13 @@ _VARIABLE_LABELS = {
 
     'zaglushki_anker_qty': ('Заглушки анкерные, кол-во', 'Сборщику'),
 
-    'zaklepki_malyar_qty': ('Заклёпки у маляра, кол-во', 'Маляру'),
+    'zaklepki_painter_qty': ('Заклёпки у маляра, кол-во', 'Маляру'),
 
-    'zaklepki_sborka_qty': ('Заклёпки у сборщика, кол-во', 'Сборщику'),
+    'zaklepki_malyar_qty': ('Заклёпки у маляра, кол-во (старое имя)', 'Маляру'),
+
+    'zaklepki_assembler_qty': ('Заклёпки у сборщика, кол-во', 'Сборщику'),
+
+    'zaklepki_sborka_qty': ('Заклёпки у сборщика, кол-во (старое имя)', 'Сборщику'),
 
     'kontur_polotno_profile': ('Профиль контура — полотно', 'Сборщику'),
 
@@ -1349,6 +1600,28 @@ _VARIABLE_LABELS = {
     'cylinder': ('Цилиндр (сырой код из калькулятора)', 'Сборщику'),
 
     'threshold': ('Порог (сырой код из калькулятора)', 'Наличник'),
+
+    'threshold_text': ('Порог — название', 'Наличник'),
+
+    'prep_closer_box_on': ('Подготовка под доводчик (в коробе) вкл/выкл', 'Конструктив'),
+
+    'prep_closer_weld_on': ('Усиление под доводчик (сварка) вкл/выкл', 'Сварщику'),
+
+    'frame2_position': ('Позиционирование рамки доп. створки (сырой код)', 'Остекление'),
+
+    'has_extra_frame': ('Доп. рамка рабочей створки: есть/нет', 'Остекление'),
+
+    'extra_frame': ('Доп. рамка рабочей створки (сырой код)', 'Остекление'),
+
+    'has_extra_frame2': ('Доп. рамка доп. створки: есть/нет', 'Остекление'),
+
+    'extra_frame2': ('Доп. рамка доп. створки (сырой код)', 'Остекление'),
+
+    'closer_on_both': ('Доводчик на обе створки: есть/нет', 'Сборщику'),
+
+    'closer2': ('Доводчик 2-й створки (сырой код)', 'Сборщику'),
+
+    'nalichnik_zinc': ('Наличник оцинкованный: есть/нет', 'Наличник'),
 
     'door_type': ('Тип двери (сырой код из калькулятора)', 'Общее'),
 
@@ -1409,13 +1682,23 @@ def _maximal_sample_params():
 
         closer='standard', closer_custom_name='', extra_hinges=1,
 
-        glazing_type='rect', glass_width=300, glass_height=500,
+        closer_on_both=True, closer2='recessed', closer2_custom_name='',
+
+        nalichnik_zinc=True, luke_width_mm=200, luke_height_mm=200,
+
+        extra_solutions_qty={'prep_gerkon': 2}, vent_grille_type='vent_nonstand',
+
+        glazing_type='pp_sm3_24', glass_width=300, glass_height=500, glazing_qty=2,
+
+        frame_position='petlevaya', has_extra_frame=True, extra_frame='volume_zinc',
 
         frame='round_zinc', glass_anchor='center',
 
-        glazing2_type='rect', glass2_width=300, glass2_height=500,
+        glazing2_type='tech_zak_24', glass2_width=300, glass2_height=500, glazing2_qty=2,
 
-        frame2='round', glass2_anchor='center',
+        frame2_position='pritvornaya', has_extra_frame2=True, extra_frame2='round_no_zinc',
+
+        frame2='round_zinc', glass2_anchor='center',
 
         opening='outer', opening_side='right', minplita_type='dpm',
 
@@ -1427,7 +1710,7 @@ def _maximal_sample_params():
 
         handle='separate_chrome', handle_custom_name='',
 
-        threshold='auto_standard',
+        threshold='auto_2leaf',
 
         additional_lock=True, additional_lock_name='Доп. замок',
 
@@ -1590,7 +1873,7 @@ NARYAD_PRINTABLE_FIELDS = [
 
     {'row': 10, 'label_cell': 'F10', 'default_label': 'Порог', 'value_cell': 'G10',
 
-     'kind': 'variable', 'variable_key': 'threshold', 'group': 'Наличник'},
+     'kind': 'variable', 'variable_key': 'threshold_text', 'group': 'Наличник'},
 
     {'row': 12, 'label_cell': 'F12', 'default_label': 'Подготовка под доводчик (в коробе)', 'value_cell': None,
 
@@ -1702,7 +1985,7 @@ NARYAD_PRINTABLE_FIELDS = [
 
     {'row': 43, 'label_cell': 'B43', 'default_label': 'Вытяжные заклепки (у маляра)', 'value_cell': 'D43',
 
-     'kind': 'variable', 'variable_key': 'zaklepki_malyar_qty', 'group': 'Маляру'},
+     'kind': 'variable', 'variable_key': 'zaklepki_painter_qty', 'group': 'Маляру'},
 
     {'row': 47, 'label_cell': 'B47', 'default_label': 'Замок', 'value_cell': 'C47',
 
@@ -1762,7 +2045,7 @@ NARYAD_PRINTABLE_FIELDS = [
 
     {'row': 61, 'label_cell': 'B61', 'default_label': 'Вытяжные заклепки (у сборщика)', 'value_cell': 'C61',
 
-     'kind': 'variable', 'variable_key': 'zaklepki_sborka_qty', 'group': 'Сборщику/упаковщику'},
+     'kind': 'variable', 'variable_key': 'zaklepki_assembler_qty', 'group': 'Сборщику/упаковщику'},
 
     {'row': 63, 'label_cell': 'B63', 'default_label': 'Упаковка', 'value_cell': None,
 
@@ -1966,9 +2249,31 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     for key, value in editable.items():
 
+
+
         if value is not None and value != '':
 
+
+
             auto[key] = value
+
+
+
+    # Правка редактора по старому имени заклёпок должна действовать и на новое
+
+    # (и наоборот) — иначе ячейка наряда не изменится.
+
+    if editable.get('zaklepki_malyar_qty') not in (None, '') and editable.get('zaklepki_painter_qty') in (None, ''):
+
+        auto['zaklepki_painter_qty'] = editable['zaklepki_malyar_qty']
+
+    if editable.get('zaklepki_sborka_qty') not in (None, '') and editable.get('zaklepki_assembler_qty') in (None, ''):
+
+        auto['zaklepki_assembler_qty'] = editable['zaklepki_sborka_qty']
+
+    auto['zaklepki_malyar_qty'] = auto.get('zaklepki_painter_qty')
+
+    auto['zaklepki_sborka_qty'] = auto.get('zaklepki_assembler_qty')
 
 
 
@@ -2280,27 +2585,17 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     threshold = params.get('threshold', 'standard')
 
-    is_auto_threshold = 'auto' in threshold
+    # Название порога — из справочника калькулятора calc.THRESHOLD_LABELS (прямая
 
-    _threshold_profile_names = {
+    # зависимость: новый вид порога в калькуляторе сам попадает в наряд). Раньше
 
-        'standard': '23/39,2 Стандарт', 'low': '13/24',
+    # наряд знал только 4 старых кода ('low', 'low_14', ...), а актуальные
 
-        'transport_strip': 'Транспортировочная полоса', 'low_14': '14мм',
+    # (low_14mm, prep_1p, prep_2p) молча показывал как «23/39,2 Стандарт».
 
-    }
+    # Старые коды оставлены только для совместимости с древними записями.
 
-    if is_auto_threshold:
-
-        profile_text = "Авто"
-
-    elif threshold == 'no_threshold':
-
-        profile_text = "Без порога"
-
-    else:
-
-        profile_text = _threshold_profile_names.get(threshold, "23/39,2 Стандарт")
+    profile_text = _threshold_text(threshold)
 
     ws['G10'] = profile_text
 
@@ -2346,13 +2641,49 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     if has_g1:
 
-        # Позиционирование рамки (петлевая / притворная)
+        # Позиционирование рамки рабочей створки (петлевая / притворная)
 
         _pos = params.get('frame_position', 'petlevaya')
 
         _pick(ws, 'H15', 'J15', _pos != 'pritvornaya')
 
-        _pick(ws, 'H16', 'J16', auto.get('frame_type') == 'объемная')
+
+
+        # Тип рамки — название позиции из справочника калькулятора (оцинковка
+
+        # уже в самой подписи) вместо «объемная/плоская» без цинка. Для
+
+        # двупольной доп. створки — в той же строке.
+
+        _frame_txt = f"Тип рамки : {auto.get('frame_label', '')}"
+
+        if has_g2 and auto.get('frame2_label'):
+
+            _frame_txt += f" | доп. ств.: {auto['frame2_label']}"
+
+        ws['F16'] = _frame_txt
+
+        ws['H16'] = None
+
+        ws['J16'] = None
+
+
+
+        # Название остекления — из справочника калькулятора, с количеством
+
+        # (glazing_qty раньше в наряд не попадал).
+
+        _g1_txt = f"Тип стекла (раб ст): {auto.get('glass_name', '')}"
+
+        if auto.get('glazing_qty', 1) > 1:
+
+            _g1_txt += f" ×{auto['glazing_qty']} шт."
+
+        ws['F18'] = _g1_txt
+
+        _wrap_cell(ws, 'F18')
+
+
 
         ws['G18'] = f"ф-ла: {auto.get('glass_formula', '')}"
 
@@ -2362,7 +2693,11 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
         ws['G20'] = auto.get('glass_anchor_text', '')
 
+
+
     else:
+
+
 
         ws['F15'] = None
 
@@ -2370,7 +2705,13 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
         ws['J15'] = None
 
-        ws['F16'] = None
+        if has_g2 and auto.get('frame2_label'):
+
+            ws['F16'] = f"Тип рамки : доп. ств.: {auto['frame2_label']}"
+
+        else:
+
+            ws['F16'] = None
 
         ws['H16'] = None
 
@@ -2390,7 +2731,19 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     if has_g2:
 
-        _pick(ws, 'H17', 'J17', auto.get('frame2_type') == 'объемная')
+
+
+        _g2_txt = f"Тип стекла (доп ст): {auto.get('glass2_name', '')}"
+
+        if auto.get('glazing2_qty', 1) > 1:
+
+            _g2_txt += f" ×{auto['glazing2_qty']} шт."
+
+        ws['F19'] = _g2_txt
+
+        _wrap_cell(ws, 'F19')
+
+
 
         ws['G19'] = f"ф-ла: {auto.get('glass2_formula', '')}"
 
@@ -2400,13 +2753,11 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
         ws['I20'] = auto.get('glass2_anchor_text', '')
 
+
+
     else:
 
-        ws['F17'] = None
 
-        ws['H17'] = None
-
-        ws['J17'] = None
 
         ws['F19'] = None
 
@@ -2417,6 +2768,40 @@ def generate_naryad_excel(naryad_data, output_filename=None):
         ws['J19'] = None
 
         ws['I20'] = None
+
+
+
+    # Дополнительная рамка (строка 17) — раньше сюда попадал тип рамки ВТОРОЙ
+
+    # створки, а has_extra_frame / extra_frame / has_extra_frame2 / extra_frame2
+
+    # не попадали в наряд вовсе. Теперь строка заполняется по своему назначению,
+
+    # названия — из calc.FRAME_LABELS.
+
+    _extra_bits = []
+
+    if auto.get('extra_frame_on'):
+
+        _extra_bits.append(f"раб. ств. — {auto.get('extra_frame_label', '')}")
+
+    if auto.get('extra_frame2_on'):
+
+        _extra_bits.append(f"доп. ств. — {auto.get('extra_frame2_label', '')}")
+
+    if _extra_bits:
+
+        ws['F17'] = "Дополнительная рамка: " + "; ".join(_extra_bits)
+
+        _wrap_cell(ws, 'F17', chars_per_line=34)
+
+    else:
+
+        ws['F17'] = None
+
+    ws['H17'] = None
+
+    ws['J17'] = None
 
 
 
@@ -2572,7 +2957,7 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     if auto.get('zaklepki_on', True):
 
-        ws['D43'] = f"{params.get('zaklepki_malyar_qty', 8)} шт"
+        ws['D43'] = f"{auto.get('zaklepki_painter_qty', 8)} шт"
 
     else:
 
@@ -2592,7 +2977,13 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     # пользователя), заменил старые no_cylinder/standalone_cylinder.
 
-    ws['C49'] = calc.CYLINDER_LABELS.get(params.get('cylinder', 'kl_kl_40_40'), 'Ключ/ключ 40*40')
+    # Название — из справочника калькулятора, без цены. Неизвестный код раньше
+
+    # молча подменялся «Ключ/ключ 40*40» — теперь виден как есть.
+
+    _cyl_code = params.get('cylinder', 'kl_kl_40_40')
+
+    ws['C49'] = _calc_label(calc.CYLINDER_LABELS, _cyl_code, own_default='Свой цилиндр') or _cyl_code
 
     # 2026-10-28: сверка с реальным наядом — названия замка/ручки/цилиндра
 
@@ -2638,13 +3029,17 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
         pos_str = f", от низа {pos_b} мм" if pos_b else ""
 
-        if params.get('vent_grille_type') == 'vent_nonstand' or params.get('vent_nonstand', False):
+        # Название решётки — из справочника калькулятора calc.GRILLE_LUKE_LABELS.
 
-            ws['C52'] = f"Решётка нестанд. {params.get('vent_width_mm', 0)}×{params.get('vent_height_mm', 0)} мм{pos_str} ({vent_count} шт.)"
+        _vg_code = params.get('vent_grille_type') or ('vent_nonstand' if params.get('vent_nonstand') else 'vent_standart')
 
-        else:
+        _vg_name = _clean_label(calc.GRILLE_LUKE_LABELS.get(_vg_code, _vg_code))
 
-            ws['C52'] = f"Решётка станд.{pos_str} ({vent_count} шт.)"
+        _vg_size = (f" {params.get('vent_width_mm', 0)}×{params.get('vent_height_mm', 0)} мм"
+
+                    if _vg_code == 'vent_nonstand' else '')
+
+        ws['C52'] = f"{_vg_name}{_vg_size}{pos_str} ({vent_count} шт.)"
 
     else:
 
@@ -2662,7 +3057,13 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     if has_closer:
 
-        ws['C54'] = auto.get('closer_type_text') or 'ДА'
+        _closer_txt = auto.get('closer_type_text') or 'ДА'
+
+        if auto.get('closer2_on'):
+
+            _closer_txt += f" + доп. ств.: {auto.get('closer2_type_text') or 'ДА'}"
+
+        ws['C54'] = _closer_txt
 
     # Противосъёмы — 2026-10-25: раньше ЗАВИСЕЛО ТОЛЬКО от кол-ва полотен,
 
@@ -2716,7 +3117,7 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     if auto.get('zaklepki_on', True):
 
-        ws['C61'] = f"{params.get('zaklepki_sborka_qty', 2)} шт"
+        ws['C61'] = f"{auto.get('zaklepki_assembler_qty', 2)} шт"
 
     else:
 
@@ -2804,7 +3205,15 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     if auto.get('leaf_lukes_qty', 0) > 0:
 
-        construct_bits.append(f"Лючки в полотне: {auto['leaf_lukes_qty']} шт.")
+        _luke_txt = f"Лючки в полотне: {auto['leaf_lukes_qty']} шт."
+
+        _lw, _lh = params.get('luke_width_mm'), params.get('luke_height_mm')
+
+        if _lw and _lh:
+
+            _luke_txt += f" {_lw}×{_lh} мм"
+
+        construct_bits.append(_luke_txt)
 
     if auto.get('framuga_on'):
 
@@ -2822,12 +3231,45 @@ def generate_naryad_excel(naryad_data, output_filename=None):
     if auto.get('extended_box_on'):
         construct_bits.append("Короб: расширенный")
 
+    # Количество доп. решения — как в калькуляторе (calculator.py: 2 шт. только
+
+    # для двупольной при extra_solutions_qty[key] == 2); раньше не переносилось.
+
+    _sol_qty_map = params.get('extra_solutions_qty') or {}
+
     for sol_key in _extra_sols:
+
         if sol_key in ('disassemblable_box', 'extended_box', 'stretch_film', 'stretch_wrap', 'nonstand_packaging', 'oversize_packaging'):
+
             continue
+
         sol_def = getattr(calc, 'EXTRA_SOLUTIONS', {}).get(sol_key)
+
         if sol_def:
-            construct_bits.append(sol_def.get('name', sol_key))
+
+            _sol_name = sol_def.get('name', sol_key)
+
+            try:
+
+                _sol_qty = 2 if (panels == 2 and int(_sol_qty_map.get(sol_key, 1) or 1) == 2) else 1
+
+            except (TypeError, ValueError):
+
+                _sol_qty = 1
+
+            construct_bits.append(_sol_name + (f" ({_sol_qty} шт.)" if _sol_qty > 1 else ''))
+
+
+
+    if has_g2 and auto.get('frame2_position_text'):
+
+        construct_bits.append(f"Позиционирование рамки доп. створки: {auto['frame2_position_text']}")
+
+
+
+    if auto.get('nalichnik_zinc_on') and params.get('with_nalichnik', True):
+
+        construct_bits.append("Наличник: оцинкованный")
 
 
 
