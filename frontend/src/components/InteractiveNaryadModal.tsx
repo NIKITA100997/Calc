@@ -199,6 +199,12 @@ export default function InteractiveNaryadModal({
   const drawingHasGlass = isFramuga
     ? p.pp_variant === 'framuga_glazed' || (!p.pp_variant && (p.framuga_type === 'with_glass' || !!(p.glazing_type && p.glazing_type !== 'none')))
     : !!(p.has_glazing || (p.glazing_type && p.glazing_type !== 'none'))
+  // Строка «Стеклопакет» в карточке: размер печатается только при реальном остеклении.
+  // У глухих дверей в параметрах остаются размеры по умолчанию (300×500), поэтому
+  // само наличие размеров признаком остекления не является.
+  const hasGlassForCard = isFramuga
+    ? !!(p.has_glazing || (p.glass_width && p.glass_height))
+    : !!(p.has_glazing || (p.glazing_type && p.glazing_type !== 'none'))
   const ralCode = String(p.color_ral || '7035').replace(/[^\d]/g, '')
   const hexColor = RAL_HEX_MAP[ralCode] || '#94a3b8'
   const stageInfo = STAGE_TITLES[order.stage || ''] || { label: order.stage || 'В работе', color: 'default' }
@@ -533,7 +539,7 @@ export default function InteractiveNaryadModal({
               >
                 <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}>
                   <Descriptions.Item label="Стеклопакет">
-                    {(p.has_glazing || (p.glass_width && p.glass_height)) ? (
+                    {hasGlassForCard ? (
                       <Tag color="cyan" style={{ fontSize: 13, fontWeight: 700, padding: '2px 8px' }}>
                         🪟 {p.glass_width || 300} × {p.glass_height || 500} мм{glazingLabel ? ` (${glazingLabel})` : ''}
                       </Tag>
