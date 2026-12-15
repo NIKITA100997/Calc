@@ -2815,7 +2815,13 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     # --- Сторона открывания (строки 18-19) ---
 
-    _pick(ws, 'C18', 'D18', params.get('opening', 'outer') == 'outer')
+    # C18 = ЛЕВАЯ, D18 = ПРАВАЯ — признак берётся из opening_side.
+
+    # 2026-12-15: раньше здесь стоял opening (наружу/внутрь), а в строке 26 —
+
+    # opening_side, из-за чего сторона и позиционирование были перепутаны.
+
+    _pick(ws, 'C18', 'D18', params.get('opening_side', 'right') == 'left')
 
 
 
@@ -2835,7 +2841,9 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     # --- Участок склейки (строки 26-30) ---
 
-    _pick(ws, 'C26', 'D26', params.get('opening_side', 'right') == 'right')
+    # C26 = наружное, D26 = внутреннее — признак берётся из opening.
+
+    _pick(ws, 'C26', 'D26', params.get('opening', 'outer') == 'outer')
 
     # 2026-10-28: сверка с реальным наядом — «наружное»/«внутреннее» жирным
 
