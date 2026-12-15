@@ -293,6 +293,7 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/kp/preview", {"POST"}, "calculator.pp.view"),
         ("/api/kp/download", {"POST"}, "documents.export"),
         ("/api/pasport/preview", {"GET", "POST"}, "calculator.pp.view"),
+        ("/api/pasport/dictionaries", {"GET"}, "calculator.pp.view"),
         ("/api/pasport/download", {"POST"}, "documents.export"),
         ("/api/door-scheme/layout", {"POST"}, "production.view"),
         ("/api/door-scheme/offsets", {"GET"}, "settings.view"),
