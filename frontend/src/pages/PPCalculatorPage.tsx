@@ -3344,7 +3344,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                     <div style={{ background: '#f8fafc', padding: '6px 12px', borderRadius: 6, fontSize: 12, color: '#475569' }}>
 
-                      Наполнитель: <b>{params.door_type === 'tech_single' ? 'Без наполнителя' : params.door_type === 'tech_insulated' ? 'Минплита 90 кг/м³' : 'Минплита 125 кг/м³ (НГ ГОСТ)'}</b>
+                      Наполнитель: <b>{params.door_type === 'tech_single' ? 'Без наполнителя' : params.door_type === 'tech_insulated' ? 'Минплита 125 кг/м³ (НГ ГОСТ)' : 'Минплита 125 кг/м³ (НГ ГОСТ)'}</b>
 
                     </div>
 

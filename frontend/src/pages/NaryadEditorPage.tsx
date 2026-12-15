@@ -48,7 +48,7 @@ const ADMIN_CELLS: Record<string, { title: string; desc: string }> = {
   },
   C62: {
     title: 'Шильда № (заводской номер)',
-    desc: 'Служебное поле заказа — уникальный номер металлического шильда противопожарной двери. Назначается при запуске в производство.',
+    desc: 'Служебное поле заказа — уникальный номер металлического шильда двери. Назначается при запуске в производство.',
   },
   B65: {
     title: 'Заголовок примечания',
@@ -613,7 +613,7 @@ export default function NaryadEditorPage() {
                 title={
                   <Space align="center">
                     <BookOutlined style={{ color: '#1890ff', fontSize: 20 }} />
-                    <span style={{ fontSize: 17 }}>Паспорт противопожарной двери (Word / ТУ)</span>
+                    <span style={{ fontSize: 17 }}>{pasportData.is_technical ? 'Паспорт технической двери (Word)' : 'Паспорт противопожарной двери (Word / ТУ)'}</span>
                   </Space>
                 }
                 extra={canExportDocuments ? <Button
@@ -628,7 +628,7 @@ export default function NaryadEditorPage() {
               >
                 <Row gutter={[24, 24]}>
                   <Col span={14}>
-                    <Descriptions title="Идентификация и ТУ" bordered column={1} size="small">
+                    <Descriptions title={pasportData.is_technical ? 'Идентификация' : 'Идентификация и ТУ'} bordered column={1} size="small">
                       <Descriptions.Item label="Маркировка изделия">
                         <Tag color="magenta" style={{ fontSize: 14, fontWeight: 700, padding: '4px 8px' }}>
                           {pasportData.designation}
@@ -637,9 +637,11 @@ export default function NaryadEditorPage() {
                       <Descriptions.Item label="Базовое обозначение">
                         <b>{pasportData.designation_base}</b>
                       </Descriptions.Item>
-                      <Descriptions.Item label="Технические условия (ТУ)">
-                        <Tag color="blue">{pasportData.tu_number}</Tag>
-                      </Descriptions.Item>
+                      {!pasportData.is_technical && (
+                        <Descriptions.Item label="Технические условия (ТУ)">
+                          <Tag color="blue">{pasportData.tu_number}</Tag>
+                        </Descriptions.Item>
+                      )}
                       <Descriptions.Item label="ТУ на стеклопакет">
                         <Tag color="cyan">{pasportData.glass_tu_number}</Tag>
                       </Descriptions.Item>
@@ -651,10 +653,12 @@ export default function NaryadEditorPage() {
                   <Col span={10}>
                     <Card type="inner" title="Справка по заполнению" size="small" style={{ background: '#fafafa' }}>
                       <Typography.Paragraph type="secondary" style={{ fontSize: 13, marginBottom: 8 }}>
-                        Паспорт формируется автоматически на базе реального ГОСТ/ТУ шаблона предприятия.
+                        {pasportData.is_technical
+                          ? 'Паспорт формируется автоматически на базе шаблона предприятия. Для технических дверей ТУ и сертификат не указываются.'
+                          : 'Паспорт формируется автоматически на базе реального ГОСТ/ТУ шаблона предприятия.'}
                       </Typography.Paragraph>
                       <Typography.Paragraph type="secondary" style={{ fontSize: 13, marginBottom: 0 }}>
-                        При выгрузке заполняются заводской номер, дата изготовления, габариты полотна и коробки, состав фурнитуры и предел огнестойкости.
+                        При выгрузке заполняются заводской номер, дата изготовления, габариты полотна и коробки, состав фурнитуры{pasportData.is_technical ? '' : ' и предел огнестойкости'}.
                       </Typography.Paragraph>
                     </Card>
                   </Col>

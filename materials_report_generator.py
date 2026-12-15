@@ -47,7 +47,8 @@ def compute_materials_totals(items):
         minplita_type = item.get('minplita_type', 'dpm')
         minplita_kg = result.get('minplita_kg', 0)
         if minplita_kg:
-            label = {'dpm': 'Минплита 125 кг/м³', 'dtm': 'Минплита 90 кг/м³'}.get(minplita_type, 'Минплита')
+            label = {'dpm': f'Минплита {calc.MINPLITA_DPM} кг/м³',
+                      'dtm': f'Минплита {calc.MINPLITA_DTM} кг/м³'}.get(minplita_type, 'Минплита')
             _add(f"minplita_{minplita_type}", label, minplita_kg, 'кг',
                  result['articles'].get('Минплита', {}).get('sum', 0))
 

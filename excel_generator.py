@@ -29,6 +29,7 @@ from openpyxl import load_workbook
 from openpyxl.styles import Font
 
 import calculator as calc
+import pasport_generator as pg
 
 TEMPLATE_PATH = os.path.join("Шаблоны", "КП шаблон новый.xlsx")
 OUTPUT_DIR = "kp_output"
@@ -282,13 +283,29 @@ def describe_item_name(item):
     # "однопольная"/"двупольная" тогда избыточно (и не так подписано в
     # реальном КП — там просто "ДПМ1  EI60" без слова). Для старых записей
     # без pp_class — прежнее поведение (TYPE_NAMES + слово).
-    try:
-        type_name = calc.pp_class_doc_label(item.get('pp_class'), panels)
-    except Exception:
-        type_name = None
+    pp_class = item.get('pp_class')
+    is_tech = pg.is_technical_product(item)
+    if is_tech and not pp_class:
+        # Техническая дверь без pp_class (старые записи): маркировка по её типу
+        # (ДТМ/ЛТМ). Раньше pp_class_doc_label(None) подставлял ДПМ EI60 —
+        # техническая дверь в КП выглядела противопожарной.
+        try:
+            type_name = pg.get_door_designation(item, include_dims=False)
+        except Exception:
+            type_name = None
+    else:
+        try:
+            type_name = calc.pp_class_doc_label(pp_class, panels)
+        except Exception:
+            type_name = None
     if type_name:
         return type_name
-    type_name = TYPE_NAMES.get(door_type, 'Противопожарная EI-60')
+    # Техническая дверь без pp_class (старые записи) раньше получала
+    # «Противопожарная EI-60» — теперь честное название по типу.
+    if pg.is_technical_product(item):
+        type_name = TYPE_NAMES.get(door_type, 'Техническая')
+    else:
+        type_name = TYPE_NAMES.get(door_type, 'Противопожарная EI-60')
     panels_word = 'однопольная' if panels == 1 else 'двупольная'
     return f"{type_name} {panels_word}"
 

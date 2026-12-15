@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from PIL import Image, ImageDraw, ImageFont
 
 import calculator as calc
+import pasport_generator as pg
 
 DEFAULT_COMPANY = "НОВЫЙ ГОРОД-ГРУПП"
 DEFAULT_EMAIL = "info@newcity-group.ru"
@@ -56,7 +57,7 @@ def format_label_fields(
     door_type_str = str(params.get("door_type", "")).lower()
     is_framuga = (door_type_str == "framuga") or ("фрамуг" in (door_description or "").lower())
 
-    if door_description and ("ДПМ" in door_description or "ЛПМ" in door_description or "Фрамуг" in door_description or "фрамуг" in door_description):
+    if door_description and ("ДПМ" in door_description or "ЛПМ" in door_description or "ДТМ" in door_description or "ЛТМ" in door_description or "Фрамуг" in door_description or "фрамуг" in door_description):
         door_title = door_description
     elif is_framuga:
         has_glazing = bool(params.get("glazing_type") and params.get("glazing_type") != "none")
@@ -73,16 +74,25 @@ def format_label_fields(
         is_luke = (
             door_type_str in ("lpm", "lpm_ei60", "ltm") or bool(params.get("is_luke"))
         )
-        prefix = ("ЛПМО" if has_glazing else "ЛПМ") if is_luke else ("ДПМО" if has_glazing else "ДПМ")
+        # Техническая дверь (ДТМ/ЛТМ) — без предела огнестойкости: раньше этикетка
+        # всегда получала «ДПМ-1 EI60», то есть выдавала техническую дверь за
+        # противопожарную.
+        is_tech = pg.is_technical_product(params)
+        if is_luke:
+            prefix = ("ЛТМО" if has_glazing else "ЛТМ") if is_tech else ("ЛПМО" if has_glazing else "ЛПМ")
+        else:
+            prefix = ("ДТМО" if has_glazing else "ДТМ") if is_tech else ("ДПМО" if has_glazing else "ДПМ")
 
-        fire_rating = "EI60"
-        if "eiws60" in door_type_str:
-            fire_rating = "EIWS60"
-        elif "eis60" in door_type_str:
-            fire_rating = "EIS60"
+        fire_rating = ""
+        if not is_tech:
+            fire_rating = "EI60"
+            if "eiws60" in door_type_str:
+                fire_rating = "EIWS60"
+            elif "eis60" in door_type_str:
+                fire_rating = "EIS60"
 
         opening_pos = "(внут)" if params.get("opening") == "inner" else "(наруж)"
-        door_title = f"{prefix}-{panels} {fire_rating} {opening_pos}"
+        door_title = " ".join(x for x in (f"{prefix}-{panels}", fire_rating, opening_pos) if x)
 
     # 2. Габариты и сторона открывания с пробелом в качестве разделителя тысяч:
     # 1 070х2 070 Левая (для фрамуги — без стороны открывания: 1 070х400)

@@ -196,6 +196,14 @@ export interface PasportResponse {
   packaging_text: string
   glass_options: Record<string, string>
   template_filename: string
+  is_technical: boolean
+}
+
+export async function getPasportDictionaries() {
+  const { data } = await api.get<{ glazing_labels: Record<string, string>; technical_door_types: string[] }>(
+    '/api/pasport/dictionaries',
+  )
+  return data
 }
 
 export async function getPasportPreview(params?: Record<string, any>) {

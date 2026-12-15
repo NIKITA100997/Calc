@@ -514,8 +514,8 @@ def get_auto_params(params):
 
 
     # tech_single — однолистовая, утеплителя нет вообще; tech_insulated — всегда
-
-    # ДТМ 90кг/м³ без выбора (см. ту же логику в calculator.py calculate_cost).
+    # ДТМ без выбора (см. ту же логику в calculator.py calculate_cost). Плотность
+    # везде 125 кг/м³ — берём из констант калькулятора, не из своей таблицы.
 
     if door_type == 'tech_single':
 
@@ -529,7 +529,7 @@ def get_auto_params(params):
 
         minplita_type = params.get('minplita_type', 'dpm')
 
-    auto['minplita_density'] = 125 if minplita_type == 'dpm' else 90 if minplita_type == 'dtm' else 0
+    auto['minplita_density'] = {'dpm': calc.MINPLITA_DPM, 'dtm': calc.MINPLITA_DTM}.get(minplita_type, 0)
 
 
 
@@ -2847,7 +2847,20 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     _ensure_font(ws, 'D26', bold=True)
 
-    _pick(ws, 'D27', 'D28', auto.get('minplita_density') == 90)
+    # Плотность минплиты — пишем явно (в шаблоне статика «-90» / «-125»). Раньше
+    # при отсутствии утеплителя (однолистовая) в наряде всё равно оставалось
+    # «Плотность мин плиты -125» из шаблона.
+    _mp_density = int(auto.get('minplita_density') or 0)
+    if _mp_density and _mp_density == calc.MINPLITA_DPM:
+        ws['D27'] = None
+        ws['D28'] = f"Плотность мин плиты (кг/м3) -{_mp_density}"
+    elif _mp_density:
+        ws['D27'] = f"Плотность мин плиты (кг/м3) -{_mp_density}"
+        ws['D28'] = None
+    else:
+        ws['C27'] = None
+        ws['D27'] = None
+        ws['D28'] = None
 
     # Усиление под доводчик — базовая комплектация полотна, идёт всегда
     _highlight(ws, 'C29', auto.get('prep_closer_weld_on', True))
@@ -3075,7 +3088,12 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     if auto.get('antisjem_on', True):
 
-        _pick(ws, 'C55', 'D55', panels == 1)
+        # Текст пишем явно, с количеством из расчёта (2 шт. однопольная / 4 шт.
+        # двупольная) — в шаблоне статика «однопольная - 2шт» / «двупольная - 4шт»
+        # без пробела, а при выключенной галочке ячейки просто очищались.
+        _as_qty = auto.get('antisjem_qty') or (2 if panels == 1 else 4)
+        ws['C55'] = f"однопольная - {_as_qty} шт" if panels == 1 else None
+        ws['D55'] = f"двупольная - {_as_qty} шт" if panels != 1 else None
 
     else:
 

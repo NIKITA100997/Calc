@@ -85,7 +85,7 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
     # insulation: { 'dpm': { 'kg': 0, 'm3': 0 }, 'dtm': { 'kg': 0, 'm3': 0 } }
     insulation_agg: Dict[str, Dict[str, Any]] = {
         "dpm": {"name": "Плита минераловатная базальтовая ДПМ (110-130 кг/м³)", "kg": 0.0, "m3": 0.0},
-        "dtm": {"name": "Плита минераловатная ДТМ (90 кг/м³)", "kg": 0.0, "m3": 0.0},
+        "dtm": {"name": "Плита минераловатная ДТМ (125 кг/м³)", "kg": 0.0, "m3": 0.0},
         "glue": {"name": "Клей полиуретановый для минплиты", "kg": 0.0, "unit": "кг"},
     }
     
@@ -342,7 +342,12 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
                 gh = params.get("glass_height") or params.get("glazing_h") or 600
                 frame_code = params.get("frame_type") or "simple_no_zinc"
                 frame_name = FRAME_NAMES.get(frame_code, "Плоская рамка")
-                formula = params.get("glass_formula") or ("EIW-60 (многослойное огнестойкое)" if "60" in door_type else "Огнестойкое СПО")
+                # Формула и тип стекла — из справочников калькулятора. Раньше при
+                # отсутствии glass_formula подставлялось «Огнестойкое СПО» даже для
+                # технических дверей с обычным стеклом.
+                _g_formula = calc.GLAZING_FORMULAS.get(glazing_type, "")
+                _g_name = calc.GLAZING_LABELS.get(glazing_type, glazing_type)
+                formula = params.get("glass_formula") or (f"{_g_formula} — {_g_name}" if _g_formula else _g_name)
 
                 glazing_list.append({
                     "order_id": oid,
@@ -560,7 +565,7 @@ def generate_materials_summary_excel(summary_data: Dict[str, Any]) -> str:
         ws1.cell(row=row, column=1).fill = SECTION_FILL
         row += 1
 
-        headers_gl = ["Заказ", "Габариты (Ш х В), мм", "Площадь 1 шт, м²", "Формула / Огнестойкость", "Рамка под стекло", "Кол-во, шт."]
+        headers_gl = ["Заказ", "Габариты (Ш х В), мм", "Площадь 1 шт, м²", "Формула / Тип стекла", "Рамка под стекло", "Кол-во, шт."]
         for col_idx, h in enumerate(headers_gl, 1):
             c = ws1.cell(row=row, column=col_idx, value=h)
             c.font = FONT_HEADER

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database as db
 import calculator as calc
+import pasport_generator as pg
 from spec_generator import generate_door_spec_excel
 from backend.auth import get_current_user, get_fire_company_user, get_optional_user
 
@@ -758,7 +759,15 @@ def export_pp_excel(data: CalculateIn):
 
     result = calc.calculate_cost(params)
     size_label = f"{params.get('height', 0)}×{params.get('width', 0)} мм"
-    excel_buf = generate_door_spec_excel(params, result, "Противопожарная", size_label=size_label)
+    # Вид двери в спецификации: техническая — не «Противопожарная» (решение
+    # пользователя 2026-12-15).
+    if pg.is_technical_product(params):
+        kind_label = "Техническая"
+    elif str(params.get("door_type", "")).lower() == "framuga":
+        kind_label = "Фрамуга"
+    else:
+        kind_label = "Противопожарная"
+    excel_buf = generate_door_spec_excel(params, result, kind_label, size_label=size_label)
     excel_bytes = excel_buf.getvalue()
 
     filename = f"dver_pp_{params.get('width', 0)}x{params.get('height', 0)}.xlsx"

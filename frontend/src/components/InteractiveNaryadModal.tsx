@@ -22,7 +22,7 @@ import {
   SafetyCertificateOutlined,
 } from '@ant-design/icons'
 import DoorBlueprint, { RAL_HEX_MAP } from './DoorBlueprint'
-import { api } from '../api'
+import { api, getPasportDictionaries } from '../api'
 import GlazingPositionDialog, { hasGlazing, type GlassPositionSettings } from './GlazingPositionDialog'
 
 export interface NaryadOrderItem {
@@ -89,6 +89,17 @@ export default function InteractiveNaryadModal({
   const [selectedIndex, setSelectedIndex] = useState<number>(0)
   const [downloading, setDownloading] = useState(false)
   const [glazingDialogOpen, setGlazingDialogOpen] = useState(false)
+  const [glazingLabels, setGlazingLabels] = useState<Record<string, string>>({})
+
+  // Подписи остекления — из единого справочника калькулятора (backend)
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    getPasportDictionaries()
+      .then((d) => { if (!cancelled) setGlazingLabels(d.glazing_labels || {}) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [open])
 
   // Инициализация позиций
   useEffect(() => {
@@ -178,6 +189,12 @@ export default function InteractiveNaryadModal({
   }
 
   const isFramuga = p.pp_class === 'framuga' || p.door_type === 'framuga' || String(p.pp_variant || '').startsWith('framuga_')
+  // Технические изделия (ДТМ/ЛТМ): не противопожарные — сертификаты и ТУ на них не распространяются
+  const isTechDoor = ['tech_insulated', 'tech_single', 'tech_double', 'dtm', 'dtm_single', 'ltm'].some(
+    (t) => t === p.door_type || t === p.pp_class,
+  )
+  const glazingLabel = glazingLabels[String(p.glazing_type || '')] || ''
+  const hasInsulation = p.door_type !== 'tech_single' && p.base_items?.uteplitel !== false
   const isDouble = !isFramuga && (currentItem.panels || 1) === 2
   const drawingHasGlass = isFramuga
     ? p.pp_variant === 'framuga_glazed' || (!p.pp_variant && (p.framuga_type === 'with_glass' || !!(p.glazing_type && p.glazing_type !== 'none')))
@@ -509,7 +526,7 @@ export default function InteractiveNaryadModal({
                 title={
                   <span style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#1e293b' }}>
                     <AppstoreOutlined style={{ color: '#0284c7' }} />
-                    <b>3. Остекление, вентиляция и противопожарная изоляция</b>
+                    <b>3. Остекление, вентиляция и {isTechDoor ? 'изоляция' : 'противопожарная изоляция'}</b>
                   </span>
                 }
                 style={{ borderRadius: 8, borderColor: '#cbd5e1' }}
@@ -518,7 +535,7 @@ export default function InteractiveNaryadModal({
                   <Descriptions.Item label="Стеклопакет">
                     {(p.has_glazing || (p.glass_width && p.glass_height)) ? (
                       <Tag color="cyan" style={{ fontSize: 13, fontWeight: 700, padding: '2px 8px' }}>
-                        🪟 {p.glass_width || 300} × {p.glass_height || 500} мм (EI-60 Триплекс)
+                        🪟 {p.glass_width || 300} × {p.glass_height || 500} мм{glazingLabel ? ` (${glazingLabel})` : ''}
                       </Tag>
                     ) : (
                       <span style={{ color: '#64748b' }}>Глухое полотно (без остекления)</span>
@@ -534,10 +551,12 @@ export default function InteractiveNaryadModal({
                     )}
                   </Descriptions.Item>
                   <Descriptions.Item label="Наполнение">
-                    Огнестойкая базальтовая минераловатная плита 130 кг/м³
+                    {hasInsulation
+                      ? (isTechDoor ? 'Минераловатная плита 125 кг/м³ (НГ ГОСТ)' : 'Огнестойкая базальтовая минераловатная плита 125 кг/м³')
+                      : 'Без наполнителя'}
                   </Descriptions.Item>
                   <Descriptions.Item label="Уплотнители">
-                    Термолента 15×2 мм (вспучивающаяся) + D-профиль резиновый
+                    {isTechDoor ? 'D-профиль резиновый' : 'Термолента 15×2 мм (вспучивающаяся) + D-профиль резиновый'}
                   </Descriptions.Item>
                 </Descriptions>
               </Card>
@@ -555,10 +574,10 @@ export default function InteractiveNaryadModal({
               >
                 <Descriptions size="small" bordered column={{ xs: 1, sm: 2, md: 3 }}>
                   <Descriptions.Item label="Замок">
-                    <b style={{ color: '#0f172a' }}>{p.lock ? String(p.lock).replace(/_/g, ' ') : 'Врезной противопожарный с защелкой'}</b>
+                    <b style={{ color: '#0f172a' }}>{p.lock ? String(p.lock).replace(/_/g, ' ') : (isTechDoor ? 'Врезной с защелкой' : 'Врезной противопожарный с защелкой')}</b>
                   </Descriptions.Item>
                   <Descriptions.Item label="Ручка">
-                    {p.handle ? String(p.handle).replace(/_/g, ' ') : 'Нажимной гарнитур (огнестойкий)'}
+                    {p.handle ? String(p.handle).replace(/_/g, ' ') : (isTechDoor ? 'Нажимной гарнитур' : 'Нажимной гарнитур (огнестойкий)')}
                   </Descriptions.Item>
                   <Descriptions.Item label="Цилиндр">
                     {p.cylinder ? String(p.cylinder).replace(/_/g, ' ') : 'Ключ / Вертушка (хром)'}

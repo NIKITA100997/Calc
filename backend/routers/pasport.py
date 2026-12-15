@@ -41,6 +41,15 @@ def _sample_pp_params():
     }
 
 
+@router.get("/dictionaries")
+def get_pasport_dictionaries():
+    """Справочники подписей для интерфейса (единый источник — calculator.py)."""
+    return {
+        "glazing_labels": calc.GLAZING_LABELS,
+        "technical_door_types": list(pg.TECH_DOOR_TYPES),
+    }
+
+
 class PasportPreviewIn(BaseModel):
     params: Optional[dict] = None
 
@@ -103,6 +112,7 @@ def _generate_pasport_preview_data(params: dict):
         "designation": designation,
         "designation_base": designation_base,
         "tu_number": tu_number,
+        "is_technical": pg.is_technical_product(params),
         "glass_tu_number": pg.GLASS_TU_NUMBER,
         "full_description": full_desc,
         "acceptance_text": acceptance_text,

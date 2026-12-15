@@ -63,6 +63,16 @@ GLASS_DESCRIPTIONS = {
 # ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ОПРЕДЕЛЕНИЯ ПАРАМЕТРОВ
 # ============================================================================
 
+# Типы технических изделий (ДТМ/ЛТМ) — не противопожарные: сертификаты и ТУ
+# противопожарных дверей на них не распространяются.
+TECH_DOOR_TYPES = ('tech_insulated', 'tech_single', 'tech_double', 'dtm', 'dtm_single', 'ltm')
+
+
+def is_technical_product(params: dict) -> bool:
+    """Техническое изделие (ДТМ/ЛТМ), а не противопожарное."""
+    return str(params.get('door_type', '')).lower() in TECH_DOOR_TYPES
+
+
 def is_luke_product(params: dict) -> bool:
     """Определяет, является ли изделие люком (ЛПМ/ЛТМ)."""
     door_type = str(params.get('door_type', '')).lower()
@@ -78,6 +88,9 @@ def get_tu_number(params: dict) -> str:
     """Возвращает номер ТУ для конкретного типа изделия."""
     if params.get('tu_number'):
         return params['tu_number']
+    if is_technical_product(params):
+        # Технические изделия (ДТМ/ЛТМ) не выпускаются по ТУ противопожарных дверей.
+        return ''
     if is_luke_product(params):
         return TU_MAP['lpm_ei60']
     door_type = str(params.get('door_type', 'ei60')).lower()
@@ -145,7 +158,7 @@ def get_door_designation(params, include_dims=True):
     opening = params.get('opening', 'outer')
     op_letter = 'н' if opening == 'outer' else 'в'
 
-    is_tech = door_type in ('tech_insulated', 'tech_single', 'tech_double', 'dtm', 'ltm')
+    is_tech = is_technical_product(params)
 
     if is_luke:
         prefix = ('ЛТМО' if has_glazing else 'ЛТМ') if is_tech else ('ЛПМО' if has_glazing else 'ЛПМ')
@@ -177,6 +190,66 @@ def get_door_designation(params, include_dims=True):
 # ФОРМИРОВАНИЕ ОФИЦИАЛЬНЫХ ТЕКСТОВЫХ БЛОКОВ
 # ============================================================================
 
+def _glazing_clause(params, width=None, height=None):
+    """Фраза о светопрозрачном заполнении (доля от площади проёма в свету)."""
+    gw = params.get('glass_width', 300)
+    gh = params.get('glass_height', 400)
+    pw = params.get('width', 900) if width is None else width
+    ph = params.get('height', 2100) if height is None else height
+    ratio = (gw * gh) / (pw * ph) if (pw * ph) > 0 else 0.1
+    glaze_word = "более" if ratio > 0.25 else "менее"
+    return f"со светопрозрачным заполнением площадью {glaze_word} 25 % от площади проема в свету, "
+
+
+def _build_tech_description(params, designation, is_luke, has_glazing, panels_text,
+                            threshold_clause, opening_text):
+    """Раздел 1 для технических изделий (ДТМ/ЛТМ): без огнестойкости и противопожарной преграды."""
+    if is_luke:
+        return (f"Люк технический металлический, {panels_text}, {threshold_clause}, {opening_text} "
+                f"{designation} предназначен для установки в проёмах снаружи и внутри жилых, "
+                f"общественных и производственных зданий и помещений.")
+    if has_glazing:
+        return (f"Дверь техническая металлическая, {_glazing_clause(params)}{threshold_clause}, {panels_text}, "
+                f"{opening_text} {designation} предназначена для установки в проёмах снаружи и внутри жилых, "
+                f"общественных и производственных зданий и помещений.")
+    return (f"Дверь техническая металлическая, {panels_text}, {threshold_clause}, {opening_text} "
+            f"{designation} предназначена для установки в проёмах снаружи и внутри жилых, "
+            f"общественных и производственных зданий и помещений.")
+
+
+def _build_tech_acceptance(params, designation, is_luke, has_glazing, panels_text, threshold_clause,
+                           opening_text, height, width, leaf_depth, tu_number):
+    """Раздел 7 (свидетельство о приёмке) для технических изделий."""
+    if tu_number:
+        tail_door = f"соответствует требованиям ТУ {tu_number} и признана годной к эксплуатации."
+        tail_luke = f"соответствует требованиям ТУ {tu_number} и признан годным к эксплуатации."
+    else:
+        tail_door = "соответствует требованиям технической документации и признана годной к эксплуатации."
+        tail_luke = "соответствует требованиям технической документации и признан годным к эксплуатации."
+    if is_luke:
+        return (f"\tЛюк технический металлический, {panels_text}, {threshold_clause}, {opening_text} "
+                f"{designation}, габаритными размерами {height}х{width}, толщина полотна {leaf_depth} мм {tail_luke}")
+    if has_glazing:
+        return (f"\tДверь техническая металлическая, {_glazing_clause(params, width, height)}{threshold_clause}, "
+                f"{panels_text}, {opening_text} {designation}, габаритными размерами {height}х{width}, "
+                f"толщина полотна {leaf_depth} мм {tail_door}")
+    return (f"\tДверь техническая металлическая, {panels_text}, {threshold_clause}, {opening_text} "
+            f"{designation}, габаритными размерами {height}х{width}, толщина полотна {leaf_depth} мм {tail_door}")
+
+
+def _build_tech_packaging(designation, is_luke, panels_text, threshold_clause, opening_text,
+                          height, width, leaf_depth, tu_number):
+    """Раздел 8 (свидетельство об упаковке) для технических изделий."""
+    lead = f"соответствует требованиям ТУ {tu_number} и " if tu_number else ""
+    if is_luke:
+        return (f"Люк технический металлический, {panels_text}, {threshold_clause}, {opening_text} "
+                f"{designation}, габаритными размерами {height}х{width}, мм, толщина полотна {leaf_depth} мм "
+                f"{lead}упакован согласно требованиям технической документации.")
+    return (f"Дверь техническая металлическая, {panels_text}, {threshold_clause}, {opening_text} "
+            f"{designation}, габаритными размерами {height}х{width}, мм, толщина полотна {leaf_depth} мм "
+            f"{lead}упакована согласно требованиям технической документации.")
+
+
 def build_full_description(params, designation=None):
     """
     Раздел 1: Основные сведения об изделии.
@@ -194,6 +267,10 @@ def build_full_description(params, designation=None):
     panels_text = ('однопольный' if panels == 1 else 'двупольный') if is_luke else ('однопольная' if panels == 1 else 'двупольная')
     threshold_clause, _ = get_threshold_strings(params)
     opening_text = 'наружного открывания' if params.get('opening', 'outer') == 'outer' else 'внутреннего открывания'
+
+    if is_technical_product(params):
+        return _build_tech_description(params, designation, is_luke, has_glazing, panels_text,
+                                       threshold_clause, opening_text)
 
     fire_rating = {
         'ei60': 'EI60', 'eis60': 'EIS60', 'eiws60': 'EIWS60', 'lpm_ei60': 'EI60'
@@ -251,6 +328,10 @@ def build_acceptance_text(params, designation=None, height=None, width=None, tu_
     opening_text = 'наружного открывания' if params.get('opening', 'outer') == 'outer' else 'внутреннего открывания'
     leaf_depth = params.get('leaf_depth', 60)
 
+    if is_technical_product(params):
+        return _build_tech_acceptance(params, designation, is_luke, has_glazing, panels_text,
+                                      threshold_clause, opening_text, height, width, leaf_depth, tu_number)
+
     fire_rating = {
         'ei60': 'EI60', 'eis60': 'EIS60', 'eiws60': 'EIWS60', 'lpm_ei60': 'EI60'
     }.get(door_type, 'EI60')
@@ -295,6 +376,10 @@ def build_packaging_text(params, designation=None, tu_number=None):
     width = params.get('width', 900)
     leaf_depth = params.get('leaf_depth', 60)
 
+    if is_technical_product(params):
+        return _build_tech_packaging(designation, is_luke, panels_text, threshold_clause,
+                                     opening_text, height, width, leaf_depth, tu_number)
+
     fire_rating = {
         'ei60': 'EI60', 'eis60': 'EIS60', 'eiws60': 'EIWS60', 'lpm_ei60': 'EI60'
     }.get(door_type, 'EI60')
@@ -310,6 +395,54 @@ def build_packaging_text(params, designation=None, tu_number=None):
 # ============================================================================
 # ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ МОДИФИКАЦИИ DOCX
 # ============================================================================
+
+def _delete_paragraph(paragraph):
+    """Удаляет абзац из документа."""
+    el = paragraph._element
+    el.getparent().remove(el)
+
+
+def _delete_table_row(row):
+    """Удаляет строку таблицы из документа."""
+    el = row._tr
+    el.getparent().remove(el)
+
+
+def _remove_tu_mentions(doc, start_index=0):
+    """Заменяет «требованиям ТУ <номер>» на «требованиям технической документации»."""
+    pattern = re.compile(r'(требованиями|требованиям) ТУ\s*25\.12\.10-\d{3}-\d{8}-\d{4}')
+
+    def _sub(match):
+        return ('требованиями' if match.group(1) == 'требованиями' else 'требованиям') + \
+               ' технической документации'
+
+    for p in doc.paragraphs[start_index:]:
+        if pattern.search(p.text):
+            _set_text(p, pattern.sub(_sub, p.text))
+
+
+def _strip_fire_related(doc):
+    """Убирает противопожарные формулировки и строку о сертификате (для технических изделий)."""
+    for p in list(doc.paragraphs):
+        text = p.text
+        if text.strip().startswith('Предел огнестойкости'):
+            _delete_paragraph(p)
+            continue
+        if 'огнестойкой монтажной пеной' in text:
+            _delete_paragraph(p)
+            continue
+        if 'при пожаре' in text:
+            head = text.split('Досрочному списанию')[0].strip()
+            if head:
+                _set_text(p, head)
+            else:
+                _delete_paragraph(p)
+    for table in doc.tables:
+        for row in list(table.rows):
+            cells = [c.text.strip() for c in row.cells]
+            if cells and 'Сертификат' in cells[0]:
+                _delete_table_row(row)
+
 
 def _set_text(paragraph, new_text):
     """Заменяет текст абзаца, сохраняя форматирование первого run."""
@@ -389,6 +522,7 @@ def generate_pasport_word(pasport_data, output_filename=None):
     packaging_date = pasport_data.get('packaging_date', datetime.now())
 
     is_luke = is_luke_product(params)
+    is_tech = is_technical_product(params)
     tu_number = pasport_data.get('tu_number') or get_tu_number(params)
 
     width = int(params.get('width', 900))
@@ -420,7 +554,10 @@ def generate_pasport_word(pasport_data, output_filename=None):
     paragraphs = doc.paragraphs
 
     # --- 1. Титульный лист ---
-    item_title = "Люк противопожарный" if is_luke else "Дверь противопожарная"
+    if is_tech:
+        item_title = "Люк технический" if is_luke else "Дверь техническая"
+    else:
+        item_title = "Люк противопожарный" if is_luke else "Дверь противопожарная"
     _set_text(paragraphs[80], f"{item_title} {designation}")
 
     # Обновление года на титульном листе (P[97])
@@ -432,7 +569,10 @@ def generate_pasport_word(pasport_data, output_filename=None):
     # --- 2. Раздел 1. ОСНОВНЫЕ СВЕДЕНИЯ ---
     _set_text(paragraphs[99], build_full_description(params, designation))
     item_word = "Люк" if is_luke else "Дверь"
-    _set_text(paragraphs[100], f"{item_word} выпускается в соответствии с ТУ {tu_number}.")
+    if is_tech and not tu_number:
+        _set_text(paragraphs[100], f"{item_word} выпускается в соответствии с требованиями технической документации.")
+    else:
+        _set_text(paragraphs[100], f"{item_word} выпускается в соответствии с ТУ {tu_number}.")
     type_heading = "Тип люка" if is_luke else "Тип двери"
     _set_text(paragraphs[101], f"{type_heading} – {designation_base}.")
     _set_text(paragraphs[102], f"Условное обозначение – {designation},")
@@ -457,17 +597,22 @@ def generate_pasport_word(pasport_data, output_filename=None):
     op_spec = "наружный." if opening == 'outer' else "внутренний."
     _set_text(paragraphs[112], f"Тип открывания – {op_spec}")
     _set_text(paragraphs[113], f"Тип порога – {threshold_spec}")
-    _set_text(paragraphs[114], f"Предел огнестойкости – {fire_rating}.")
+    if not is_tech:
+        _set_text(paragraphs[114], f"Предел огнестойкости – {fire_rating}.")
 
     # --- 4. Разделы 4 и 6: обновление ссылок на ТУ ---
     tu_pattern = re.compile(r'25\.12\.10-\d{3}-\d{8}-\d{4}')
-    for i in range(115, len(paragraphs)):
-        p = paragraphs[i]
-        if tu_pattern.search(p.text):
-            # Точечная замена номера ТУ внутри run'ов
-            for r in p.runs:
-                if tu_pattern.search(r.text):
-                    r.text = tu_pattern.sub(tu_number, r.text)
+    if is_tech and not tu_number:
+        # Технические изделия: упоминания ТУ противопожарных дверей недопустимы.
+        _remove_tu_mentions(doc, 115)
+    else:
+        for i in range(115, len(paragraphs)):
+            p = paragraphs[i]
+            if tu_pattern.search(p.text):
+                # Точечная замена номера ТУ внутри run'ов
+                for r in p.runs:
+                    if tu_pattern.search(r.text):
+                        r.text = tu_pattern.sub(tu_number, r.text)
 
     # --- 5. Раздел 7: СВИДЕТЕЛЬСТВО О ПРИЕМКЕ ---
     acceptance_text = build_acceptance_text(params, designation, height, width, tu_number)
@@ -497,6 +642,10 @@ def generate_pasport_word(pasport_data, output_filename=None):
 
     # --- 8. Удаление всех желтых маркеров (w:highlight) ---
     _remove_highlights(doc)
+
+    # --- 9. Технические изделия: убрать противопожарные формулировки и сертификат ---
+    if is_tech:
+        _strip_fire_related(doc)
 
     # Сохранение документа
     doc.save(output_path)
