@@ -755,7 +755,7 @@ export const doorPricesApi = {
     const { data } = await api.post('/api/door-prices/item-limits', item)
     return data
   },
-  addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string; door_types?: string[]; leaf_types?: string[] }) => {
+  addItem: async (item: { category: string; name: string; price: number; key?: string; price_2p?: number; unit?: string; desc?: string; door_types?: string[]; leaf_types?: string[]; is_cylinder?: boolean }) => {
     const { data } = await api.post('/api/door-prices/item', item)
     return data
   },

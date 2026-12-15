@@ -318,10 +318,18 @@ export default function AdminPage() {
     }))
   }
 
+  const pricesForSave = (categoryId: string) => {
+    const prices = editedPrices[categoryId] || {}
+    if (categoryId !== 'base_constructions') return prices
+    const items = categories.find((category) => category.id === categoryId)?.items ?? []
+    return Object.fromEntries(Object.entries(prices).filter(([key, price]) =>
+      !key.startsWith('eiws60_') || items.find((item) => item.key === key)?.price !== price))
+  }
+
   const handleSaveCategoryPrices = async (categoryId: string) => {
     setSavingCategory(categoryId)
     try {
-      const categoryPrices = editedPrices[categoryId] || {}
+      const categoryPrices = pricesForSave(categoryId)
       const categoryNames = editedNames[categoryId] || {}
       const categoryLimits = editedLimits[categoryId] || {}
       await doorPricesApi.updateCategory(categoryId, categoryPrices, categoryNames, categoryLimits)
@@ -339,7 +347,7 @@ export default function AdminPage() {
     setSavingCategory('all')
     try {
       for (const cat of categories) {
-        const categoryPrices = editedPrices[cat.id] || {}
+        const categoryPrices = pricesForSave(cat.id)
         const categoryNames = editedNames[cat.id] || {}
         const categoryLimits = editedLimits[cat.id] || {}
         await doorPricesApi.updateCategory(cat.id, categoryPrices, categoryNames, categoryLimits)
@@ -396,6 +404,7 @@ export default function AdminPage() {
           : (values.leaf_types || [])
       await doorPricesApi.addItem({
         category: values.category,
+        is_cylinder: values.category === 'locks' && values.hardware_kind === 'cylinder',
         name: values.name,
         price: Number(values.price),
         key: values.key?.trim() || undefined,
@@ -989,7 +998,7 @@ export default function AdminPage() {
                     width: 135,
                     render: (_: any, item: any) => (
                       <InputNumber
-                        min={0}
+                        min={item.key === 'kl_none' ? undefined : 0}
                         step={50}
                         value={editedPrices[cat.id]?.[item.key] ?? item.price}
                         onChange={(v) => handlePriceChange(cat.id, item.key, v)}
@@ -1100,7 +1109,7 @@ export default function AdminPage() {
                         },
                         {
                           title: (
-                            <Tooltip title="Максимально допустимый процент остекления от площади двери. Для противопожарных дверей EI-60 / EIS-60 норматив по ГОСТ и пожарному сертификату составляет не более 25%.">
+                            <Tooltip title="Максимальная доля остекления от площади двери. Для EIWS-60 укажите лимит по сертификату изделия.">
                               <span style={{ cursor: 'help' }}>Макс. стекло</span>
                             </Tooltip>
                           ),
@@ -1713,6 +1722,17 @@ export default function AdminPage() {
               <Select.Option value="base_constructions">🚪 Базовые конструкции дверей</Select.Option>
               <Select.Option value="raw_materials">🧱 Себестоимость сырья и материалов</Select.Option>
             </Select>
+          </Form.Item>
+
+          <Form.Item noStyle shouldUpdate={(prev, next) => prev.category !== next.category}>
+            {({ getFieldValue }) => getFieldValue('category') === 'locks' && (
+              <Form.Item name="hardware_kind" label="Тип фурнитуры" initialValue="lock">
+                <Radio.Group options={[
+                  { label: 'Замок', value: 'lock' },
+                  { label: 'Цилиндр', value: 'cylinder' },
+                ]} />
+              </Form.Item>
+            )}
           </Form.Item>
 
           <Form.Item

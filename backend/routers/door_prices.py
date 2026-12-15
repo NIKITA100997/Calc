@@ -19,7 +19,7 @@ from pydantic import BaseModel
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import database as db
 import calculator as calc
-from backend.auth import get_optional_user
+from backend.auth import get_fire_company_user, get_optional_user
 
 router = APIRouter(prefix="/api/door-prices", tags=["door-prices"])
 
@@ -97,6 +97,10 @@ DEFAULT_ITEMS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
         {"key": "eis60_1p_m2", "name": "Дымогазонепроницаемая EIS-60 1п. нестандарт", "price": 7750.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 500, "max_w": 1300, "min_h": 1000, "max_h": 2500, "max_glass_pct": 25.0},
         {"key": "eis60_2p_std", "name": "Дымогазонепроницаемая EIS-60 2п. (до 1400х2130)", "price": 23250.0, "unit": "₽/изд", "desc": "Стандарт ДПМ-02 EIS", "min_w": 900, "max_w": 1400, "min_h": 1400, "max_h": 2130, "max_glass_pct": 25.0},
         {"key": "eis60_2p_m2", "name": "Дымогазонепроницаемая EIS-60 2п. нестандарт", "price": 7850.0, "unit": "₽/м²", "desc": "Прайс за 1 кв. метр", "min_w": 1000, "max_w": 2500, "min_h": 1000, "max_h": 2500, "max_glass_pct": 25.0},
+        {"key": "eiws60_1p_std", "name": "ДПМ EIWS-60 1п. (до 900×2130)", "price": 14850.0, "unit": "₽/изд", "desc": "До указания отдельной цены применяется действующий расчёт EIS-60"},
+        {"key": "eiws60_1p_m2", "name": "ДПМ EIWS-60 1п. нестандарт", "price": 7750.0, "unit": "₽/м²", "desc": "До указания отдельной цены применяется действующий расчёт EIS-60"},
+        {"key": "eiws60_2p_std", "name": "ДПМ EIWS-60 2п. (до 1300×2130)", "price": 23250.0, "unit": "₽/изд", "desc": "До указания отдельной цены применяется действующий расчёт EIS-60"},
+        {"key": "eiws60_2p_m2", "name": "ДПМ EIWS-60 2п. нестандарт", "price": 7850.0, "unit": "₽/м²", "desc": "До указания отдельной цены применяется действующий расчёт EIS-60"},
     ],
     "extra_solutions": [
         {"key": "prep_antipanic", "name": "Подготовка под систему антипаника", "price": 1000.0, "unit": "₽/изд", "desc": "Закладные под систему антипаника"},
@@ -127,6 +131,7 @@ DEFAULT_ITEMS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
         {"key": "kl_kl_40_40", "name": "Цилиндр 40/40 кл/кл", "price": 0.0, "unit": "₽/шт", "desc": "Входит в стандарт"},
         {"key": "kl_vert_40_40", "name": "Цилиндр 40/40 ключ/вертушка", "price": 300.0, "unit": "₽/шт", "desc": "Цилиндр с вертушкой (300 ₽)"},
         {"key": "kl_kl_45_45", "name": "Цилиндр 45/45 кл/кл", "price": 500.0, "unit": "₽/шт", "desc": "Нестандартный симметричный цилиндр"},
+        {"key": "kl_none", "name": "Без цилиндра", "price": -100.0, "unit": "₽/шт", "desc": "Вычет из базовой комплектации"},
     ],
     "handles": [
         {"key": "doorlock_black", "name": "Doorlock черная на планке (базовая)", "price": 0.0, "unit": "₽/шт", "desc": "Входит в стандарт"},
@@ -240,6 +245,10 @@ def save_door_price_overrides(overrides: Dict[str, Any]):
 def apply_overrides_to_calculator():
     """Синхронизирует активные переопределения цен, названий и добавленные позиции с рантаймом calculator.py."""
     ovr = load_door_price_overrides()
+    calc.EIWS60_PRICE_OVERRIDES = {
+        key: float(value) for key, value in ovr.get("base_constructions", {}).items()
+        if key in {"eiws60_1p_std", "eiws60_1p_m2", "eiws60_2p_std", "eiws60_2p_m2"}
+    }
 
     # Справочники удалённых ключей
     deleted_map = ovr.get("deleted", {})
@@ -278,6 +287,8 @@ def apply_overrides_to_calculator():
     for k, n in names_map.get("locks", {}).items():
         if k in calc.LOCK_LABELS:
             calc.LOCK_LABELS[k] = n
+        if k in calc.CYLINDER_LABELS:
+            calc.CYLINDER_LABELS[k] = n
         if k in calc.CYLINDER_LABELS:
             calc.CYLINDER_LABELS[k] = n
 
@@ -622,7 +633,7 @@ def check_price_edit_permission(user: Optional[dict]):
     if user.get("platform_admin") or role in ("admin", "director", "head_sales"):
         return True
     perms = user.get("permissions") or {}
-    if perms.get("edit_prices") or perms.get("prices.edit") or perms.get("settings.edit"):
+    if (user.get("company_permissions") or {}).get("prices.edit") or perms.get("edit_prices") or perms.get("prices.edit") or perms.get("settings.edit"):
         return True
     raise HTTPException(status_code=403, detail="Недостаточно прав: редактировать прайс может начальник отдела продаж или администратор")
 
@@ -666,6 +677,7 @@ class AddDoorItemIn(BaseModel):
     desc: Optional[str] = ""
     door_types: Optional[List[str]] = None
     leaf_types: Optional[List[str]] = None
+    is_cylinder: bool = False
 
 
 class EditDoorItemIn(BaseModel):
@@ -815,7 +827,7 @@ def update_door_prices(data: UpdatePricesIn, user: dict = Depends(get_optional_u
             if data.category == "extra_solutions":
                 db_key = f"extra::{k}"
             elif data.category == "locks":
-                db_key = f"cylinder::{k}" if k.startswith("kl_") or k == "no_cylinder" else f"lock::{k}"
+                db_key = f"cylinder::{k}" if k.startswith("kl_") or k in calc.CYLINDERS else f"lock::{k}"
             elif data.category == "handles":
                 db_key = f"handle::{k}"
             elif data.category == "closers":
@@ -887,7 +899,7 @@ def update_item_limits(data: UpdateItemLimitsIn, user: dict = Depends(get_option
 
 
 @router.post("/item")
-def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
+def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_fire_company_user)):
     """
     Добавляет новую позицию в указанный раздел.
     Если ключ не указан, автоматически генерирует уникальный латинский ключ из названия.
@@ -907,6 +919,9 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
         base_key = slugify_key(data.key.strip())
     else:
         base_key = slugify_key(clean_name)
+
+    if data.category == "locks" and (data.is_cylinder or "цилиндр" in clean_name.casefold()) and not base_key.startswith("kl_"):
+        base_key = f"kl_{base_key}"
 
     # Обеспечиваем уникальность ключа в пределах категории
     key = base_key
@@ -949,7 +964,7 @@ def add_door_item(data: AddDoorItemIn, user: dict = Depends(get_optional_user)):
     if data.category == "extra_solutions":
         db_key = f"extra::{key}"
     elif data.category == "locks":
-        db_key = f"lock::{key}"
+        db_key = f"cylinder::{key}" if key.startswith("kl_") else f"lock::{key}"
     elif data.category == "handles":
         db_key = f"handle::{key}"
     elif data.category == "closers":
@@ -1018,7 +1033,7 @@ def edit_door_item(data: EditDoorItemIn, user: dict = Depends(get_optional_user)
     if data.category == "extra_solutions":
         db_key = f"extra::{data.key}"
     elif data.category == "locks":
-        db_key = f"cylinder::{data.key}" if data.key.startswith("kl_") else f"lock::{data.key}"
+        db_key = f"cylinder::{data.key}" if data.key.startswith("kl_") or data.key in calc.CYLINDERS else f"lock::{data.key}"
     elif data.category == "handles":
         db_key = f"handle::{data.key}"
     elif data.category == "closers":

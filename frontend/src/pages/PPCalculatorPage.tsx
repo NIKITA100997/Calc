@@ -1166,7 +1166,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
   const isDouble = !isFramuga && ((schema?.variants?.[params.pp_variant]?.panels || 1) === 2)
   const hasGlazing = schema?.variants?.[params.pp_variant]?.has_glazing ?? false
 
-  // Флаг противопожарной двери и контроль нормы остекления ≤ 25% (ГОСТ Р 57327-2016)
+  const isEiws = params.pp_class === 'dpm_eiws60'
   const isFireDoor =
     params.pp_class === 'dpm_ei60' ||
     params.pp_class === 'dpm_eis60' ||
@@ -1185,8 +1185,13 @@ const [activeTab, setActiveTab] = useState('dimensions')
       : 0
   const totalGlassAreaM2 = glass1AreaM2 + glass2AreaM2
   const glassPercentage = doorAreaM2 > 0 ? (totalGlassAreaM2 / doorAreaM2) * 100 : 0
-  const maxAllowedGlassPct = 25.0
-  const isGlassPctValid = !hasGlazing || !isFireDoor || glassPercentage <= maxAllowedGlassPct + 0.05
+  const isEiwsStandard = (params.width || 0) <= (isDouble ? 1300 : 900) && (params.height || 0) <= 2130
+  const eiwsPriceKey = `eiws60_${isDouble ? 2 : 1}p_${isEiwsStandard ? 'std' : 'm2'}`
+  const maxAllowedGlassPct: number | null = isEiws
+    ? schema?.dimension_limits?.[eiwsPriceKey]?.max_glass_pct ?? null
+    : 25
+  const isGlassPctValid = !hasGlazing || !isFireDoor || maxAllowedGlassPct === null ||
+    glassPercentage <= maxAllowedGlassPct + 0.05
 
   // Габариты полотна и расчет отступов стекла
   const leaf1W = isFramuga
@@ -1250,7 +1255,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
   const minRequiredMargin = isFramuga ? 100 : 70
   const isMargin1Valid = !hasGlazing || (sideMargin1 >= minRequiredMargin && topBottomMargin1 >= minRequiredMargin)
 
-  const leaf2W = isDouble ? (params.width || 1200) - (params.working_leaf_width || 900) - 50 : 0
+  const leaf2W = isDouble ? (params.width || 1200) - (params.working_leaf_width || 900) - 20 : 0
   const maxGlass2W = Math.max(150, leaf2W - 140)
   const sideMargin2 = isDouble
     ? Math.round(
@@ -1509,12 +1514,12 @@ const [activeTab, setActiveTab] = useState('dimensions')
           ok: isWithinSmallGlass,
         })
       }
-      if (isFireDoor) {
+      if (isFireDoor && maxAllowedGlassPct !== null) {
         items.push({
-          key: 'glass_pct_ei60',
+          key: 'glass_pct_limit',
           label: isGlassPctValid
-            ? `Остекление по сертификату EI-60 (${glassPercentage.toFixed(1)}% ≤ 25%)`
-            : `Превышение остекления EI-60 (${glassPercentage.toFixed(1)}% > 25% макс)!`,
+            ? `Остекление в пределах лимита (${glassPercentage.toFixed(1)}% ≤ ${maxAllowedGlassPct}%)`
+            : `Превышение лимита остекления (${glassPercentage.toFixed(1)}% > ${maxAllowedGlassPct}%)`,
           tab: 'Остекление',
           tabKey: 'glazing',
           ok: isGlassPctValid,
@@ -2139,7 +2144,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
     return Object.entries(schema.variants)
       .filter(([_, info]: [string, any]) => {
         if (isFramuga) return info.for_class === 'framuga'
-        return info.for_class !== 'framuga'
+        return info.for_class !== 'framuga' && (params.pp_class !== 'dpm_eiws60' || info.has_glazing)
       })
       .map(([key, info]: [string, any]) => ({
         value: key,
@@ -2404,8 +2409,13 @@ const [activeTab, setActiveTab] = useState('dimensions')
                   setActiveTab('dimensions')
                 }
               } else {
+                if (val === 'dpm_eiws60' && !['single_glazed', 'double_glazed'].includes(params.pp_variant)) {
+                  const panels = params.pp_variant === 'double' ? 2 : 1
+                  updateParam('panels', panels)
+                  updateParam('pp_variant', panels === 2 ? 'double_glazed' : 'single_glazed')
+                }
                 if (params.pp_variant && params.pp_variant.startsWith('framuga_')) {
-                  updateParam('pp_variant', 'single')
+                  updateParam('pp_variant', val === 'dpm_eiws60' ? 'single_glazed' : 'single')
                   updateParam('height', 2100)
                   updateParam('width', 900)
                 }
@@ -3969,7 +3979,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                         </div>
                       )}
 
-                      {/* Индикатор норматива пожарного сертификата EI-60 (остекление ≤ 25%) */}
+                      {/* Доля остекления и лимит выбранной конструкции. */}
                       {isFireDoor && (
                         <div style={{
                           marginTop: 4,
@@ -3988,13 +3998,14 @@ const [activeTab, setActiveTab] = useState('dimensions')
                             <div>
                               {isGlassPctValid ? '✓' : '⚠️'} Площадь остекления: <b>{totalGlassAreaM2.toFixed(3)} м²</b> (<b>{glassPercentage.toFixed(1)}%</b> от площади двери <b>{doorAreaM2.toFixed(2)} м²</b>)
                             </div>
-                            <div style={{ fontSize: 11, marginTop: 2, color: isGlassPctValid ? '#15803d' : '#b91c1c' }}>
-                              Норматив пожарного сертификата ДПМ EI-60 / EIS-60: <b>не более 25%</b> площади двери (ГОСТ Р 57327-2016).
-                              {!isGlassPctValid && ' Превышение: остекление свыше 25% требует отдельного сертификата светопрозрачной преграды!'}
+                            <div style={{ fontSize: 11, marginTop: 2 }}>
+                              {maxAllowedGlassPct === null
+                                ? 'Лимит EIWS-60 не задан в прайсе. Сверьте допустимое остекление с сертификатом изделия.'
+                                : `Лимит остекления: ${maxAllowedGlassPct}% площади двери.`}
                             </div>
                           </div>
                           <Tag color={isGlassPctValid ? 'green' : 'error'} style={{ fontSize: 12, padding: '4px 8px' }}>
-                            {isGlassPctValid ? 'Норма ≤ 25%' : `Превышение (${glassPercentage.toFixed(1)}%)`}
+                            {maxAllowedGlassPct === null ? 'Лимит не задан' : isGlassPctValid ? `Лимит ≤ ${maxAllowedGlassPct}%` : `Превышение (${glassPercentage.toFixed(1)}%)`}
                           </Tag>
                         </div>
                       )}

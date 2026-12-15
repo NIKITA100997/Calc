@@ -168,13 +168,22 @@ const STAGE_LABELS: Record<string, { label: string; color: string }> = {
   cancelled: { label: 'Отменён', color: 'error' },
 }
 
+function isTechnicalDoor(params: any): boolean {
+  return ['tech_insulated', 'tech_single', 'tech_double', 'dtm', 'dtm_single', 'ltm'].some(
+    (type) => type === params?.door_type || type === params?.pp_class,
+  )
+}
+
 function getDoorDesignation(params: any): string {
   if (!params) return ''
   const isLuke = ['lpm', 'lpm_ei60', 'ltm'].includes(params.door_type) || params.is_luke || ['lpm_ei60', 'ltm'].includes(params.pp_class)
   const hasGlazing = params.glazing_type && params.glazing_type !== 'none'
   const panels = Number(params.panels || 1)
   const opLetter = params.opening === 'inner' ? 'в' : 'н'
-  const prefix = isLuke ? (hasGlazing ? 'ЛПМО' : 'ЛПМ') : (hasGlazing ? 'ДПМО' : 'ДПМ')
+  const isTech = isTechnicalDoor(params)
+  const prefix = isTech
+    ? (isLuke ? (hasGlazing ? 'ЛТМО' : 'ЛТМ') : (hasGlazing ? 'ДТМО' : 'ДТМ'))
+    : (isLuke ? (hasGlazing ? 'ЛПМО' : 'ЛПМ') : (hasGlazing ? 'ДПМО' : 'ДПМ'))
   let rating = 'EI60'
   const dt = (params.door_type || params.pp_class || '').toLowerCase()
   if (dt.includes('eiws60')) rating = 'EIWS60'
@@ -182,11 +191,22 @@ function getDoorDesignation(params: any): string {
   else if (dt.includes('ei60')) rating = 'EI60'
   const h = params.height || 2100
   const w = params.width || 900
-  let res = `${prefix}${panels}-${opLetter}-${rating}-${h}х${w}`
+  let res = `${prefix}${panels}-${opLetter}${isTech ? '' : '-' + rating}-${h}х${w}`
   if (panels === 2 && params.working_leaf_width) {
     res += ` (раб. ${params.working_leaf_width})`
   }
   return res
+}
+
+function getOrderItemTitle(item: any): string {
+  const desc = item.door_description || ''
+  const params = item.params
+  if (params?.specification_only && desc) return desc
+  if (isTechnicalDoor(params)) {
+    if (/^(?:ДТМ|ЛТМ)/i.test(desc)) return desc
+    return getDoorDesignation({ ...params, width: params.width || item.width, height: params.height || item.height })
+  }
+  return /^(?:ДПМ|ЛПМ)/i.test(desc) ? desc : getDoorDesignation(params) || desc
 }
 
 export default function OrdersPage() {
@@ -531,9 +551,7 @@ export default function OrdersPage() {
   const handleOpenKpModal = () => {
     if (!orderItems.length) return
     const initial = orderItems.map((it) => {
-      const defTitle = (it.door_description && (it.door_description.startsWith('ДПМ') || it.door_description.startsWith('ЛПМ')))
-        ? it.door_description
-        : (getDoorDesignation(it.params) || it.door_description || `Дверь ${it.width}х${it.height}`)
+      const defTitle = getOrderItemTitle(it) || `Дверь ${it.width}х${it.height}`
       return {
         id: it.id,
         item_number: it.item_number,
@@ -1516,8 +1534,8 @@ export default function OrdersPage() {
                   title: 'Конфигурация двери',
                   dataIndex: 'door_description',
                   ...positionColumnProps('door_description', 'Конфигурация двери'),
-                  render: (desc: string, r: any) => {
-                    const title = (desc && (desc.startsWith('ДПМ') || desc.startsWith('ЛПМ'))) ? desc : (getDoorDesignation(r.params) || desc);
+                  render: (_: string, r: any) => {
+                    const title = getOrderItemTitle(r)
                     return (
                       <div
                         onClick={() => setNaryadModalData({ open: true, item: r })}

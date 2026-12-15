@@ -99,7 +99,7 @@ PP_VARIANTS = {
         "panels": 1,
         "has_glazing": True,
         "label": "Однопольная с остеклением",
-        "desc": "Полотно с противопожарным стеклопакетом (до 25% площади)",
+        "desc": "Полотно с противопожарным стеклопакетом",
         "for_class": "door",
     },
     "double_glazed": {
@@ -316,8 +316,8 @@ def get_pp_schema(user: dict = Depends(get_fire_company_user)):
         cats = {}
 
     def _fmt_price_label(name: str, price: float, unit: str = "₽") -> str:
-        if price and price > 0:
-            p_str = f"{int(round(price)):,}".replace(",", " ")
+        if price:
+            p_str = f"{int(round(price)):,}".replace(",", " ").replace("-", "−")
             u_str = unit or "₽"
             if u_str in ("₽/шт", "₽/изд", "₽/компл"):
                 u_str = "₽"
