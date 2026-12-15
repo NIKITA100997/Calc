@@ -26,6 +26,10 @@ WYSIWYG совпадает с тем, что реально попадёт в н
 """
 from PIL import Image, ImageDraw, ImageFont
 
+# 2026-12-15: без этого импорта _build_scheme падал с NameError на однопольных
+# дверях (calc.get_hinges_1p_count в подсчёте петель) — схема полотна не строилась.
+import calculator as calc
+
 LINE = (60, 60, 60)
 INK = (30, 28, 25)
 DIM = (25, 25, 25)

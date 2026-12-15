@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database as db
 import calculator as calc
 import naryad_generator as ng
+import door_scheme
 import pasport_generator as pg
 import label_generator as lg
 from backend.auth import get_current_user, get_fire_company_user, get_optional_user
@@ -35,6 +36,28 @@ from backend.services import packing_status
 from backend.naryad_glazing import validate_glazing_position
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+
+def _naryad_scheme_image(params, item_id=None):
+    """Схема полотна для наряда позиции заказа.
+
+    Раньше заказные наряды собирались без scheme_image, поэтому схема полотна
+    в них не попадала (в предпросмотре/редакторе наряда она есть). Смещения
+    блоков берём те же, что сохраняет страница «Схема полотна» для позиции
+    заказа (context order_item:<id>).
+
+    Возвращает PIL.Image либо None, если построить не удалось: наряд без схемы
+    лучше, чем ошибка 500 на весь заказ.
+    """
+    try:
+        offsets = None
+        if item_id:
+            offsets = db.get_door_scheme_offsets(f"order_item:{item_id}") or None
+        img, _ = door_scheme.render_scheme(params, offsets=offsets)
+        return img
+    except Exception as e:
+        print("Не удалось построить схему полотна для наряда:", e)
+        return None
 
 
 class NaryadPositionsIn(BaseModel):
@@ -823,6 +846,7 @@ def download_order_documents_package(order_id: int, payload: Optional[NaryadPosi
         for pos_idx, it in enumerate(items, 1):
             qty = it.get("quantity", 1)
             params = it.get("params") or {}
+            scheme_img = _naryad_scheme_image(params, it.get("id"))
 
             for q in range(1, qty + 1):
                 door_counter += 1
@@ -834,6 +858,7 @@ def download_order_documents_package(order_id: int, payload: Optional[NaryadPosi
                 # Генерация наряда в Excel
                 naryad_payload = {
                     "params": params,
+                    "scheme_image": scheme_img,
                     "invoice": inv_num,
                     "ship_date": ship_date_str,
                     "order_qty": f"{door_counter}/{total_doors}",
@@ -944,11 +969,13 @@ def download_order_naryads_zip(order_id: int, payload: Optional[NaryadPositionsI
         for pos_idx, it in enumerate(items, 1):
             qty = it.get("quantity", 1)
             params = it.get("params") or {}
+            scheme_img = _naryad_scheme_image(params, it.get("id"))
             for q in range(1, qty + 1):
                 door_counter += 1
                 curr_shield = f"{start_shield_num + door_counter - 1:04d}" if has_num else f"{start_shield_raw}_{door_counter}"
                 naryad_payload = {
                     "params": params,
+                    "scheme_image": scheme_img,
                     "invoice": inv_num,
                     "ship_date": ship_date_str,
                     "order_qty": f"{door_counter}/{total_doors}",
@@ -1089,8 +1116,11 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
     except ValueError:
         curr_shield = f"{start_shield_raw}_{door_counter}"
 
+    scheme_img = _naryad_scheme_image(params, target_item.get("id"))
+
     naryad_payload = {
         "params": params,
+        "scheme_image": scheme_img,
         "invoice": inv_num,
         "ship_date": ship_date_str,
         "order_qty": f"{door_counter}/{total_doors}",
