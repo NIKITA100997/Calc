@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database as db
 import naryad_generator as ng
 import door_scheme
+import calculator as calc
 from openpyxl.utils import get_column_letter
 
 from backend.auth import get_current_user, get_optional_user
@@ -304,6 +305,7 @@ class PreviewIn(BaseModel):
 @router.post("/preview")
 def generate_preview(payload: Optional[PreviewIn] = None, user: Optional[dict] = Depends(get_optional_user)):
     door_params = (payload.params if payload and payload.params else None) or _naryad_sample_params()
+    calc.mirror_second_leaf_glazing(door_params)
     try:
         validate_glazing_position(door_params)
     except ValueError as exc:
@@ -370,6 +372,7 @@ def generate_preview(payload: Optional[PreviewIn] = None, user: Optional[dict] =
 @router.post("/download")
 def download_naryad(payload: Optional[PreviewIn] = None):
     door_params = (payload.params if payload and payload.params else None) or _naryad_sample_params()
+    calc.mirror_second_leaf_glazing(door_params)
     try:
         validate_glazing_position(door_params)
     except ValueError as exc:

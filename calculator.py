@@ -202,6 +202,8 @@ def get_pp60_metal_spec(panels, width, height, with_nalichnik=True, leaf_depth=6
 # ============================================================================
 # ПРАЙС НГ-ГРУПП
 # ============================================================================
+EIWS60_PRICE_OVERRIDES = {}
+
 PRICE_TABLES = {
     'tech_single': {'any': 10900},
     'tech_double': {'any': 14800},
@@ -457,12 +459,14 @@ CYLINDERS = {
     'kl_kl_40_40': 0,
     'kl_vert_40_40': 300,
     'kl_kl_45_45': 0,
+    'kl_none': -100,
     'no_cylinder': 0,
 }
 CYLINDER_LABELS = {
     'kl_kl_40_40': 'Цилиндр 40/40 кл/кл (базовый)',
     'kl_vert_40_40': 'Цилиндр 40/40 ключ/вертушка (300 ₽)',
     'kl_kl_45_45': 'Цилиндр 45/45 кл/кл',
+    'kl_none': 'Без цилиндра',
     'no_cylinder': 'Без отверстия под цилиндр',
 }
 
@@ -830,6 +834,36 @@ def calculate_base_price(door_type, panels, width, height, galvanized=False):
     return price, has_galvanized
 
 
+def mirror_second_leaf_glazing(params):
+    """Двупольная остеклённая дверь с включённым «одинаковое со створкой 1»:
+    вторая створка получает тот же тип стекла, размеры, количество и рамку,
+    что и рабочая, — иначе её стоимость не попадает в расчёт (вторая створка
+    остекляется только вместе с первой, отдельного выбора «без стекла» при
+    включённом переключателе быть не может).
+
+    Правило действует только при panels == 2 и выбранном остеклении рабочей
+    створки; при glazing_type == 'none' вторая створка не трогается, чтобы
+    не затирать явно заданное остекление. Возвращает тот же словарь.
+    """
+    if not params.get('_g2_same'):
+        return params
+    if params.get('panels', 1) != 2:
+        return params
+    g_type = params.get('glazing_type') or 'none'
+    if g_type == 'none':
+        return params
+
+    params['glazing2_type'] = g_type
+    params['glass2_width'] = params.get('glass_width') or 0
+    params['glass2_height'] = params.get('glass_height') or 0
+    params['glazing2_qty'] = params.get('glazing_qty', 1)
+    params['glazing2_area'] = params.get('glazing_area', 0)
+    params['frame2'] = params.get('frame', 'none')
+    params['has_extra_frame2'] = params.get('has_extra_frame', False)
+    params['extra_frame2'] = params.get('extra_frame', 'none')
+    return params
+
+
 def calculate_cost(params, custom_hardware=None):
     """Полный расчёт себестоимости.
     2026-10-25: `params.get(key, default)` НЕ подставляет default, если ключ
@@ -838,6 +872,9 @@ def calculate_cost(params, custom_hardware=None):
     — поэтому ниже `or default` там, где None реально мог бы прийти и
     что-то сломать. На практике мастер блокирует «Рассчитать» до заполнения
     (см. _pp_checklist), это защита НА СЛУЧАЙ прямого вызова извне."""
+    # Вторая створка остеклённой двупольной двери стоит столько же, сколько
+    # первая, — приводим параметры к этому правилу до расчёта.
+    mirror_second_leaf_glazing(params)
     width = params.get('width') or 900
     height = params.get('height') or 2100
     panels = params.get('panels', 1)
@@ -987,7 +1024,7 @@ def calculate_cost(params, custom_hardware=None):
     cylinder = params.get('cylinder') or 'kl_kl_40_40'
     _cp = cylinder_price(cylinder)
     if _cp:
-        hardware_details.append(f"Цилиндр: {CYLINDER_LABELS.get(cylinder, cylinder)} (+{_cp}₽)")
+        hardware_details.append(f"Цилиндр: {CYLINDER_LABELS.get(cylinder, cylinder)} ({_cp:+g} ₽)")
     hardware_cost += _cp
 
     closer = params.get('closer') or 'none'
@@ -1077,7 +1114,7 @@ def calculate_cost(params, custom_hardware=None):
     # на основную и на доп. створку, лист «Блок X-4-3» файла Калькулятор.xlsx).
     # Ключи glazing2_* отсутствуют в старых записях -> .get(..., 'none') = поведение
     # не меняется (одна створка, как раньше).
-    def _glaze_one(g_type, g_width, g_height, g_qty, g_area, g_frame, g_extra_frame='none', included_frame_available=True):
+    def _glaze_one(g_type, g_width, g_height, g_qty, g_area, g_frame, g_extra_frame='none'):
         """(стоимость, glass_order_info|None) для одного проёма остекления."""
         if not g_type or g_type == 'none':
             return 0, None
@@ -1098,11 +1135,11 @@ def calculate_cost(params, custom_hardware=None):
         else:
             cost = price_per_unit * (g_qty or 1)
         if g_frame and g_frame != 'none':
-            # Одна объемная рамка без цинка входит в базовую цену остекления.
-            # Выбор другой рамки заменяет комплектную и оплачивается разницей.
+            # Одна объемная рамка без цинка (1 шт) входит в базовую цену КАЖДОГО
+            # остекления — и рабочей створки, и второй. Выбор другой рамки
+            # заменяет комплектную и оплачивается разницей.
             included_frame_price = FRAMES.get('volume_no_zinc', 0)
-            cost += (max(0, FRAMES.get(g_frame, 0) - included_frame_price)
-                     if included_frame_available else FRAMES.get(g_frame, 0))
+            cost += max(0, FRAMES.get(g_frame, 0) - included_frame_price)
         if g_extra_frame and g_extra_frame != 'none':
             cost += FRAMES.get(g_extra_frame, 0)
         return cost, order_info
@@ -1125,8 +1162,7 @@ def calculate_cost(params, custom_hardware=None):
         params.get('glass2_width', 0), params.get('glass2_height', 0),
         params.get('glazing2_qty', 1), params.get('glazing2_area', 0),
         params.get('frame2', 'none'),
-        _ef2,
-        included_frame_available=(glazing_type == 'none'))
+        _ef2)
     glazing_cost += glazing2_cost
     if glazing2_type != 'none':
         glazing_type = (f"{glazing_type} + {glazing2_type}" if glazing_type != 'none'
@@ -1286,6 +1322,12 @@ def calculate_cost(params, custom_hardware=None):
 
         base_price, has_galvanized_rate = calculate_base_price(door_type, panels, width, height,
                                                                  galvanized=galvanized_steel)
+        if params.get('pp_class') == 'dpm_eiws60' and not has_galvanized_rate:
+            is_standard = width <= (1300 if panels == 2 else 900) and height <= 2130
+            key = f"eiws60_{panels}p_{'std' if is_standard else 'm2'}"
+            rate = EIWS60_PRICE_OVERRIDES.get(key)
+            if rate is not None:
+                base_price = round(rate if is_standard else rate * width * height / 1_000_000)
     use_pricelist_base = params.get('use_pricelist_base', False)
     overhead = params.get('overhead', get_overhead())
     margin_percent = params.get('margin_percent', get_default_margin())

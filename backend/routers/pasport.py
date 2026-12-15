@@ -13,6 +13,7 @@ from pydantic import BaseModel
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database as db
 import pasport_generator as pg
+import calculator as calc
 
 router = APIRouter(prefix="/api/pasport", tags=["pasport"])
 
@@ -48,6 +49,7 @@ class PasportPreviewIn(BaseModel):
 def get_pasport_preview_post(payload: Optional[PasportPreviewIn] = None):
     """Возвращает предпросмотр текстовых блоков и сертификационных данных паспорта для переданных параметров."""
     params = (payload.params if payload and payload.params else None) or _sample_pp_params()
+    calc.mirror_second_leaf_glazing(params)
     return _generate_pasport_preview_data(params)
 
 
@@ -67,6 +69,7 @@ class PasportGenerateIn(BaseModel):
 def download_pasport_docx(payload: Optional[PasportGenerateIn] = None):
     """Генерирует и отдаёт файл паспорта Word (.docx) на основе параметров двери."""
     params = (payload.params if payload and payload.params else None) or _sample_pp_params()
+    calc.mirror_second_leaf_glazing(params)
     factory_num = (payload.factory_number if payload and payload.factory_number else "0001")
     tu_num = payload.tu_number if payload and payload.tu_number else None
 

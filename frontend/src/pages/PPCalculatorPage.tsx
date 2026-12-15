@@ -1177,9 +1177,16 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
   const doorAreaM2 = ((params.width || 0) * (params.height || 0)) / 1000000
   const glass1AreaM2 = ((params.glass_width || 0) * (params.glass_height || 0)) / 1000000
+  // Вторая створка остекляется вместе с первой: при включённом «одинаковое со
+  // створкой 1» её площадь равна первой (иначе лимит остекления считался бы
+  // по одной створке, а цена — по двум).
+  const isG2Same = params._g2_same ?? true
+  const hasGlass2 = isG2Same
+    ? !!params.glazing_type && params.glazing_type !== 'none'
+    : !!params.glazing2_type && params.glazing2_type !== 'none'
   const glass2AreaM2 =
-    isDouble && params.glazing2_type !== 'none'
-      ? params._g2_same
+    isDouble && hasGlass2
+      ? isG2Same
         ? glass1AreaM2
         : ((params.glass2_width || 0) * (params.glass2_height || 0)) / 1000000
       : 0
@@ -4221,7 +4228,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
                                 <Select
                                   value={params.frame2 || params.frame}
                                   onChange={(v) => updateParam('frame2', v)}
-                                  options={frameOptions(schema.frames || [], params.glazing_type === 'none')}
+                                  options={frameOptions(schema.frames || [])}
                                   style={{ width: '100%' }}
                                 />
                               </Form.Item>
