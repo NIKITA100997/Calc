@@ -862,6 +862,9 @@ def download_order_documents_package(order_id: int, payload: Optional[NaryadPosi
                     "invoice": inv_num,
                     "ship_date": ship_date_str,
                     "order_qty": f"{door_counter}/{total_doors}",
+                    # Вторая цифра шапки (НО наряда) — сквозной номер наряда по заказу:
+                    # 1-3 для первой позиции, 4-7 для второй и т. д.
+                    "h3_door_number": str(door_counter),
                     "item_qty": f"{q}/{qty}",
                     "shilda_num": curr_shield,
                     "notes": it.get("notes") or order.get("notes") or "",
@@ -979,6 +982,9 @@ def download_order_naryads_zip(order_id: int, payload: Optional[NaryadPositionsI
                     "invoice": inv_num,
                     "ship_date": ship_date_str,
                     "order_qty": f"{door_counter}/{total_doors}",
+                    # Вторая цифра шапки (НО наряда) — сквозной номер наряда по заказу:
+                    # 1-3 для первой позиции, 4-7 для второй и т. д.
+                    "h3_door_number": str(door_counter),
                     "item_qty": f"{q}/{qty}",
                     "shilda_num": curr_shield,
                     "notes": it.get("notes") or order.get("notes") or "",
@@ -1124,6 +1130,8 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
         "invoice": inv_num,
         "ship_date": ship_date_str,
         "order_qty": f"{door_counter}/{total_doors}",
+        # Вторая цифра шапки (НО наряда) — сквозной номер наряда по заказу.
+        "h3_door_number": str(door_counter),
         "item_qty": f"{d_idx}/{qty}",
         "shilda_num": curr_shield,
         "notes": target_item.get("notes") or order.get("notes") or "",
