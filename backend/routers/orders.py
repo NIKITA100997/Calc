@@ -60,6 +60,18 @@ def _naryad_scheme_image(params, item_id=None):
         return None
 
 
+def _naryad_number_range(start: int, qty: int) -> str:
+    """Диапазон номеров нарядов по позиции заказа.
+
+    Вторая цифра шапки наряда показывает номера нарядов всей строки позиции
+    заказа: 1-3 для трёх дверей, 8 для одной двери.
+    """
+    start = int(start)
+    qty = max(int(qty or 1), 1)
+    end = start + qty - 1
+    return str(start) if end <= start else f"{start}-{end}"
+
+
 class NaryadPositionsIn(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     settings_by_item_id: Optional[Dict[str, Dict[str, Any]]] = None
@@ -847,6 +859,8 @@ def download_order_documents_package(order_id: int, payload: Optional[NaryadPosi
             qty = it.get("quantity", 1)
             params = it.get("params") or {}
             scheme_img = _naryad_scheme_image(params, it.get("id"))
+            # Номера нарядов этой позиции (сквозные по заказу) — диапазон 1-3.
+            pos_range = _naryad_number_range(door_counter + 1, qty)
 
             for q in range(1, qty + 1):
                 door_counter += 1
@@ -862,9 +876,9 @@ def download_order_documents_package(order_id: int, payload: Optional[NaryadPosi
                     "invoice": inv_num,
                     "ship_date": ship_date_str,
                     "order_qty": f"{door_counter}/{total_doors}",
-                    # Вторая цифра шапки (НО наряда) — сквозной номер наряда по заказу:
-                    # 1-3 для первой позиции, 4-7 для второй и т. д.
-                    "h3_door_number": str(door_counter),
+                    # Вторая цифра шапки (НО наряда) — диапазон номеров нарядов
+                    # этой позиции по заказу: 1-3, 4-7, 8, 9-10.
+                    "h3_door_number": pos_range,
                     "item_qty": f"{q}/{qty}",
                     "shilda_num": curr_shield,
                     "notes": it.get("notes") or order.get("notes") or "",
@@ -973,6 +987,8 @@ def download_order_naryads_zip(order_id: int, payload: Optional[NaryadPositionsI
             qty = it.get("quantity", 1)
             params = it.get("params") or {}
             scheme_img = _naryad_scheme_image(params, it.get("id"))
+            # Номера нарядов этой позиции (сквозные по заказу) — диапазон 1-3.
+            pos_range = _naryad_number_range(door_counter + 1, qty)
             for q in range(1, qty + 1):
                 door_counter += 1
                 curr_shield = f"{start_shield_num + door_counter - 1:04d}" if has_num else f"{start_shield_raw}_{door_counter}"
@@ -982,9 +998,9 @@ def download_order_naryads_zip(order_id: int, payload: Optional[NaryadPositionsI
                     "invoice": inv_num,
                     "ship_date": ship_date_str,
                     "order_qty": f"{door_counter}/{total_doors}",
-                    # Вторая цифра шапки (НО наряда) — сквозной номер наряда по заказу:
-                    # 1-3 для первой позиции, 4-7 для второй и т. д.
-                    "h3_door_number": str(door_counter),
+                    # Вторая цифра шапки (НО наряда) — диапазон номеров нарядов
+                    # этой позиции по заказу: 1-3, 4-7, 8, 9-10.
+                    "h3_door_number": pos_range,
                     "item_qty": f"{q}/{qty}",
                     "shilda_num": curr_shield,
                     "notes": it.get("notes") or order.get("notes") or "",
@@ -1130,8 +1146,8 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
         "invoice": inv_num,
         "ship_date": ship_date_str,
         "order_qty": f"{door_counter}/{total_doors}",
-        # Вторая цифра шапки (НО наряда) — сквозной номер наряда по заказу.
-        "h3_door_number": str(door_counter),
+        # Вторая цифра шапки (НО наряда) — диапазон номеров нарядов этой позиции.
+        "h3_door_number": _naryad_number_range(prev_qty + 1, qty),
         "item_qty": f"{d_idx}/{qty}",
         "shilda_num": curr_shield,
         "notes": target_item.get("notes") or order.get("notes") or "",
