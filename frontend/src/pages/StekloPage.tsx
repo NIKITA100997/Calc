@@ -44,13 +44,13 @@ import {
 } from '@ant-design/icons'
 import { getCurrentUser } from '../App'
 import {
+  api,
   stekloApi,
   type StekloCatalog,
   type StekloRowItem,
   type CalculateStekloResponse,
   type SheetPacking,
 } from '../api'
-import axios from 'axios'
 import { useSearchParams } from 'react-router-dom'
 import './StekloPage.css'
 
@@ -277,7 +277,7 @@ export default function StekloPage() {
     if (doorOrderId) {
       const oid = Number(doorOrderId)
       if (!isNaN(oid) && oid > 0) {
-        axios.get('/api/orders').then((res) => {
+        api.get('/api/orders').then((res) => {
           setDoorOrdersList(res.data?.orders || res.data || [])
           handleSelectDoorOrder(oid)
           setIsImportDoorModalOpen(true)
@@ -461,7 +461,7 @@ export default function StekloPage() {
   const handleOpenDoorImportModal = async () => {
     if (!canRequestGlass || !canViewDoorOrders) return
     try {
-      const res = await axios.get('/api/orders')
+      const res = await api.get('/api/orders')
       setDoorOrdersList(res.data?.orders || res.data || [])
       setIsImportDoorModalOpen(true)
     } catch (err: any) {
