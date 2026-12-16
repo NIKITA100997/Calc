@@ -329,6 +329,10 @@ export default function MaterialsSummaryModal({
         { title: 'Замок', dataIndex: 'lock', key: 'lock', width: 160 },
         { title: 'Ручка', dataIndex: 'handle', key: 'handle', width: 160 },
         { title: 'Доводчик', dataIndex: 'closer', key: 'closer', width: 140 },
+        { title: 'Петли', dataIndex: 'hinges', key: 'hinges', width: 180 },
+        { title: 'Заклёпки', dataIndex: 'rivets', key: 'rivets', width: 110, align: 'center' },
+        { title: 'Упаковка', dataIndex: 'packaging', key: 'packaging', width: 140 },
+        { title: 'Минплата', dataIndex: 'minplita', key: 'minplita', width: 180 },
         { title: 'Цвет', dataIndex: 'ral', key: 'ral', width: 100, align: 'center' },
         { title: 'Вес металла', dataIndex: 'metal_kg', key: 'metal_kg', width: 110, align: 'right', render: (m) => `${m} кг` },
       ]}

@@ -17,6 +17,22 @@ import database as db
 import calculator as calc
 import pasport_generator as pg
 
+try:
+    # Единый источник значений (наряд / карточка заказа / ведомость)
+    from backend.services import naryad_values
+except Exception:  # прямой запуск модуля без пакета backend
+    naryad_values = None
+
+
+def _naryad_values(params):
+    """Значения позиции из единого источника; при ошибке — пусто (ведомость строится)."""
+    if naryad_values is None:
+        return {}
+    try:
+        return naryad_values.build_naryad_values(params)
+    except Exception:
+        return {}
+
 # Справочник наименований замков
 LOCK_NAMES = {
     "standart": "Замок противопожарный базовый под ручку на планке",
@@ -194,9 +210,15 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             # -------------------------------------------------------------
             # 2. ФУРНИТУРА
             # -------------------------------------------------------------
+            # Значения позиции — из единого источника (тот же расчёт, что и в
+            # бумажном наряде и в карточке заказа): названия фурнитуры из
+            # справочников калькулятора, петли по формуле.
+            _vals = _naryad_values(params)
+            _hw = _vals.get("hardware") or {}
+
             # Замок
-            lock_code = params.get("lock") or "standart"
-            lock_name = LOCK_NAMES.get(lock_code, f"Замок {lock_code}")
+            lock_code = params.get("lock") or "doorlock_pp"
+            lock_name = _hw.get("lock") or f"Замок {lock_code}"
             hardware_agg.setdefault(f"lock_{lock_code}", {
                 "category": "Замки",
                 "name": lock_name,
@@ -217,8 +239,8 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
                 hardware_agg["lock_second"]["qty"] += qty
 
             # Ручка
-            handle_code = params.get("handle") or "black_planka"
-            handle_name = HANDLE_NAMES.get(handle_code, f"Ручка {handle_code}")
+            handle_code = params.get("handle") or "doorlock_black"
+            handle_name = _hw.get("handle") or f"Ручка {handle_code}"
             hardware_agg.setdefault(f"handle_{handle_code}", {
                 "category": "Ручки и антипаника",
                 "name": handle_name,
@@ -231,7 +253,7 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             # Доводчик
             closer_code = params.get("closer")
             if closer_code and closer_code != "none":
-                closer_name = CLOSER_NAMES.get(closer_code, f"Доводчик {closer_code}")
+                closer_name = _hw.get("closer") or CLOSER_NAMES.get(closer_code, f"Доводчик {closer_code}")
                 hardware_agg.setdefault(f"closer_{closer_code}", {
                     "category": "Доводчики",
                     "name": closer_name,
@@ -242,8 +264,8 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
                 hardware_agg[f"closer_{closer_code}"]["qty"] += qty
 
             # Цилиндровый механизм (личинка)
-            cyl_type = params.get("cylinder") or "key_key"
-            cyl_name = "Цилиндр ключ-вертушка 35х35 латунь" if cyl_type == "key_turn" else "Цилиндр ключ-ключ 35х35 латунь"
+            cyl_type = params.get("cylinder") or "kl_kl_40_40"
+            cyl_name = _hw.get("cylinder") or ("Цилиндр ключ-вертушка 35х35 латунь" if cyl_type == "key_turn" else "Цилиндр ключ-ключ 35х35 латунь")
             hardware_agg.setdefault(f"cyl_{cyl_type}", {
                 "category": "Цилиндры и личинки",
                 "name": cyl_name,
@@ -253,8 +275,9 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             })
             hardware_agg[f"cyl_{cyl_type}"]["qty"] += qty
 
-            # Петли
-            hinges_per_door = 4 if panels == 2 else (3 if height > 2150 else 2)
+            # Петли — как в наряде: 1-створка по формуле калькулятора,
+            # 2-створка — 3 + 3 (рабочая и дополнительная створка).
+            hinges_per_door = 6 if panels == 2 else calc.get_hinges_1p_count(width, height)
             hardware_agg.setdefault("hinge_ball", {
                 "category": "Петли",
                 "name": "Петля каплевидная приварная с упорным подшипником 140 мм",
@@ -263,6 +286,32 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
                 "unit": "шт.",
             })
             hardware_agg["hinge_ball"]["qty"] += hinges_per_door * qty
+
+            # Заклёпки — как в наряде: у маляра и у сборщика, на каждую дверь
+            _rivets = _vals.get("rivets") or {}
+            for _rkey, _rname in (("painter", "Заклёпка вытяжная (маляр)"),
+                                 ("assembler", "Заклёпка вытяжная (сборщик)")):
+                _rqty = int(_rivets.get(_rkey) or 0)
+                if _rqty:
+                    hardware_agg.setdefault(f"zaklepki_{_rkey}", {
+                        "category": "Заклёпки",
+                        "name": _rname,
+                        "code": f"zaklepki_{_rkey}",
+                        "qty": 0,
+                        "unit": "шт.",
+                    })
+                    hardware_agg[f"zaklepki_{_rkey}"]["qty"] += _rqty * qty
+
+            # Упаковка — как в наряде (строка 63): стандарт / негабарит / стретч-плёнка
+            _pack = _vals.get("packaging") or "стандарт"
+            hardware_agg.setdefault(f"packaging_{_pack}", {
+                "category": "Упаковка",
+                "name": f"Упаковка: {_pack}",
+                "code": _pack,
+                "qty": 0,
+                "unit": "дв.",
+            })
+            hardware_agg[f"packaging_{_pack}"]["qty"] += qty
 
             # Шпингалеты торцевые (для двупольных дверей)
             if panels == 2:
@@ -373,7 +422,12 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
                 "box_t": box_t,
                 "lock": lock_name,
                 "handle": handle_name,
-                "closer": CLOSER_NAMES.get(closer_code, "—") if closer_code else "—",
+                "closer": (_hw.get("closer") or CLOSER_NAMES.get(closer_code, "—")) if closer_code else "—",
+                "hinges": (_vals.get("hinges") or {}).get("text") or "",
+                "rivets": f"{(_vals.get('rivets') or {}).get('painter', 0)}/{(_vals.get('rivets') or {}).get('assembler', 0)}",
+                "packaging": _pack,
+                "minplita": (f"{(_vals.get('minplita') or {}).get('height')} мм / {(_vals.get('minplita') or {}).get('density')} кг/м³"
+                             if (_vals.get("minplita") or {}).get("density") else "—"),
                 "ral": ral,
                 "metal_kg": round(item_metal_kg, 1),
             })
@@ -692,7 +746,8 @@ def generate_materials_summary_excel(summary_data: Dict[str, Any]) -> str:
     headers_det = [
         "№ Заказа", "Наименование заказа", "Маркировка", "Обозначение изделия",
         "Габариты (Ш х В), мм", "Створок", "Кол-во", "Металл (полотно/короб)",
-        "Замок", "Ручка", "Доводчик", "Цвет RAL", "Вес металла, кг"
+        "Замок", "Ручка", "Доводчик", "Цвет RAL", "Вес металла, кг",
+        "Петли", "Заклёпки (маляр/сборщик)", "Упаковка", "Минплата (высота/плотность)"
     ]
     det_row = 3
     for col_idx, h in enumerate(headers_det, 1):
@@ -721,9 +776,13 @@ def generate_materials_summary_excel(summary_data: Dict[str, Any]) -> str:
         c_m = ws2.cell(row=det_row, column=13, value=item.get("metal_kg"))
         c_m.alignment = ALIGN_RIGHT
         c_m.number_format = "#,##0.0"
+        ws2.cell(row=det_row, column=14, value=item.get("hinges")).alignment = ALIGN_LEFT
+        ws2.cell(row=det_row, column=15, value=item.get("rivets")).alignment = ALIGN_CENTER
+        ws2.cell(row=det_row, column=16, value=item.get("packaging")).alignment = ALIGN_LEFT
+        ws2.cell(row=det_row, column=17, value=item.get("minplita")).alignment = ALIGN_LEFT
 
         fill = ZEBRA_FILL if idx % 2 == 1 else None
-        for c_idx in range(1, 14):
+        for c_idx in range(1, 18):
             cell = ws2.cell(row=det_row, column=c_idx)
             cell.border = BORDER_THIN
             if fill:

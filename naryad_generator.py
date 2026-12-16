@@ -591,6 +591,11 @@ def get_auto_params(params):
 
     auto['handle'] = _get_handle_name(params.get('handle', 'doorlock_black'), params.get('handle_custom_name'))
 
+    # Цилиндр — общий источник для наряда, карточки заказа и ведомости:
+    # название из справочника калькулятора без цены, неизвестный код виден как есть.
+    auto['cylinder'] = _calc_label(calc.CYLINDER_LABELS, params.get('cylinder', 'kl_kl_40_40'),
+                                   params.get('cylinder_custom_name'), own_default='Свой цилиндр')
+
     auto['auto_threshold'] = 'ДА' if 'auto' in params.get('threshold', '') else ''
 
 
@@ -2860,9 +2865,11 @@ def generate_naryad_excel(naryad_data, output_filename=None):
     # «Плотность мин плиты -125» из шаблона.
     _mp_density = int(auto.get('minplita_density') or 0)
     if _mp_density and _mp_density == calc.MINPLITA_DPM:
+        ws['C27'] = f"Высота мин плиты (мм) - {calc.MINPLITA_HEIGHT_MM}"
         ws['D27'] = None
         ws['D28'] = f"Плотность мин плиты (кг/м3) -{_mp_density}"
     elif _mp_density:
+        ws['C27'] = f"Высота мин плиты (мм) - {calc.MINPLITA_HEIGHT_MM}"
         ws['D27'] = f"Плотность мин плиты (кг/м3) -{_mp_density}"
         ws['D28'] = None
     else:
@@ -3004,7 +3011,7 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
     _cyl_code = params.get('cylinder', 'kl_kl_40_40')
 
-    ws['C49'] = _calc_label(calc.CYLINDER_LABELS, _cyl_code, own_default='Свой цилиндр') or _cyl_code
+    ws['C49'] = auto.get('cylinder') or _cyl_code
 
     # 2026-10-28: сверка с реальным наядом — названия замка/ручки/цилиндра
 
@@ -3093,6 +3100,11 @@ def generate_naryad_excel(naryad_data, output_filename=None):
     # (auto['antisjem']/['antisjem_qty'] считались, но не использовались —
 
     # мёртвый код). Теперь правильно учитывает и то, и то.
+
+    # Строка 11 «Противосъемы» (J11) — раньше оставалась статикой «ДА» из шаблона
+    # даже при ВЫКЛЮЧЕННОЙ опции (строка 55 при этом очищалась) — противоречие
+    # в самом наряде. Теперь значение совпадает с опцией «База изделия».
+    ws['J11'] = auto.get('antisjem') or 'НЕТ'
 
     if auto.get('antisjem_on', True):
 

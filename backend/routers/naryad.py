@@ -21,6 +21,7 @@ from openpyxl.utils import get_column_letter
 
 from backend.auth import get_current_user, get_optional_user
 from backend.naryad_glazing import validate_glazing_position
+from backend.services import naryad_values
 
 router = APIRouter(prefix="/api/naryad", tags=["naryad"])
 
@@ -367,6 +368,22 @@ def generate_preview(payload: Optional[PreviewIn] = None, user: Optional[dict] =
                     break
                 time.sleep(0.3)
     return {"grid": grid, "images": images}
+
+
+@router.post("/values")
+def get_naryad_values(payload: Optional[PreviewIn] = None, user: Optional[dict] = Depends(get_optional_user)):
+    """Значения для карточки заказа — ровно те, что попадают в бумажный наряд.
+
+    Карточка заказа раньше пересчитывала значения сама (в TypeScript, из сырых
+    params) и показывала сырые коды фурнитуры и «2 петли». Теперь источник
+    один — генератор бумажного наряда (naryad_generator.get_auto_params).
+    """
+    door_params = (payload.params if payload and payload.params else None) or _naryad_sample_params()
+    calc.mirror_second_leaf_glazing(door_params)
+    try:
+        return naryad_values.build_naryad_values(door_params)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Не удалось рассчитать значения наряда: {exc}")
 
 
 @router.post("/download")

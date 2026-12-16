@@ -90,6 +90,10 @@ export default function InteractiveNaryadModal({
   const [downloading, setDownloading] = useState(false)
   const [glazingDialogOpen, setGlazingDialogOpen] = useState(false)
   const [glazingLabels, setGlazingLabels] = useState<Record<string, string>>({})
+  // Значения наряда для текущей позиции. Считает backend тем же кодом, что и
+  // бумажный наряд (naryad_generator.get_auto_params), поэтому карточка и наряд
+  // не расходятся: фурнитура — справочными названиями, петли — по формуле.
+  const [naryadValues, setNaryadValues] = useState<any>(null)
 
   // Подписи остекления — из единого справочника калькулятора (backend)
   useEffect(() => {
@@ -120,6 +124,20 @@ export default function InteractiveNaryadModal({
   // Текущая позиция
   const currentItem: NaryadOrderItem | undefined = items[selectedIndex]
   const p = currentItem?.params || {}
+
+  // Значения наряда для текущей позиции — те же, что попадают в бумажный наряд.
+  useEffect(() => {
+    const params = currentItem?.params
+    if (!params || !Object.keys(params).length) {
+      setNaryadValues(null)
+      return
+    }
+    let cancelled = false
+    api.post('/api/naryad/values', { params })
+      .then((d) => { if (!cancelled) setNaryadValues(d.data) })
+      .catch(() => { if (!cancelled) setNaryadValues(null) })
+    return () => { cancelled = true }
+  }, [currentItem?.id])
 
   // Расчёт серийных номеров шильд для каждой позиции
   const shieldRanges = useMemo(() => {
@@ -187,6 +205,17 @@ export default function InteractiveNaryadModal({
   if (!order || !currentItem) {
     return null
   }
+
+  // Значения из backend — тот же расчёт, что и в бумажном наряде
+  const nv = naryadValues
+  const nvHardware = nv?.hardware || {}
+  const nvHinges = nv?.hinges || {}
+  const nvRivets = nv?.rivets || {}
+  const nvGlass = nv?.glass || {}
+  const nvNalichnik = nv?.nalichnik || {}
+  const nvAntisjem = nv?.antisjem || {}
+  const nvMinplita = nv?.minplita || {}
+  const nvSeals = nv?.seals || {}
 
   const isFramuga = p.pp_class === 'framuga' || p.door_type === 'framuga' || String(p.pp_variant || '').startsWith('framuga_')
   // Технические изделия (ДТМ/ЛТМ): не противопожарные — сертификаты и ТУ на них не распространяются
@@ -468,23 +497,27 @@ export default function InteractiveNaryadModal({
                     {isDouble ? <b>{secLeafW} × {leafH} мм</b> : <span style={{ color: '#94a3b8' }}>—</span>}
                   </Descriptions.Item>}
                   <Descriptions.Item label="Металл короба">
-                    <b>{p.box_metal_thickness || '1.4'} мм</b> (гнутый профиль)
+                    <b>{nv?.metal?.box ?? (p.box_metal_thickness || '1.2')} мм</b> (гнутый профиль)
                   </Descriptions.Item>
                   <Descriptions.Item label="Металл полотна">
-                    <b>{p.leaf_metal_thickness || '1.2'} мм</b> (х/к сталь)
+                    <b>{nv?.metal?.leaf ?? (p.leaf_metal_thickness || '1.2')} мм</b> (х/к сталь)
                   </Descriptions.Item>
                   {!isFramuga && <Descriptions.Item label="Открывание">
                     <Tag color="blue">{p.opening_side === 'right' ? 'Правое' : 'Левое'}</Tag>
                     <Tag>{p.opening === 'inner' ? 'Внутрь' : 'Наружу'}</Tag>
                   </Descriptions.Item>}
                   <Descriptions.Item label="Наличник">
-                    {p.with_nalichnik !== false ? 'С наличником (вылет 50 мм)' : 'Без наличника (в проём)'}
+                    {nvNalichnik.type
+                      ? `${nvNalichnik.type}${nvNalichnik.widths?.[0] ? ` — ${nvNalichnik.widths.join('/')} мм` : ''}`
+                      : (p.with_nalichnik !== false ? 'С наличником' : 'Без наличника (в проём)')}
                   </Descriptions.Item>
                   {!isFramuga && <Descriptions.Item label="Порог">
-                    {p.has_nizhnik ? 'Стандартный профильный' : (p.drop_threshold ? 'Выпадающий порог' : 'Без порога')}
+                    {nv?.threshold || (p.has_nizhnik ? 'Стандартный профильный' : (p.drop_threshold ? 'Выпадающий порог' : 'Без порога'))}
                   </Descriptions.Item>}
                   <Descriptions.Item label="Анкерные отверстия">
-                    {p.anchor_caps || '3 на стойку с заглушками'}
+                    {nv?.anchors
+                      ? `${nv.anchors.text}${nv.anchors.zaglushki_qty ? ` (заглушки ${nv.anchors.zaglushki_qty} шт)` : ''}`
+                      : (p.anchor_caps || '—')}
                   </Descriptions.Item>
                 </Descriptions>
               </Card>
@@ -541,7 +574,8 @@ export default function InteractiveNaryadModal({
                   <Descriptions.Item label="Стеклопакет">
                     {hasGlassForCard ? (
                       <Tag color="cyan" style={{ fontSize: 13, fontWeight: 700, padding: '2px 8px' }}>
-                        🪟 {p.glass_width || 300} × {p.glass_height || 500} мм{glazingLabel ? ` (${glazingLabel})` : ''}
+                        🪟 {nvGlass.order_width || p.glass_width || 300} × {nvGlass.order_height || p.glass_height || 500} мм
+                        {nvGlass.formula ? ` · ${nvGlass.formula}` : (glazingLabel ? ` (${glazingLabel})` : '')}
                       </Tag>
                     ) : (
                       <span style={{ color: '#64748b' }}>Глухое полотно (без остекления)</span>
@@ -558,11 +592,17 @@ export default function InteractiveNaryadModal({
                   </Descriptions.Item>
                   <Descriptions.Item label="Наполнение">
                     {hasInsulation
-                      ? (isTechDoor ? 'Минераловатная плита 125 кг/м³ (НГ ГОСТ)' : 'Огнестойкая базальтовая минераловатная плита 125 кг/м³')
+                      ? (nvMinplita.density
+                        ? `Высота ${nvMinplita.height} мм, плотность ${nvMinplita.density} кг/м³${isTechDoor ? ' (НГ ГОСТ)' : ' (огнестойкая базальтовая)'}`
+                        : (isTechDoor ? 'Минераловатная плита 125 кг/м³ (НГ ГОСТ)' : 'Огнестойкая базальтовая минераловатная плита 125 кг/м³'))
                       : 'Без наполнителя'}
                   </Descriptions.Item>
                   <Descriptions.Item label="Уплотнители">
-                    {isTechDoor ? 'D-профиль резиновый' : 'Термолента 15×2 мм (вспучивающаяся) + D-профиль резиновый'}
+                    {nvSeals.termo_lenta === undefined
+                      ? (isTechDoor ? 'D-профиль резиновый' : 'Термолента 15×2 мм (вспучивающаяся) + D-профиль резиновый')
+                      : (nvSeals.termo_lenta
+                        ? 'Термолента 15×2 мм (вспучивающаяся) + D-профиль резиновый'
+                        : 'D-профиль резиновый')}
                   </Descriptions.Item>
                 </Descriptions>
               </Card>
@@ -580,22 +620,31 @@ export default function InteractiveNaryadModal({
               >
                 <Descriptions size="small" bordered column={{ xs: 1, sm: 2, md: 3 }}>
                   <Descriptions.Item label="Замок">
-                    <b style={{ color: '#0f172a' }}>{p.lock ? String(p.lock).replace(/_/g, ' ') : (isTechDoor ? 'Врезной с защелкой' : 'Врезной противопожарный с защелкой')}</b>
+                    <b style={{ color: '#0f172a' }}>{nvHardware.lock || (isTechDoor ? 'Врезной с защелкой' : 'Врезной противопожарный с защелкой')}</b>
                   </Descriptions.Item>
                   <Descriptions.Item label="Ручка">
-                    {p.handle ? String(p.handle).replace(/_/g, ' ') : (isTechDoor ? 'Нажимной гарнитур' : 'Нажимной гарнитур (огнестойкий)')}
+                    {nvHardware.handle || (isTechDoor ? 'Нажимной гарнитур' : 'Нажимной гарнитур (огнестойкий)')}
                   </Descriptions.Item>
                   <Descriptions.Item label="Цилиндр">
-                    {p.cylinder ? String(p.cylinder).replace(/_/g, ' ') : 'Ключ / Вертушка (хром)'}
+                    {nvHardware.cylinder || 'Ключ / Вертушка (хром)'}
                   </Descriptions.Item>
                   <Descriptions.Item label="Доводчик">
-                    {p.closer ? String(p.closer).replace(/_/g, ' ') : 'Без доводчика (или по проекту)'}
+                    {nvHardware.closer || 'Без доводчика (или по проекту)'}
                   </Descriptions.Item>
                   <Descriptions.Item label="Петли">
-                    {2 + (p.extra_hinges || 0)} шт. (каплевидные с упорным подшипником)
+                    {nvHinges.text || `${2 + (p.extra_hinges || 0)} шт`} (каплевидные с упорным подшипником)
                   </Descriptions.Item>
                   <Descriptions.Item label="Противосъёмные шипы">
-                    {p.anti_detachable_bolts || '2 шт. на петлевой стойке'}
+                    {nvAntisjem.on === undefined ? (p.anti_detachable_bolts || '—') : (nvAntisjem.on ? nvAntisjem.text : 'нет')}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Заклёпки (маляр)">
+                    {nvRivets.painter ? `${nvRivets.painter} шт` : '—'}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Заклёпки (сборщик)">
+                    {nvRivets.assembler ? `${nvRivets.assembler} шт` : '—'}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Упаковка">
+                    {nv?.packaging || 'стандарт'}
                   </Descriptions.Item>
                 </Descriptions>
               </Card>
