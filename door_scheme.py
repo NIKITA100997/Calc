@@ -648,6 +648,37 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
     _dimensioned_blocks = list(records['blocks'].items())
     if records.get('framuga_glass'):
         _dimensioned_blocks.append(('framuga_glass', records['framuga_glass']))
+
+    # К какой створке относится вставка. По границам створки считаем свободное
+    # место под подписи: подпись не должна наезжать на стык створок (у левой
+    # створки двупольной двери стык как раз справа) и не должна закрываться
+    # соседним блоком (решётка или лючок под остеклением).
+    _BLOCK_LEAF = {
+        'glazing_working': 'working',
+        'glazing_secondary': 'secondary',
+        'vent': 'working',
+        'lukes': 'working',
+    }
+    _leaf_blocks = {}
+    for _k, _b in records['blocks'].items():
+        _leaf = _BLOCK_LEAF.get(_k)
+        if _leaf and _leaf in leaves:
+            _leaf_blocks.setdefault(_leaf, []).append(_b)
+    for _lst in _leaf_blocks.values():
+        _lst.sort(key=lambda _b: _b.get('cy', 0))
+
+    _DIM_PAD = 4      # отступ размерной линии от края вставки
+    _DIM_GAP = 5      # зазор между размерной линией и подписью
+    _V_LABEL_W = 24   # ширина вертикальной подписи (после поворота на 90 градусов)
+
+    def _text_metrics(text, font):
+        try:
+            length = font.getlength(text)
+            bb = font.getbbox(text)
+            return length, max(8, bb[3] - bb[1])
+        except Exception:
+            return len(text) * 7.5, 18
+
     for block_key, block in _dimensioned_blocks:
         if block_key not in ('glazing_working', 'glazing_secondary', 'vent', 'lukes', 'framuga_glass'):
             continue
@@ -659,31 +690,106 @@ def _build_scheme(calc_params, offsets, canvas_w, canvas_h, dry_run):
         height_mm = round(bh / scale)
         bx0, bx1 = cx - bw / 2, cx + bw / 2
         by0, by1 = cy - bh / 2, cy + bh / 2
+
+        leaf_key = _BLOCK_LEAF.get(block_key)
+        if leaf_key and leaf_key in leaves:
+            lx0, _, lx1, ly1 = leaves[leaf_key]
+        elif block_key == 'framuga_glass' and records.get('framuga_box'):
+            lx0, _, lx1, ly1 = records['framuga_box']
+        else:
+            lx0, ly0, lx1, ly1 = x0, y0, x1, y1
+
+        label_w = f'{width_mm} мм'
+        label_h = f'{height_mm} мм'
+        tw, th = _text_metrics(label_w, font_insert)
+
+        # --- вертикальная подпись высоты ---
+        # Снаружи справа места хватает не всегда: у левой створки двупольной
+        # двери справа от вставки стык створок, и подпись наезжала на него.
+        # Тогда ставим подпись слева, а если и там тесно — внутри створки, на
+        # стороне, противоположной стыку.
+        need_v = _DIM_PAD + _DIM_GAP + _V_LABEL_W
+        if lx1 - bx1 >= need_v + 2:
+            v_side = 'right'
+        elif bx0 - lx0 >= need_v + 2:
+            v_side = 'left'
+        else:
+            v_side = 'inside'
+
+        if v_side == 'right':
+            dim_x_insert = bx1 + _DIM_PAD
+            v_text_x = dim_x_insert + _DIM_GAP
+        elif v_side == 'left':
+            dim_x_insert = bx0 - _DIM_PAD
+            v_text_x = dim_x_insert - _DIM_GAP - _V_LABEL_W
+        elif leaf_key == 'secondary':
+            # стык справа — подпись уходит влево, к внешнему краю створки
+            v_text_x = lx0 + _DIM_PAD
+            dim_x_insert = v_text_x + _V_LABEL_W + _DIM_GAP
+        elif leaf_key == 'working' and panels == 2:
+            # стык слева — подпись уходит вправо, к внешнему краю створки
+            v_text_x = lx1 - _DIM_PAD - _V_LABEL_W
+            dim_x_insert = v_text_x - _DIM_GAP
+        else:
+            dim_x_insert = bx1 - _DIM_PAD
+            v_text_x = dim_x_insert - _DIM_GAP - _V_LABEL_W
+            if v_text_x < lx0 + _DIM_PAD:
+                v_text_x = lx0 + _DIM_PAD
+                dim_x_insert = v_text_x + _V_LABEL_W + _DIM_GAP
+
+        # --- горизонтальная подпись ширины ---
+        # Под вставкой место есть не всегда (под остеклением может стоять
+        # решётка или лючок) — тогда подпись уходит внутрь вставки.
+        below_limit = ly1
+        for _b in _leaf_blocks.get(leaf_key, []):
+            if _b is block:
+                continue
+            if _b.get('cy', 0) > cy + 1:
+                below_limit = min(below_limit, _b.get('cy', 0) - _b.get('height', 0) / 2)
+        # запас от нижнего края створки, иначе подпись липнет к нему
+        w_inside = (by1 + 7 + th + 4) > below_limit
+        if w_inside and (by1 - 4 - th - 2) < by0 + 1:
+            w_inside = False       # внутри не помещается — оставляем под вставкой
+        if not w_inside:
+            dim_y_w = by1 + 4
+            w_text_y = by1 + 7
+        else:
+            dim_y_w = by1 - 4
+            w_text_y = by1 - 4 - th - 2
+        w_text_x = max(bx0 + 2, min(cx - tw / 2, bx1 - tw - 2))
+        if v_side == 'inside':
+            # горизонтальная подпись не должна заезжать на вертикальную
+            _strip_right = v_text_x + _V_LABEL_W
+            if w_text_x < _strip_right and w_text_x + tw > _strip_right - 4:
+                w_text_x = max(bx0 + 2, _strip_right - 4 - tw)
+
         records['dims'][f'{block_key}_width'] = {
-            'x0': bx0, 'x1': bx1, 'y': by1 + 5, 'label': f'{width_mm} мм'}
+            'x0': bx0, 'x1': bx1, 'y': dim_y_w, 'label': label_w}
         records['dims'][f'{block_key}_height'] = {
-            'x': bx1 + 5, 'y0': by0, 'y1': by1, 'label': f'{height_mm} мм'}
+            'x': dim_x_insert, 'y0': by0, 'y1': by1, 'label': label_h}
+
         if not dry_run:
-            label_w = f'{width_mm} мм'
-            tw = d.textlength(label_w, font=font_insert)
-            d.line([bx0, by1 + 4, bx1, by1 + 4], fill=DIM, width=1)
-            d.line([bx0, by1 + 1, bx0, by1 + 7], fill=DIM, width=1)
-            d.line([bx1, by1 + 1, bx1, by1 + 7], fill=DIM, width=1)
-            d.text((cx - tw / 2, by1 + 7), label_w, fill=DIM, font=font_insert)
-            label_h = f'{height_mm} мм'
+            # горизонтальная подпись ширины (на подложке, если стоит внутри)
+            if w_inside:
+                d.rectangle([w_text_x - 3, w_text_y - 2, w_text_x + tw + 3, w_text_y + th + 2],
+                            fill=(255, 255, 255, 255))
+            d.line([bx0, dim_y_w, bx1, dim_y_w], fill=DIM, width=1)
+            d.line([bx0, dim_y_w - 3, bx0, dim_y_w + 3], fill=DIM, width=1)
+            d.line([bx1, dim_y_w - 3, bx1, dim_y_w + 3], fill=DIM, width=1)
+            d.text((w_text_x, w_text_y), label_w, fill=DIM, font=font_insert)
+
             # Вертикальный размер вставки оформляем размерной линией с
-            # засечками, как у габарита двери. Ранее справа выводилась только
-            # подпись, поэтому высота не читалась как размер по периметру.
-            dim_x_insert = bx1 + 4
+            # засечками, как у габарита двери. Подпись кладём на белую
+            # подложку — иначе она теряется на штриховке стекла.
             d.line([dim_x_insert, by0, dim_x_insert, by1], fill=DIM, width=1)
             d.line([dim_x_insert - 3, by0, dim_x_insert + 3, by0], fill=DIM, width=1)
             d.line([dim_x_insert - 3, by1, dim_x_insert + 3, by1], fill=DIM, width=1)
-            label_h_w = int(d.textlength(label_h, font=font_insert) + 8)
-            label_h_h = 24
-            label_h_img = Image.new("RGBA", (label_h_w, label_h_h), (255, 255, 255, 0))
+            label_h_w = int(font_insert.getlength(label_h) + 8)
+            label_h_img = Image.new("RGBA", (label_h_w, _V_LABEL_W), (255, 255, 255, 255))
             ImageDraw.Draw(label_h_img).text((4, 3), label_h, fill=DIM, font=font_insert)
             label_h_img = label_h_img.rotate(90, expand=True)
-            img.paste(label_h_img, (int(dim_x_insert + 5), int(cy - label_h_img.height / 2)), label_h_img)
+            img.paste(label_h_img, (int(v_text_x), int(cy - label_h_img.height / 2)), label_h_img)
+
 
     # --- размеры двери ---
     dim_y = y1 + 32
