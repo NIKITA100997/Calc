@@ -288,6 +288,8 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/naryad/bindings", {"PUT"}, "settings.edit"),
         ("/api/naryad/labels", {"PUT"}, "settings.edit"),
         ("/api/naryad/preview", {"POST"}, "calculator.pp.view"),
+        # Карточка заказа тянет значения наряда (фурнитура, петли, заклёпки, упаковка)
+        ("/api/naryad/values", {"POST"}, "orders.view"),
         ("/api/naryad/download", {"POST"}, "documents.export"),
         ("/api/kp/columns", {"GET"}, "calculator.pp.view"),
         ("/api/kp/preview", {"POST"}, "calculator.pp.view"),
