@@ -163,6 +163,21 @@ METAL_TABLE_2P = {
 # ei60/eis60 (ПП-60); для технических дверей таких данных пока нет (файл-источник
 # для них не заполнен), там остаётся старая грубая METAL_TABLE_1P/2P.
 from metal_consumption_tables import PP60_METAL_TABLES
+from luke_metal_tables import (LUKE_SHEET_LENGTH_M, LUKE_SHEET_WIDTH_M,
+                               get_luke_metal_sheets)
+
+# Классы изделий-люков (мастер ПП): металл считается по таблице люков
+# («Теоретический расчет металла ЛЮКИ.xlsx»), а не по дверной таблице ПП-60.
+LUKE_PP_CLASSES = ('lpm_ei60', 'ltm')
+
+
+def is_luke_product(params):
+    """Люк (ЛПМ EI60 / ЛТМ), однопольный — применима таблица люков."""
+    if not params:
+        return False
+    if str(params.get('pp_class') or '').lower() not in LUKE_PP_CLASSES:
+        return False
+    return int(params.get('panels') or 1) == 1
 
 PP60_VARIANT_NAMES = {
     (1, True, 63): 'ПП-60, однопольные 63 полотно с наличником',
@@ -314,6 +329,26 @@ GLAZING_FIXED_SIZE = {
     'tech_small_300x400': (300, 400),
     'tech_small_600x400': (600, 400),
 }
+
+# Прямоугольные фиксированные позиции остекления (круглое D≤400 — другой формы
+# и в порог не входит) — порог для правила «не дешевле фиксированной».
+GLAZING_FIXED_RECT_KEYS = tuple(k for k in GLAZING_FIXED_SIZE if 'round' not in k)
+
+
+def get_glazing_fixed_floor(g_type):
+    """Крайняя (максимальная) фиксированная цена прямоугольного стекла того же
+    семейства (ПП или тех), ₽/шт.
+
+    Правило «не дешевле фиксированной»: стекло, которое считается за м², не
+    может стоить дешевле самого большого фиксированного прямоугольного стекла
+    своего семейства. Цены берутся из текущих справочников (их можно менять
+    через настройки прайса). None — фиксированных позиций в семействе нет.
+    """
+    if not g_type or g_type == 'none':
+        return None
+    table = GLAZING_PP if g_type.startswith('pp_') else GLAZING_TECH
+    prices = [table[k] for k in GLAZING_FIXED_RECT_KEYS if k in table]
+    return max(prices) if prices else None
 
 # Названия позиций остекления (без цен — цены в GLAZING_PP/GLAZING_TECH) и
 # формулы стеклопакетов — единый источник для наряда/заказа стекла/КП.
@@ -815,6 +850,7 @@ PACKAGING = {
 BASE_CONSUMABLES = 1668.8
 TERMO_TAPE_PRICE = 273.7       # уплотнитель терморасширяющийся — только ei60/eis60
 GLUE_PER_LEAF = 195.0          # клей полиуретановый Макромер, 0.5кг × 390₽/кг на створку (ЦЕНЫ 26.10.2026)
+GLUE_KG_PER_LEAF = 0.5          # расход клея на створку, кг (для ведомости материалов)
 HINGE_UNIT_PRICE = 50          # петля приварная, за 1 шт
 HINGE_BASE_PER_LEAF = 150      # = 3 × HINGE_UNIT_PRICE — для двупольных (не меняется этим фиксом)
 EDGE_BOLT_2P = 160             # торцевая задвижка нерабочей створки, только 2п
@@ -911,6 +947,29 @@ def get_base_price(door_type, panels, width, height, galvanized=False):
     return table[-1][2], table[-1][2] < 10000, False
 
 
+def get_max_fixed_price(door_type, panels):
+    """Крайняя (максимальная) фиксированная цена категории, ₽/изд.
+
+    Нужна для правила «не дешевле фиксированной»: когда позиция
+    считается по прайсу за м², итоговая цена не может быть ниже
+    цены самого большого фиксированного размера той же категории.
+    Возвращает None, если в категории нет фиксированных позиций —
+    тогда правило не применяется.
+    """
+    if door_type == 'framuga':
+        return None
+    if door_type == 'tech_single':
+        return PRICE_TABLES['tech_single']['any']
+    if door_type == 'tech_double':
+        return PRICE_TABLES['tech_double']['any']
+    key_prefix = {'tech_insulated': 'tech'}.get(door_type, door_type)
+    table = PRICE_TABLES.get(f"{key_prefix}_{panels}p")
+    if not table:
+        return None
+    fixed = [p for (_w, _h, p) in table if p >= 10000]
+    return max(fixed) if fixed else None
+
+
 def calculate_base_price(door_type, panels, width, height, galvanized=False):
     """Возвращает (цена_полотна, has_galvanized_rate) — второй элемент False
     означает, что оцинковку запросили, но ставки для этой категории в прайсе
@@ -918,7 +977,14 @@ def calculate_base_price(door_type, panels, width, height, galvanized=False):
     price, is_per_m2, has_galvanized = get_base_price(door_type, panels, width, height, galvanized)
     if is_per_m2:
         area = (width / 1000) * (height / 1000)
-        return round(price * area), has_galvanized
+        total = round(price * area)
+        # Правило «не дешевле фиксированной»: цена по прайсу за м² не может
+        # дать изделие дешевле крайней фиксированной цены той же категории.
+        # Для оцинковки в прайсе нет фиксированных позиций — не применяем.
+        floor = None if has_galvanized else get_max_fixed_price(door_type, panels)
+        if floor is not None and total < floor:
+            total = round(floor)
+        return total, has_galvanized
     return price, has_galvanized
 
 
@@ -990,7 +1056,8 @@ def calculate_cost(params, custom_hardware=None):
     active_leaf_width = params.get('active_leaf_width') or 900
     working_leaf_width = params.get('working_leaf_width') or None
     metal_spec = None
-    if door_type in ('ei60', 'eis60'):
+    luke_sheets = get_luke_metal_sheets(width, height) if is_luke_product(params) else None
+    if luke_sheets is None and door_type in ('ei60', 'eis60'):
         if working_leaf_width:
             metal_spec = get_pp60_metal_spec(panels, width, height, with_nalichnik,
                                               leaf_depth, working_leaf_width)
@@ -1004,6 +1071,11 @@ def calculate_cost(params, custom_hardware=None):
         sheet_weight = SHEET_2200_WEIGHT_12 * (metal_thickness / 1.2)
         metal_kg = round(sheets * sheet_weight, 1)
         sheets_desc = f'{sheets:.1f} л (фрамуга)'
+    elif luke_sheets is not None:
+        # Люк: листы 1,2х1250х2200 по таблице люков (вес — от фактической толщины)
+        metal_kg = (luke_sheets * LUKE_SHEET_LENGTH_M * LUKE_SHEET_WIDTH_M
+                    * (metal_thickness / 1000) * STEEL_DENSITY)
+        sheets_desc = f'{luke_sheets:.1f} л (люк, лист 1,2х1250х2200)'
     elif metal_spec:
         # {длина_листа_м: кол-во} -> вес = длина×1.25(ширина листа)×толщина(м)×плотность
         metal_kg = sum(count * length_m * 1.25 * (metal_thickness / 1000) * STEEL_DENSITY
@@ -1232,6 +1304,12 @@ def calculate_cost(params, custom_hardware=None):
             else:
                 area = g_area
             cost = round(price_per_unit * area)
+            # Правило «не дешевле фиксированной»: стекло за м² не может стоить
+            # дешевле крайнего фиксированного прямоугольного стекла семейства
+            # (ПП 5000 ₽ / тех 3500 ₽). Рамка считается сверху, отдельно.
+            floor = get_glazing_fixed_floor(g_type)
+            if floor is not None and price_per_unit > 0 and cost < floor:
+                cost = round(floor)
         else:
             cost = price_per_unit * (g_qty or 1)
         if g_frame and g_frame != 'none':
@@ -1402,6 +1480,11 @@ def calculate_cost(params, custom_hardware=None):
                 base_price = round(FRAMUGI.get('deaf_up_to_06', 7100.0))
             else:
                 base_price = round(FRAMUGI.get('deaf_nonstand', 7100.0) * area)
+                # Правило «не дешевле фиксированной»: глухая фрамуга по м²
+                # не может стоить дешевле фиксированной цены (до 0,6 м²).
+                _fr_floor = FRAMUGI.get('deaf_up_to_06', 7100.0)
+                if base_price < _fr_floor:
+                    base_price = round(_fr_floor)
         has_galvanized_rate = False
     else:
         base_consumables_cost = round(BASE_CONSUMABLES)
@@ -1428,6 +1511,12 @@ def calculate_cost(params, custom_hardware=None):
             rate = EIWS60_PRICE_OVERRIDES.get(key)
             if rate is not None:
                 base_price = round(rate if is_standard else rate * width * height / 1_000_000)
+                if not is_standard:
+                    # Правило «не дешевле фиксированной»: нестандарт по м²
+                    # не может стоить дешевле фиксированной цены категории.
+                    _eiws_floor = EIWS60_PRICE_OVERRIDES.get(f"eiws60_{panels}p_std")
+                    if _eiws_floor is not None and base_price < _eiws_floor:
+                        base_price = round(_eiws_floor)
     use_pricelist_base = params.get('use_pricelist_base', False)
     overhead = params.get('overhead', get_overhead())
     margin_percent = params.get('margin_percent', get_default_margin())
@@ -1500,7 +1589,38 @@ def calculate_cost(params, custom_hardware=None):
     # начисляем — добавляются как есть. Опциональная "наценка на итог" —
     # отдельный рычаг, который менеджер может применить сверху ВСЕГО (базы +
     # допов) независимо от того, из чего собрана база — по умолчанию 0%.
+    # === РАЗДЕЛЕНИЕ ЦЕНЫ: КОНСТРУКЦИЯ / СТЕКЛОПАКЕТ ===
+    # Решение пользователя: в просчёте цена делится на конструкцию (база полотна +
+    # все допы, кроме остекления) и стеклопакет (стекло + рамки обеих створок), и к
+    # каждому элементу можно применить свою наценку или скидку — в % и в ₽.
+    # Проценты — обычные числа (10 = +10 %, -5 = скидка 5 %), рубли — за одну дверь.
+    def _adj(key):
+        try:
+            value = float(params.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+        if value != value or value in (float('inf'), float('-inf')):
+            return 0.0
+        return value
+
+    construction_markup_pct = _adj('construction_markup_pct')
+    construction_markup_rub = _adj('construction_markup_rub')
+    glazing_markup_pct = _adj('glazing_markup_pct')
+    glazing_markup_rub = _adj('glazing_markup_rub')
+
+    glazing_price_base = round(glazing_cost)
+    construction_price_base = round(base_used + addons_cost - glazing_cost)
+    construction_price = max(0, round(construction_price_base * (1 + construction_markup_pct / 100.0)
+                                      + construction_markup_rub))
+    glazing_price = max(0, round(glazing_price_base * (1 + glazing_markup_pct / 100.0)
+                                  + glazing_markup_rub))
+    _split_adjusted = bool(construction_markup_pct or construction_markup_rub
+                           or glazing_markup_pct or glazing_markup_rub)
+
     subtotal = base_used + addons_cost
+    if _split_adjusted:
+        # Цена пересобрана из двух элементов с собственными наценками/скидками.
+        subtotal = construction_price + glazing_price
     extra_markup = round(subtotal * extra_markup_percent)
     raw_selling_price = subtotal + extra_markup
     
@@ -1535,6 +1655,9 @@ def calculate_cost(params, custom_hardware=None):
         'area_m2': round(area_m2, 2),
         'metal_kg': round(metal_kg, 2),
         'minplita_kg': round(minplita_kg, 2),
+        'minplita_m3': round(total_volume, 4),
+        'glue_kg': round(GLUE_KG_PER_LEAF * panels, 3) if glue_cost else 0,
+        'paint_kg': round(paint_kg, 3),
         'paint_zones': paint_zones,
         'articles': {
             'Металл': {'sum': metal_cost, 'unit': f'{sheets_desc} = {metal_kg:.1f} кг'},
@@ -1585,6 +1708,22 @@ def calculate_cost(params, custom_hardware=None):
         'extra_markup': extra_markup,
         'margin': margin,
         'selling_price': selling_price,
+        'construction_price': construction_price,
+        'glazing_price': glazing_price,
+        'price_split': {
+            'construction': {
+                'base': construction_price_base,
+                'pct': construction_markup_pct,
+                'rub': construction_markup_rub,
+                'total': construction_price,
+            },
+            'glazing': {
+                'base': glazing_price_base,
+                'pct': glazing_markup_pct,
+                'rub': glazing_markup_rub,
+                'total': glazing_price,
+            },
+        },
         'base_price': base_price,
         'delta_to_price': delta,
         'glass_order_info': glass_order_info,

@@ -8,6 +8,7 @@ import {
   Modal,
   Form,
   Input,
+  InputNumber,
   Select,
   Space,
   Row,
@@ -463,6 +464,68 @@ export default function OrdersPage() {
       loadOrders()
     } catch (e: any) {
       message.error(`Ошибка: ${e?.message || e}`)
+    }
+  }
+
+  // Наценка/скидка по позиции и по заказу в целом
+  const [itemPricing, setItemPricing] = useState<{ open: boolean; item: any | null; base: number; pct: number; rub: number; saving: boolean }>({
+    open: false, item: null, base: 0, pct: 0, rub: 0, saving: false,
+  })
+  const [orderPricing, setOrderPricing] = useState<{ pct: number; rub: number; saving: boolean }>({ pct: 0, rub: 0, saving: false })
+
+  useEffect(() => {
+    setOrderPricing((prev) => ({
+      ...prev,
+      pct: Number(selectedOrder?.markup_pct || 0),
+      rub: Number(selectedOrder?.markup_rub || 0),
+    }))
+  }, [selectedOrder?.id, selectedOrder?.markup_pct, selectedOrder?.markup_rub])
+
+  const openItemPricing = (item: any) => {
+    setItemPricing({
+      open: true,
+      item,
+      base: Number(item.base_unit_price ?? item.unit_price ?? 0),
+      pct: Number(item.markup_pct || 0),
+      rub: Number(item.markup_rub || 0),
+      saving: false,
+    })
+  }
+
+  const handleSaveItemPricing = async () => {
+    if (!selectedOrder || !itemPricing.item) return
+    setItemPricing((prev) => ({ ...prev, saving: true }))
+    try {
+      await api.put(`/api/orders/${selectedOrder.id}/items/${itemPricing.item.id}`, {
+        base_unit_price: itemPricing.base,
+        markup_pct: itemPricing.pct || 0,
+        markup_rub: itemPricing.rub || 0,
+      })
+      message.success('Цена позиции пересчитана')
+      setItemPricing((prev) => ({ ...prev, open: false, saving: false }))
+      await openOrderDrawer(selectedOrder.id)
+      await loadOrders()
+    } catch (e: any) {
+      setItemPricing((prev) => ({ ...prev, saving: false }))
+      message.error(`Не удалось сохранить цену позиции: ${e?.response?.data?.detail || e?.message || e}`)
+    }
+  }
+
+  const handleSaveOrderPricing = async () => {
+    if (!selectedOrder) return
+    setOrderPricing((prev) => ({ ...prev, saving: true }))
+    try {
+      await api.put(`/api/orders/${selectedOrder.id}/pricing`, {
+        markup_pct: orderPricing.pct || 0,
+        markup_rub: orderPricing.rub || 0,
+      })
+      message.success('Наценка/скидка по заказу применена ко всем дверям')
+      setOrderPricing((prev) => ({ ...prev, saving: false }))
+      await openOrderDrawer(selectedOrder.id)
+      await loadOrders()
+    } catch (e: any) {
+      setOrderPricing((prev) => ({ ...prev, saving: false }))
+      message.error(`Не удалось применить наценку по заказу: ${e?.response?.data?.detail || e?.message || e}`)
     }
   }
 
@@ -1350,6 +1413,41 @@ export default function OrdersPage() {
               </Col>
             </Row>
 
+            {/* Наценка/скидка по заказу в целом */}
+            {companyPermissions['orders.edit'] && (
+              <Card size="small" title="Наценка / скидка по заказу">
+                <Row gutter={[12, 8]} align="middle">
+                  <Col xs={12} sm={6} md={5}>
+                    <div style={{ fontSize: 12, color: '#475569', marginBottom: 2 }}>Процент на весь заказ</div>
+                    <InputNumber
+                      style={{ width: '100%' }}
+                      value={orderPricing.pct}
+                      onChange={(v) => setOrderPricing((prev) => ({ ...prev, pct: Number(v || 0) }))}
+                      addonAfter="%"
+                    />
+                  </Col>
+                  <Col xs={12} sm={6} md={5}>
+                    <div style={{ fontSize: 12, color: '#475569', marginBottom: 2 }}>Рубли на весь заказ</div>
+                    <InputNumber
+                      style={{ width: '100%' }}
+                      value={orderPricing.rub}
+                      onChange={(v) => setOrderPricing((prev) => ({ ...prev, rub: Number(v || 0) }))}
+                      addonAfter="₽"
+                    />
+                  </Col>
+                  <Col xs={24} sm={12} md={8}>
+                    <Button type="primary" loading={orderPricing.saving} onClick={handleSaveOrderPricing}>
+                      Применить ко всем дверям
+                    </Button>
+                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+                      Распределяется пропорционально сумме позиции (цена × количество) поверх наценок по дверям.
+                      Отрицательное значение — скидка.
+                    </div>
+                  </Col>
+                </Row>
+              </Card>
+            )}
+
             {selectedOrder.archived_at && (
               <Alert type="warning" showIcon message="Заказ находится в архиве" description={`Архивирован: ${selectedOrder.archived_at}${selectedOrder.archived_by_name ? ` · ${selectedOrder.archived_by_name}` : ''}`} />
             )}
@@ -1610,7 +1708,16 @@ export default function OrdersPage() {
                   title: 'Цена за шт.',
                   dataIndex: 'unit_price',
                   ...positionColumnProps('unit_price', 'Цена за штуку'),
-                  render: (p: number) => `${(p || 0).toLocaleString()} ₽`,
+                  render: (p: number, r: any) => (
+                    <div>
+                      <div>{(p || 0).toLocaleString()} ₽</div>
+                      {Number(r.base_unit_price ?? p) !== Number(p) && (
+                        <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                          база {(r.base_unit_price || 0).toLocaleString()} ₽
+                        </div>
+                      )}
+                    </div>
+                  ),
                 },
                 {
                   title: 'Итого',
@@ -1646,6 +1753,7 @@ export default function OrdersPage() {
                             { key: 'interactive-naryad', icon: <EyeOutlined style={{ color: '#2563eb' }} />, label: '👁️ Интерактивный наряд' },
                             { key: 'clone', icon: <CopyOutlined />, label: 'Клонировать позицию' },
                             { key: 'scheme', icon: <PictureOutlined />, label: 'Открыть схему полотна' },
+                            ...(companyPermissions['orders.edit'] ? [{ key: 'pricing', icon: <EditOutlined />, label: 'Наценка / скидка по двери' }] : []),
                             { key: 'edit-title', icon: <EditOutlined />, label: 'Изменить маркировку' },
                             { type: 'divider' },
                             { key: 'naryad', icon: <FileExcelOutlined />, label: 'Скачать наряд' },
@@ -1658,6 +1766,7 @@ export default function OrdersPage() {
                             if (key === 'interactive-naryad') setNaryadModalData({ open: true, item: r })
                             if (key === 'clone') setCloneModalData({ open: true, item: r })
                             if (key === 'scheme') navigate(`/door-scheme?context=order_item:${r.id}&params=${encodeURIComponent(JSON.stringify(r.params))}&order_id=${selectedOrder.id}`)
+                            if (key === 'pricing') openItemPricing(r)
                             if (key === 'edit-title') handleOpenKpModal()
                             if (key === 'naryad') handleDownloadItemNaryad(r)
                             if (key === 'passport') handleDownloadItemPasport(r.id, r.item_number)
@@ -1691,6 +1800,57 @@ export default function OrdersPage() {
           </div>
         )}
       </Drawer>
+
+      {/* Модальное окно наценки/скидки по позиции */}
+      <Modal
+        title={itemPricing.item ? `Цена позиции №${itemPricing.item.item_number}` : 'Цена позиции'}
+        open={itemPricing.open}
+        onCancel={() => setItemPricing((prev) => ({ ...prev, open: false }))}
+        onOk={handleSaveItemPricing}
+        confirmLoading={itemPricing.saving}
+        okText="Сохранить цену"
+        cancelText="Отмена"
+        destroyOnHidden
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Цена до наценок, ₽ за шт.:</div>
+            <InputNumber
+              min={0}
+              step={100}
+              style={{ width: '100%' }}
+              value={itemPricing.base}
+              onChange={(v) => setItemPricing((prev) => ({ ...prev, base: Number(v || 0) }))}
+            />
+          </div>
+          <Row gutter={12}>
+            <Col span={12}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Наценка / скидка, %:</div>
+              <InputNumber
+                style={{ width: '100%' }}
+                value={itemPricing.pct}
+                onChange={(v) => setItemPricing((prev) => ({ ...prev, pct: Number(v || 0) }))}
+                addonAfter="%"
+              />
+            </Col>
+            <Col span={12}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Наценка / скидка, ₽ за шт.:</div>
+              <InputNumber
+                style={{ width: '100%' }}
+                value={itemPricing.rub}
+                onChange={(v) => setItemPricing((prev) => ({ ...prev, rub: Number(v || 0) }))}
+                addonAfter="₽"
+              />
+            </Col>
+          </Row>
+          <Alert
+            type="info"
+            showIcon
+            message={`Итого за шт.: ${Math.max(0, Math.round(itemPricing.base * (1 + (itemPricing.pct || 0) / 100) + (itemPricing.rub || 0))).toLocaleString()} ₽`}
+            description="Сначала процент от цены, затем рубли. Отрицательное значение — скидка. Наценка/скидка заказа применяется поверх этой цены."
+          />
+        </div>
+      </Modal>
 
       {/* Модальное окно привязки заказа к сделке Bitrix24 */}
       <Modal

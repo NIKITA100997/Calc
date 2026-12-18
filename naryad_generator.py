@@ -94,6 +94,21 @@ JUNK_CELLS = ['C5', 'E5', 'B6', 'B9', 'B14', 'E16', 'E17']
 
 
 
+def _is_framuga(params):
+    """Фрамуга как отдельное изделие (door_type / pp_class == 'framuga').
+
+    Не открывается: нет стороны открывания, позиционирования, фурнитуры и петель
+    (решение пользователя). Вспомогательный признак — pp_variant 'framuga_*'.
+    """
+    if not params:
+        return False
+    if str(params.get('door_type') or '').lower() == 'framuga':
+        return True
+    if str(params.get('pp_class') or '').lower() == 'framuga':
+        return True
+    return str(params.get('pp_variant') or '').lower().startswith('framuga_')
+
+
 def get_auto_params(params):
 
     """Автоматически определяет параметры на основе комплектации"""
@@ -747,6 +762,39 @@ def get_auto_params(params):
     # Официальное обозначение изделия по паспорту/ГОСТ (ДПМ1-н-EI60, ДПМО2-н-EIS60, ЛПМ1-н-EI60)
     auto['door_type_text'] = pg.get_door_designation(params, include_dims=False)
     auto['door_designation'] = pg.get_door_designation(params, include_dims=True)
+
+    # --- Фрамуга: нет стороны открывания, позиционирования, фурнитуры и петель ---
+    if _is_framuga(params):
+        auto['is_framuga'] = True
+        auto['side'] = ''
+        auto['positioning'] = ''
+        auto['opening'] = ''
+        auto['opening_side'] = ''
+        auto['hinges_1p'] = 0
+        auto['hinges_2p_main'] = 0
+        auto['hinges_2p_add'] = 0
+        auto['extra_hinges'] = 0
+        auto['lock'] = ''
+        auto['handle'] = ''
+        auto['cylinder'] = ''
+        auto['closer'] = ''
+        auto['closer_type_text'] = ''
+        auto['closer2_type_text'] = ''
+        auto['closer2_on'] = False
+        auto['additional_lock_on'] = False
+        auto['additional_lock_text'] = ''
+        auto['prep_closer_box_on'] = False
+        auto['prep_closer_box'] = 'НЕТ'
+        auto['prep_closer_weld_on'] = False
+        auto['prep_closer_weld'] = 'НЕТ'
+        auto['threshold_text'] = ''
+        auto['auto_threshold'] = ''
+        auto['stainless_threshold_on'] = False
+        auto['antisjem_on'] = False
+        auto['antisjem'] = 'НЕТ'
+        auto['antisjem_qty'] = 0
+        auto['otvetnaya_planka_on'] = False
+
 
 
 
@@ -2408,6 +2456,10 @@ def generate_naryad_excel(naryad_data, output_filename=None):
 
 
 
+    # Фрамуга не открывается — схема открывания в наряде не нужна.
+    if _is_framuga(params):
+        ws._images = []
+
     # --- Схема полотна ---
 
     scheme_image = naryad_data.get('scheme_image')
@@ -3354,6 +3406,23 @@ def generate_naryad_excel(naryad_data, output_filename=None):
     # после всей "боевой" логики выше, чтобы можно было переопределить
 
     # любую уже заполненную ячейку, а не только пустые. ---
+
+    # --- Фрамуга: в наряде нет стороны открывания, позиционирования, фурнитуры и петель ---
+    if _is_framuga(params):
+        for _ref in ('B18', 'C18', 'D18',                     # сторона открывания
+                     'B26', 'C26', 'D26',                     # позиционирование
+                     'B33', 'D33', 'B34', 'C34', 'D34',       # петли
+                     'B35', 'C35', 'D35',                     # подготовка под доводчик
+                     'B47', 'C47', 'E47',                     # замок
+                     'B48', 'C48', 'E48',                     # ручка
+                     'B49', 'C49', 'E49',                     # цилиндр
+                     'B50', 'C50',                            # накладка на порог
+                     'B51', 'C51',                            # доп. замок
+                     'B53', 'C53',                            # автопорог
+                     'B54', 'C54',                            # доводчик
+                     'F11', 'J11', 'B55', 'C55', 'D55',       # противосъёмы
+                     'B56', 'C56', 'D56'):                    # ответная планка
+            ws[_ref] = None
 
     context = {**params, **auto}
 

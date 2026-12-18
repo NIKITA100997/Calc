@@ -619,24 +619,36 @@ export default function InteractiveNaryadModal({
                 style={{ borderRadius: 8, borderColor: '#cbd5e1' }}
               >
                 <Descriptions size="small" bordered column={{ xs: 1, sm: 2, md: 3 }}>
-                  <Descriptions.Item label="Замок">
-                    <b style={{ color: '#0f172a' }}>{nvHardware.lock || (isTechDoor ? 'Врезной с защелкой' : 'Врезной противопожарный с защелкой')}</b>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="Ручка">
-                    {nvHardware.handle || (isTechDoor ? 'Нажимной гарнитур' : 'Нажимной гарнитур (огнестойкий)')}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="Цилиндр">
-                    {nvHardware.cylinder || 'Ключ / Вертушка (хром)'}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="Доводчик">
-                    {nvHardware.closer || 'Без доводчика (или по проекту)'}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="Петли">
-                    {nvHinges.text || `${2 + (p.extra_hinges || 0)} шт`} (каплевидные с упорным подшипником)
-                  </Descriptions.Item>
-                  <Descriptions.Item label="Противосъёмные шипы">
-                    {nvAntisjem.on === undefined ? (p.anti_detachable_bolts || '—') : (nvAntisjem.on ? nvAntisjem.text : 'нет')}
-                  </Descriptions.Item>
+                  {!isFramuga && (
+                    <Descriptions.Item label="Замок">
+                      <b style={{ color: '#0f172a' }}>{nvHardware.lock || (isTechDoor ? 'Врезной с защелкой' : 'Врезной противопожарный с защелкой')}</b>
+                    </Descriptions.Item>
+                  )}
+                  {!isFramuga && (
+                    <Descriptions.Item label="Ручка">
+                      {nvHardware.handle || (isTechDoor ? 'Нажимной гарнитур' : 'Нажимной гарнитур (огнестойкий)')}
+                    </Descriptions.Item>
+                  )}
+                  {!isFramuga && (
+                    <Descriptions.Item label="Цилиндр">
+                      {nvHardware.cylinder || 'Ключ / Вертушка (хром)'}
+                    </Descriptions.Item>
+                  )}
+                  {!isFramuga && (
+                    <Descriptions.Item label="Доводчик">
+                      {nvHardware.closer || 'Без доводчика (или по проекту)'}
+                    </Descriptions.Item>
+                  )}
+                  {!isFramuga && (
+                    <Descriptions.Item label="Петли">
+                      {nvHinges.text || `${2 + (p.extra_hinges || 0)} шт`} (каплевидные с упорным подшипником)
+                    </Descriptions.Item>
+                  )}
+                  {!isFramuga && (
+                    <Descriptions.Item label="Противосъёмные шипы">
+                      {nvAntisjem.on === undefined ? (p.anti_detachable_bolts || '—') : (nvAntisjem.on ? nvAntisjem.text : 'нет')}
+                    </Descriptions.Item>
+                  )}
                   <Descriptions.Item label="Заклёпки (маляр)">
                     {nvRivets.painter ? `${nvRivets.painter} шт` : '—'}
                   </Descriptions.Item>

@@ -120,7 +120,14 @@ def build_naryad_values(params: dict) -> dict:
         'leaf': params.get('leaf_metal_thickness') or params.get('metal_thickness', 1.2),
     }
 
+    # Фрамуга: фурнитуры и петель нет (сторона открывания в карточке не показывается).
+    is_framuga = ng._is_framuga(params)
+    if is_framuga:
+        hardware = {'lock': '', 'handle': '', 'cylinder': '', 'closer': ''}
+        hinges = {'one_leaf': 0, 'two_leaf_main': 0, 'two_leaf_add': 0, 'extra': 0, 'text': ''}
+
     return {
+        'is_framuga': is_framuga,
         'hardware': hardware,
         'hinges': hinges,
         'rivets': rivets,

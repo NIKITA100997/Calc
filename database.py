@@ -656,6 +656,12 @@ def init_db():
         if 'assigned_to' not in order_columns:
             cursor.execute('ALTER TABLE orders ADD COLUMN assigned_to INTEGER')
             cursor.execute('UPDATE orders SET assigned_to = created_by WHERE assigned_to IS NULL')
+        # Наценка/скидка по заказу в целом: процент и рубли на весь заказ.
+        # Хранится в заказе, поэтому применяется и к дверям, добавленным позже.
+        if 'markup_pct' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN markup_pct REAL NOT NULL DEFAULT 0')
+        if 'markup_rub' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN markup_rub REAL NOT NULL DEFAULT 0')
 
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS order_items (
@@ -669,6 +675,9 @@ def init_db():
                 panels INTEGER NOT NULL DEFAULT 1,
                 quantity INTEGER NOT NULL DEFAULT 1,
                 unit_cost REAL NOT NULL DEFAULT 0,
+                base_unit_price REAL,
+                markup_pct REAL NOT NULL DEFAULT 0,
+                markup_rub REAL NOT NULL DEFAULT 0,
                 unit_price REAL NOT NULL DEFAULT 0,
                 total_price REAL NOT NULL DEFAULT 0,
                 production_days INTEGER DEFAULT 10,
@@ -682,6 +691,16 @@ def init_db():
         order_item_cols = {row['name'] for row in cursor.execute('PRAGMA table_info(order_items)').fetchall()}
         if 'client_marking' not in order_item_cols:
             cursor.execute("ALTER TABLE order_items ADD COLUMN client_marking TEXT DEFAULT ''")
+        # Цена до наценок и наценка/скидка позиции (процент и рубли за штуку).
+        # Итоговые unit_price/total_price всегда пересчитываются от них, чтобы
+        # заказную наценку можно было менять в любой момент.
+        if 'base_unit_price' not in order_item_cols:
+            cursor.execute('ALTER TABLE order_items ADD COLUMN base_unit_price REAL')
+            cursor.execute('UPDATE order_items SET base_unit_price = unit_price WHERE base_unit_price IS NULL')
+        if 'markup_pct' not in order_item_cols:
+            cursor.execute('ALTER TABLE order_items ADD COLUMN markup_pct REAL NOT NULL DEFAULT 0')
+        if 'markup_rub' not in order_item_cols:
+            cursor.execute('ALTER TABLE order_items ADD COLUMN markup_rub REAL NOT NULL DEFAULT 0')
 
         client_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(clients)').fetchall()}
         if 'bitrix_company_id' not in client_columns:
@@ -3526,7 +3545,16 @@ def add_order_item(order_id, item_data):
         panels = int(item_data.get('panels', 1))
         qty = int(item_data.get('quantity', 1))
         unit_cost = float(item_data.get('total_cost', 0))
-        unit_price = float(item_data.get('selling_price', item_data.get('unit_price', 0)))
+        # Цена до наценок (из расчёта или вписанная вручную) и наценка/скидка позиции.
+        # Итоговые unit_price/total_price считает recalc_order_prices() — с учётом
+        # наценки/скидки всего заказа.
+        base_unit_price = item_data.get('base_unit_price')
+        if base_unit_price is None:
+            base_unit_price = item_data.get('selling_price', item_data.get('unit_price', 0))
+        base_unit_price = float(base_unit_price or 0)
+        markup_pct = float(item_data.get('markup_pct') or 0)
+        markup_rub = float(item_data.get('markup_rub') or 0)
+        unit_price = base_unit_price
         total_price = unit_price * qty
         prod_days = int(item_data.get('production_days', 10))
         notes = item_data.get('notes', '')
@@ -3539,11 +3567,16 @@ def add_order_item(order_id, item_data):
         cursor.execute('''
             INSERT INTO order_items
                 (order_id, item_number, door_description, client_marking, width, height, panels,
-                 quantity, unit_cost, unit_price, total_price, production_days, notes, params_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (order_id, next_num, desc, client_marking, width, height, panels, qty, unit_cost, unit_price, total_price, prod_days, notes, params_json))
+                 quantity, unit_cost, base_unit_price, markup_pct, markup_rub,
+                 unit_price, total_price, production_days, notes, params_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (order_id, next_num, desc, client_marking, width, height, panels, qty, unit_cost,
+              base_unit_price, markup_pct, markup_rub,
+              unit_price, total_price, prod_days, notes, params_json))
         conn.commit()
-        return cursor.lastrowid
+        item_id = cursor.lastrowid
+    recalc_order_prices(order_id)
+    return item_id
 
 
 def delete_order_item(item_id, order_id=None):
@@ -3566,7 +3599,9 @@ def delete_order_item(item_id, order_id=None):
         for idx, iid in enumerate(all_ids, 1):
             cursor.execute('UPDATE order_items SET item_number = ? WHERE id = ? AND company_code = ?', (idx, iid, FIRE_COMPANY_CODE))
         conn.commit()
-        return True
+    # Состав заказа изменился — заказная наценка/скидка перераспределяется.
+    recalc_order_prices(order_id)
+    return True
 
 
 def update_order_item(item_id, item_data, order_id=None):
@@ -3583,7 +3618,20 @@ def update_order_item(item_id, item_data, order_id=None):
         if not row:
             return False
         qty = int(item_data.get('quantity', row['quantity']))
-        unit_price = float(item_data.get('unit_price', row['unit_price']))
+        row_keys = row.keys()
+        current_base = row['unit_price']
+        if 'base_unit_price' in row_keys and row['base_unit_price'] is not None:
+            current_base = row['base_unit_price']
+        base_unit_price = item_data.get('base_unit_price')
+        if base_unit_price is None and 'unit_price' in item_data:
+            # Старые вызовы передают unit_price — считаем его ценой до наценок.
+            base_unit_price = item_data['unit_price']
+        if base_unit_price is None:
+            base_unit_price = current_base
+        base_unit_price = float(base_unit_price or 0)
+        markup_pct = float(item_data.get('markup_pct', row['markup_pct'] if 'markup_pct' in row_keys else 0) or 0)
+        markup_rub = float(item_data.get('markup_rub', row['markup_rub'] if 'markup_rub' in row_keys else 0) or 0)
+        unit_price = base_unit_price
         total_price = unit_price * qty
         notes = item_data.get('notes', row['notes'])
         desc = item_data.get('door_description', row['door_description'])
@@ -3602,12 +3650,74 @@ def update_order_item(item_id, item_data, order_id=None):
 
         cursor.execute('''
             UPDATE order_items
-            SET quantity = ?, unit_price = ?, total_price = ?, notes = ?, door_description = ?, client_marking = ?,
+            SET quantity = ?, base_unit_price = ?, markup_pct = ?, markup_rub = ?,
+                unit_price = ?, total_price = ?, notes = ?, door_description = ?, client_marking = ?,
                 width = ?, height = ?, panels = ?, unit_cost = ?, params_json = ?
             WHERE id = ? AND company_code = ?
-        ''', (qty, unit_price, total_price, notes, desc, client_marking, width, height, panels, unit_cost, params_json, item_id, FIRE_COMPANY_CODE))
+        ''', (qty, base_unit_price, markup_pct, markup_rub,
+              unit_price, total_price, notes, desc, client_marking,
+              width, height, panels, unit_cost, params_json, item_id, FIRE_COMPANY_CODE))
+        conn.commit()
+        item_order_id = row['order_id']
+    recalc_order_prices(item_order_id)
+    return True
+
+
+def recalc_order_prices(order_id):
+    """Пересчитывает итоговые цены всех позиций заказа.
+
+    Цена позиции = базовая цена → наценка/скидка позиции → наценка/скидка заказа
+    (распределяется пропорционально сумме позиции). Вызывается после любого
+    изменения состава заказа, базовых цен или наценок.
+    """
+    import order_pricing
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        order = cursor.execute(
+            'SELECT markup_pct, markup_rub FROM orders WHERE id = ? AND company_code = ?',
+            (order_id, FIRE_COMPANY_CODE),
+        ).fetchone()
+        if not order:
+            return False
+        rows = cursor.execute('''
+            SELECT id, quantity, base_unit_price, unit_price, markup_pct, markup_rub
+            FROM order_items
+            WHERE order_id = ? AND company_code = ?
+            ORDER BY item_number ASC, id ASC
+        ''', (order_id, FIRE_COMPANY_CODE)).fetchall()
+        items = []
+        for row in rows:
+            base = row['base_unit_price']
+            if base is None:
+                base = row['unit_price']
+            items.append({
+                'id': row['id'],
+                'quantity': row['quantity'],
+                'base_unit_price': base,
+                'markup_pct': row['markup_pct'] or 0,
+                'markup_rub': row['markup_rub'] or 0,
+            })
+        for row in order_pricing.recalculate_items(items, order['markup_pct'] or 0, order['markup_rub'] or 0):
+            cursor.execute('''
+                UPDATE order_items
+                SET base_unit_price = ?, unit_price = ?, total_price = ?
+                WHERE id = ? AND company_code = ?
+            ''', (row['base_unit_price'], row['unit_price'], row['total_price'], row['id'], FIRE_COMPANY_CODE))
         conn.commit()
         return True
+
+
+def set_order_pricing(order_id, markup_pct=0.0, markup_rub=0.0):
+    """Наценка/скидка по заказу в целом: процент и рубли на весь заказ."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            'UPDATE orders SET markup_pct = ?, markup_rub = ? WHERE id = ? AND company_code = ?',
+            (float(markup_pct or 0), float(markup_rub or 0), order_id, FIRE_COMPANY_CODE),
+        )
+        conn.commit()
+    return recalc_order_prices(order_id)
 
 
 # ============================================================================

@@ -33,6 +33,17 @@ def _naryad_values(params):
     except Exception:
         return {}
 
+def _is_framuga(params):
+    """Фрамуга как отдельное изделие — фурнитуры и петель у неё нет."""
+    if not params:
+        return False
+    if str(params.get("door_type") or "").lower() == "framuga":
+        return True
+    if str(params.get("pp_class") or "").lower() == "framuga":
+        return True
+    return str(params.get("pp_variant") or "").lower().startswith("framuga_")
+
+
 # Справочник наименований замков
 LOCK_NAMES = {
     "standart": "Замок противопожарный базовый под ручку на планке",
@@ -177,9 +188,15 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             active_leaf_w = params.get("active_leaf_width") or 900
             working_leaf_w = params.get("working_leaf_width") or None
             door_type = params.get("door_type", "ei60")
+            is_framuga = _is_framuga(params)
 
             metal_spec = None
-            if door_type in ("ei60", "eis60"):
+            # Люк (ЛПМ EI60 / ЛТМ) — листы по таблице люков, а не по дверной ПП-60.
+            if calc.is_luke_product(params):
+                _luke_sheets = calc.get_luke_metal_sheets(width, height)
+                if _luke_sheets is not None:
+                    metal_spec = {2.2: _luke_sheets}
+            if metal_spec is None and door_type in ("ei60", "eis60"):
                 if working_leaf_w:
                     metal_spec = calc.get_pp60_metal_spec(panels, width, height, with_nalichnik, leaf_depth, working_leaf_w)
                 if metal_spec is None:
@@ -216,76 +233,80 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             _vals = _naryad_values(params)
             _hw = _vals.get("hardware") or {}
 
-            # Замок
-            lock_code = params.get("lock") or "doorlock_pp"
-            lock_name = _hw.get("lock") or f"Замок {lock_code}"
-            hardware_agg.setdefault(f"lock_{lock_code}", {
-                "category": "Замки",
-                "name": lock_name,
-                "code": lock_code,
-                "qty": 0,
-                "unit": "шт.",
-            })
-            hardware_agg[f"lock_{lock_code}"]["qty"] += qty
-
-            if params.get("second_lock"):
-                hardware_agg.setdefault("lock_second", {
+            lock_name = handle_name = "—"
+            closer_code = None
+            if not is_framuga:
+                # Замок
+                lock_code = params.get("lock") or "doorlock_pp"
+                lock_name = _hw.get("lock") or f"Замок {lock_code}"
+                hardware_agg.setdefault(f"lock_{lock_code}", {
                     "category": "Замки",
-                    "name": LOCK_NAMES["second_lock"],
-                    "code": "second_lock",
+                    "name": lock_name,
+                    "code": lock_code,
                     "qty": 0,
                     "unit": "шт.",
                 })
-                hardware_agg["lock_second"]["qty"] += qty
+                hardware_agg[f"lock_{lock_code}"]["qty"] += qty
 
-            # Ручка
-            handle_code = params.get("handle") or "doorlock_black"
-            handle_name = _hw.get("handle") or f"Ручка {handle_code}"
-            hardware_agg.setdefault(f"handle_{handle_code}", {
-                "category": "Ручки и антипаника",
-                "name": handle_name,
-                "code": handle_code,
-                "qty": 0,
-                "unit": "компл.",
-            })
-            hardware_agg[f"handle_{handle_code}"]["qty"] += qty
+                if params.get("second_lock"):
+                    hardware_agg.setdefault("lock_second", {
+                        "category": "Замки",
+                        "name": LOCK_NAMES["second_lock"],
+                        "code": "second_lock",
+                        "qty": 0,
+                        "unit": "шт.",
+                    })
+                    hardware_agg["lock_second"]["qty"] += qty
 
-            # Доводчик
-            closer_code = params.get("closer")
-            if closer_code and closer_code != "none":
-                closer_name = _hw.get("closer") or CLOSER_NAMES.get(closer_code, f"Доводчик {closer_code}")
-                hardware_agg.setdefault(f"closer_{closer_code}", {
-                    "category": "Доводчики",
-                    "name": closer_name,
-                    "code": closer_code,
+                # Ручка
+                handle_code = params.get("handle") or "doorlock_black"
+                handle_name = _hw.get("handle") or f"Ручка {handle_code}"
+                hardware_agg.setdefault(f"handle_{handle_code}", {
+                    "category": "Ручки и антипаника",
+                    "name": handle_name,
+                    "code": handle_code,
+                    "qty": 0,
+                    "unit": "компл.",
+                })
+                hardware_agg[f"handle_{handle_code}"]["qty"] += qty
+
+                # Доводчик
+                closer_code = params.get("closer")
+                if closer_code and closer_code != "none":
+                    closer_name = _hw.get("closer") or CLOSER_NAMES.get(closer_code, f"Доводчик {closer_code}")
+                    hardware_agg.setdefault(f"closer_{closer_code}", {
+                        "category": "Доводчики",
+                        "name": closer_name,
+                        "code": closer_code,
+                        "qty": 0,
+                        "unit": "шт.",
+                    })
+                    hardware_agg[f"closer_{closer_code}"]["qty"] += qty
+
+                # Цилиндровый механизм (личинка)
+                cyl_type = params.get("cylinder") or "kl_kl_40_40"
+                cyl_name = _hw.get("cylinder") or ("Цилиндр ключ-вертушка 35х35 латунь" if cyl_type == "key_turn" else "Цилиндр ключ-ключ 35х35 латунь")
+                hardware_agg.setdefault(f"cyl_{cyl_type}", {
+                    "category": "Цилиндры и личинки",
+                    "name": cyl_name,
+                    "code": cyl_type,
                     "qty": 0,
                     "unit": "шт.",
                 })
-                hardware_agg[f"closer_{closer_code}"]["qty"] += qty
+                hardware_agg[f"cyl_{cyl_type}"]["qty"] += qty
 
-            # Цилиндровый механизм (личинка)
-            cyl_type = params.get("cylinder") or "kl_kl_40_40"
-            cyl_name = _hw.get("cylinder") or ("Цилиндр ключ-вертушка 35х35 латунь" if cyl_type == "key_turn" else "Цилиндр ключ-ключ 35х35 латунь")
-            hardware_agg.setdefault(f"cyl_{cyl_type}", {
-                "category": "Цилиндры и личинки",
-                "name": cyl_name,
-                "code": cyl_type,
-                "qty": 0,
-                "unit": "шт.",
-            })
-            hardware_agg[f"cyl_{cyl_type}"]["qty"] += qty
+                # Петли — как в наряде: 1-створка по формуле калькулятора,
+                # 2-створка — 3 + 3 (рабочая и дополнительная створка).
+                hinges_per_door = 6 if panels == 2 else calc.get_hinges_1p_count(width, height)
+                hardware_agg.setdefault("hinge_ball", {
+                    "category": "Петли",
+                    "name": "Петля каплевидная приварная с упорным подшипником 140 мм",
+                    "code": "hinge_140",
+                    "qty": 0,
+                    "unit": "шт.",
+                })
+                hardware_agg["hinge_ball"]["qty"] += hinges_per_door * qty
 
-            # Петли — как в наряде: 1-створка по формуле калькулятора,
-            # 2-створка — 3 + 3 (рабочая и дополнительная створка).
-            hinges_per_door = 6 if panels == 2 else calc.get_hinges_1p_count(width, height)
-            hardware_agg.setdefault("hinge_ball", {
-                "category": "Петли",
-                "name": "Петля каплевидная приварная с упорным подшипником 140 мм",
-                "code": "hinge_140",
-                "qty": 0,
-                "unit": "шт.",
-            })
-            hardware_agg["hinge_ball"]["qty"] += hinges_per_door * qty
 
             # Заклёпки — как в наряде: у маляра и у сборщика, на каждую дверь
             _rivets = _vals.get("rivets") or {}
@@ -314,7 +335,7 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             hardware_agg[f"packaging_{_pack}"]["qty"] += qty
 
             # Шпингалеты торцевые (для двупольных дверей)
-            if panels == 2:
+            if panels == 2 and not is_framuga:
                 hardware_agg.setdefault("shpingalet_passive", {
                     "category": "Фурнитура 2-польных дверей",
                     "name": "Шпингалет торцевой врезной для пассивной створки (верх+низ)",
@@ -340,11 +361,15 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
             # 4. ТЕПЛОИЗОЛЯЦИЯ / МИНПЛИТА
             # -------------------------------------------------------------
             minplita_kg = float(calc_res.get("minplita_kg", 0)) * qty
-            # Расчёт объёма м³ (толщина полотна 53-63 мм)
-            leaf_h = height - 50
-            leaf_w = width - 60
-            leaf_th = 0.053
-            vol_m3 = (leaf_w / 1000.0) * (leaf_h / 1000.0) * leaf_th * qty
+            # Объём минплиты — из расчёта калькулятора (0,06 × В × Ш), чтобы
+            # ведомость не расходилась с себестоимостью. Старая формула — только
+            # если калькулятор не вернул объём (расчёт не выполнился).
+            _mp_m3 = calc_res.get("minplita_m3")
+            if _mp_m3 is None:
+                leaf_h = height - 50
+                leaf_w = width - 60
+                _mp_m3 = (leaf_w / 1000.0) * (leaf_h / 1000.0) * 0.053
+            vol_m3 = float(_mp_m3) * qty
 
             minplita_type = params.get("minplita_type") or ("dtm" if door_type == "tech_insulated" else "dpm")
             if minplita_type == "dtm":
@@ -354,48 +379,84 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
                 insulation_agg["dpm"]["kg"] += minplita_kg
                 insulation_agg["dpm"]["m3"] += vol_m3
 
-            # Клей полиуретановый (~0.174 кг на створку)
-            insulation_agg["glue"]["kg"] += (0.174 * panels) * qty
+            # Клей полиуретановый — расход из калькулятора (0,5 кг на створку)
+            _glue_kg = calc_res.get("glue_kg")
+            if _glue_kg is None:
+                _glue_kg = 0.174 * panels
+            insulation_agg["glue"]["kg"] += float(_glue_kg) * qty
 
             # -------------------------------------------------------------
             # 5. ПОРОШКОВАЯ КРАСКА
             # -------------------------------------------------------------
+            paint_type = str(params.get("paint_type") or params.get("surface") or "шагрень").strip().lower()
             ral = str(params.get("color_ral") or params.get("ral") or "7035").strip().upper()
             if not ral.startswith("RAL"):
                 ral = f"RAL {ral}"
-            paint_type = str(params.get("paint_type") or params.get("surface") or "шагрень").strip().lower()
-            
-            # Площадь окраски двух сторон полотна и коробки (м²)
-            paint_area_door = float(calc_res.get("area_m2") or ((width * height) / 1000000.0)) * 2.2 * qty
-            # Средняя норма расхода порошковой краски ~ 0.16 кг/м²
-            paint_weight_kg = paint_area_door * 0.16
 
-            paint_key = f"{ral}_{paint_type}"
-            if paint_key not in paint_agg:
-                paint_agg[paint_key] = {
-                    "ral": ral,
-                    "surface": paint_type,
-                    "area_m2": 0.0,
-                    "paint_kg": 0.0,
-                }
-            paint_agg[paint_key]["area_m2"] += paint_area_door
-            paint_agg[paint_key]["paint_kg"] += paint_weight_kg
+            # Краска — те же зоны и килограммы, что посчитал калькулятор
+            # (1 кг/м² по площади проёма, короб и полотно отдельно при разных
+            # цветах). Раньше ведомость считала сама: площадь × 2,2 × 0,16 кг/м²
+            # и расходилась с себестоимостью в разы.
+            zones = calc_res.get("paint_zones") or []
+            if zones:
+                for z in zones:
+                    z_ral = str(z.get("ral") or params.get("color_ral") or params.get("ral") or "7035").strip().upper()
+                    if not z_ral.startswith("RAL"):
+                        z_ral = f"RAL {z_ral}"
+                    paint_key = f"{z_ral}_{paint_type}"
+                    if paint_key not in paint_agg:
+                        paint_agg[paint_key] = {
+                            "ral": z_ral,
+                            "surface": paint_type,
+                            "area_m2": 0.0,
+                            "paint_kg": 0.0,
+                        }
+                    paint_agg[paint_key]["area_m2"] += float(z.get("area_m2") or 0) * qty
+                    paint_agg[paint_key]["paint_kg"] += float(z.get("kg") or 0) * qty
+            else:
+                # Расчёт не выполнился — прежняя оценка, чтобы ведомость не была пустой
+                ral = str(params.get("color_ral") or params.get("ral") or "7035").strip().upper()
+                if not ral.startswith("RAL"):
+                    ral = f"RAL {ral}"
+                paint_area_door = float(calc_res.get("area_m2") or ((width * height) / 1000000.0)) * 2.2 * qty
+                paint_key = f"{ral}_{paint_type}"
+                if paint_key not in paint_agg:
+                    paint_agg[paint_key] = {
+                        "ral": ral,
+                        "surface": paint_type,
+                        "area_m2": 0.0,
+                        "paint_kg": 0.0,
+                    }
+                paint_agg[paint_key]["area_m2"] += paint_area_door
+                paint_agg[paint_key]["paint_kg"] += paint_area_door * 0.16
 
             # -------------------------------------------------------------
             # 6. ОСТЕКЛЕНИЕ
             # -------------------------------------------------------------
-            glazing_type = params.get("glazing_type")
-            if glazing_type and glazing_type != "none":
-                # Габариты стекла
-                gw = params.get("glass_width") or params.get("glazing_w") or 300
-                gh = params.get("glass_height") or params.get("glazing_h") or 600
-                frame_code = params.get("frame_type") or "simple_no_zinc"
-                frame_name = FRAME_NAMES.get(frame_code, "Плоская рамка")
+            # Габариты — заказные (видимый размер + 30 мм), как считает калькулятор;
+            # рамка — из params['frame'] / params['frame2'] (калькулятор читает их же);
+            # вторая створка раньше в ведомость не попадала вовсе.
+            for _g_type, _g_w, _g_h, _info, _frame_key in (
+                (params.get("glazing_type"), params.get("glass_width"), params.get("glass_height"),
+                 calc_res.get("glass_order_info"), "frame"),
+                (params.get("glazing2_type"), params.get("glass2_width"), params.get("glass2_height"),
+                 calc_res.get("glass2_order_info"), "frame2"),
+            ):
+                if not _g_type or _g_type == "none":
+                    continue
+                if _info:
+                    gw = _info.get("order_w") or _g_w or 300
+                    gh = _info.get("order_h") or _g_h or 600
+                else:
+                    gw = _g_w or 300
+                    gh = _g_h or 600
+                frame_code = params.get(_frame_key) or "none"
+                frame_name = "Без рамки" if frame_code in ("none", "", None) else FRAME_NAMES.get(frame_code, frame_code)
                 # Формула и тип стекла — из справочников калькулятора. Раньше при
                 # отсутствии glass_formula подставлялось «Огнестойкое СПО» даже для
                 # технических дверей с обычным стеклом.
-                _g_formula = calc.GLAZING_FORMULAS.get(glazing_type, "")
-                _g_name = calc.GLAZING_LABELS.get(glazing_type, glazing_type)
+                _g_formula = calc.GLAZING_FORMULAS.get(_g_type, "")
+                _g_name = calc.GLAZING_LABELS.get(_g_type, _g_type)
                 formula = params.get("glass_formula") or (f"{_g_formula} — {_g_name}" if _g_formula else _g_name)
 
                 glazing_list.append({
@@ -420,10 +481,10 @@ def aggregate_materials_for_orders(order_ids: List[int]) -> Dict[str, Any]:
                 "quantity": qty,
                 "leaf_t": leaf_t,
                 "box_t": box_t,
-                "lock": lock_name,
-                "handle": handle_name,
+                "lock": "—" if is_framuga else lock_name,
+                "handle": "—" if is_framuga else handle_name,
                 "closer": (_hw.get("closer") or CLOSER_NAMES.get(closer_code, "—")) if closer_code else "—",
-                "hinges": (_vals.get("hinges") or {}).get("text") or "",
+                "hinges": "—" if is_framuga else ((_vals.get("hinges") or {}).get("text") or ""),
                 "rivets": f"{(_vals.get('rivets') or {}).get('painter', 0)}/{(_vals.get('rivets') or {}).get('assembler', 0)}",
                 "packaging": _pack,
                 "minplita": (f"{(_vals.get('minplita') or {}).get('height')} мм / {(_vals.get('minplita') or {}).get('density')} кг/м³"
@@ -718,7 +779,7 @@ def generate_materials_summary_excel(summary_data: Dict[str, Any]) -> str:
             c_pw = ws1.cell(row=row, column=4, value=round(p.get("paint_kg", 0), 1))
             c_pw.alignment = ALIGN_RIGHT
             c_pw.number_format = "#,##0.0"
-            ws1.cell(row=row, column=5, value="~0.16 кг/м²").alignment = ALIGN_CENTER
+            ws1.cell(row=row, column=5, value=f"~{calc.PAINT_KG_PER_M2:g} кг/м²").alignment = ALIGN_CENTER
 
             for c_idx in range(1, 6):
                 ws1.cell(row=row, column=c_idx).border = BORDER_THIN

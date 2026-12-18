@@ -57,6 +57,8 @@ export default function ClonePositionModal({
       await api.post(`/api/orders/${orderId}/items`, {
         params: clonedParams,
         quantity: values.quantity || 1,
+        markup_pct: item?.markup_pct || 0,
+        markup_rub: item?.markup_rub || 0,
         client_marking: values.client_marking || '',
         notes: values.notes || '',
       })

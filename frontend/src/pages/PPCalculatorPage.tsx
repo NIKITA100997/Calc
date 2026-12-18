@@ -935,7 +935,9 @@ const [activeTab, setActiveTab] = useState('dimensions')
               setParams(restored)
             }
             if (it.quantity) setDoorQuantity(it.quantity)
-            if (it.unit_price) setDoorCustomPrice(it.unit_price)
+            // Цена до наценок: наценка позиции и заказа применяется поверх неё на сервере.
+            const itemBasePrice = it.base_unit_price ?? it.unit_price
+            if (itemBasePrice) setDoorCustomPrice(itemBasePrice)
             if (it.client_marking) setDoorClientMarking(it.client_marking)
             if (it.notes) setDoorItemNotes(it.notes)
           }
@@ -5608,6 +5610,51 @@ const [activeTab, setActiveTab] = useState('dimensions')
                       />
                     </Col>
                   </Row>
+                </div>
+
+                {/* Разделение цены: конструкция и стеклопакет */}
+                <div style={{ background: '#ffffff', borderRadius: 8, padding: 10, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: '#334155' }}>
+                    Цена по элементам: конструкция и стеклопакет
+                  </div>
+                  {(['construction', 'glazing'] as const).map((part) => {
+                    const label = part === 'construction' ? 'Конструкция' : 'Стеклопакет'
+                    const info = calcResult?.price_split?.[part]
+                    const pctKey = part + '_markup_pct'
+                    const rubKey = part + '_markup_rub'
+                    return (
+                      <div key={part} style={{ border: '1px solid #f1f5f9', borderRadius: 6, padding: 8, background: '#f8fafc' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 11, color: '#334155', marginBottom: 4 }}>
+                          <span>{label}: <b>{info ? info.base.toLocaleString() + ' ₽' : '—'}</b></span>
+                          <span style={{ fontWeight: 700, color: '#0f172a' }}>{info ? info.total.toLocaleString() + ' ₽' : '—'}</span>
+                        </div>
+                        <Row gutter={8}>
+                          <Col span={12}>
+                            <InputNumber
+                              size="small"
+                              value={params[pctKey] ?? 0}
+                              onChange={(v) => updateParam(pctKey, v ?? 0)}
+                              addonAfter="%"
+                              style={{ width: '100%' }}
+                            />
+                          </Col>
+                          <Col span={12}>
+                            <InputNumber
+                              size="small"
+                              value={params[rubKey] ?? 0}
+                              onChange={(v) => updateParam(rubKey, v ?? 0)}
+                              addonAfter="₽"
+                              style={{ width: '100%' }}
+                            />
+                          </Col>
+                        </Row>
+                      </div>
+                    )
+                  })}
+                  <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.3 }}>
+                    Конструкция — база полотна и все допы, кроме остекления; стеклопакет — стекло и рамки обеих створок.
+                    Отрицательное значение — скидка. Итоговая цена — сумма двух элементов.
+                  </div>
                 </div>
 
               </Col>

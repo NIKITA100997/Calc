@@ -124,6 +124,8 @@ class AddItemIn(BaseModel):
     params: Dict[str, Any]
     quantity: Optional[int] = 1
     unit_price: Optional[float] = None
+    markup_pct: Optional[float] = None
+    markup_rub: Optional[float] = None
     notes: Optional[str] = ""
     door_description: Optional[str] = None
     client_marking: Optional[str] = ""
@@ -133,9 +135,17 @@ class UpdateItemIn(BaseModel):
     params: Optional[Dict[str, Any]] = None
     quantity: Optional[int] = None
     unit_price: Optional[float] = None
+    base_unit_price: Optional[float] = None
+    markup_pct: Optional[float] = None
+    markup_rub: Optional[float] = None
     notes: Optional[str] = None
     door_description: Optional[str] = None
     client_marking: Optional[str] = None
+
+
+class OrderPricingIn(BaseModel):
+    markup_pct: Optional[float] = 0
+    markup_rub: Optional[float] = 0
 
 
 class ItemTitleUpdate(BaseModel):
@@ -371,7 +381,9 @@ def add_door_to_order(order_id: int, data: AddItemIn):
         total_cost = 0
         calc_selling = 0
 
-    unit_price = data.unit_price if data.unit_price is not None else calc_selling
+    # unit_price в запросе — цена ДО наценок (из расчёта или вписанная вручную);
+    # наценка/скидка позиции и заказа применяется поверх неё.
+    base_unit_price = data.unit_price if data.unit_price is not None else calc_selling
     panels = params.get("panels", 1)
     door_desc = pg.get_door_designation(params, include_dims=True)
     if panels == 2 and params.get("working_leaf_width"):
@@ -385,7 +397,9 @@ def add_door_to_order(order_id: int, data: AddItemIn):
         "panels": panels,
         "quantity": data.quantity or 1,
         "total_cost": total_cost,
-        "selling_price": unit_price,
+        "base_unit_price": base_unit_price,
+        "markup_pct": data.markup_pct or 0,
+        "markup_rub": data.markup_rub or 0,
         "notes": data.notes or "",
         "params": params,
     })
@@ -422,7 +436,13 @@ def update_door_item(order_id: int, item_id: int, data: UpdateItemIn):
     if data.quantity is not None:
         item_data["quantity"] = data.quantity
     if data.unit_price is not None:
-        item_data["unit_price"] = data.unit_price
+        item_data["base_unit_price"] = data.unit_price
+    if data.base_unit_price is not None:
+        item_data["base_unit_price"] = data.base_unit_price
+    if data.markup_pct is not None:
+        item_data["markup_pct"] = data.markup_pct
+    if data.markup_rub is not None:
+        item_data["markup_rub"] = data.markup_rub
     if data.notes is not None:
         item_data["notes"] = data.notes
     if data.door_description is not None:
@@ -444,8 +464,8 @@ def update_door_item(order_id: int, item_id: int, data: UpdateItemIn):
 
         item_data["params"] = params
         item_data["unit_cost"] = total_cost
-        if data.unit_price is None:
-            item_data["unit_price"] = calc_selling
+        if data.unit_price is None and data.base_unit_price is None:
+            item_data["base_unit_price"] = calc_selling
 
         panels = params.get("panels", 1)
         item_data["width"] = params.get("width", 900)
@@ -461,6 +481,20 @@ def update_door_item(order_id: int, item_id: int, data: UpdateItemIn):
     ok = db.update_order_item(item_id, item_data, order_id=order_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Позиция не найдена")
+    return {"ok": True}
+
+
+@router.put("/{order_id}/pricing")
+def update_order_pricing(order_id: int, data: OrderPricingIn, user: dict = Depends(get_current_user)):
+    """Наценка/скидка по заказу в целом: процент и рубли на весь заказ.
+
+    Пересчитывает цены всех дверей заказа — наценка/скидка распределяется
+    пропорционально сумме позиции (цена × количество) поверх индивидуальных
+    наценок. Хранится в заказе, поэтому применяется и к новым дверям.
+    """
+    if not db.get_order(order_id):
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    db.set_order_pricing(order_id, markup_pct=data.markup_pct or 0, markup_rub=data.markup_rub or 0)
     return {"ok": True}
 
 
