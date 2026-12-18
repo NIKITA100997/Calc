@@ -661,7 +661,8 @@ def calculate_pp_door(data: CalculateIn):
     labor_cost = articles.get("Трудозатраты", {}).get("sum", 0)
     consumables_cost = articles.get("Расходники (база)", {}).get("sum", 0)
     overhead_cost = result.get("overhead_applied", 0)
-    profit = result.get("calc_margin", 0) + result.get("extra_markup", 0)
+    # Прибыль = цена клиенту (с наценками/скидками по конструкции и стеклопакету) − себестоимость.
+    profit = round(result.get("selling_price", 0) - result.get("total_cost", 0))
 
     result["metal_cost"] = metal_cost
     result["insulation_cost"] = insulation_cost

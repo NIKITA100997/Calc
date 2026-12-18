@@ -24,6 +24,7 @@ import {
 } from '@ant-design/icons'
 
 import { api } from '../api'
+import { applyItemAdjustment, applyOrderAdjustment } from '../utils/orderPricing'
 import LabelPrintModal from '../components/LabelPrintModal'
 import GlazingPositionDialog, { type GlassPositionSettings } from '../components/GlazingPositionDialog'
 
@@ -877,6 +878,7 @@ export default function PPCalculatorPage() {
 
   const [editingItem, setEditingItem] = useState<any | null>(null)
   const [editingOrder, setEditingOrder] = useState<any | null>(null)
+  const [editingOrderItems, setEditingOrderItems] = useState<any[]>([])
 
   const [isAddToOrderOpen, setIsAddToOrderOpen] = useState(false)
 
@@ -917,6 +919,43 @@ const [activeTab, setActiveTab] = useState('dimensions')
   const [calcResult, setCalcResult] = useState<Record<string, any> | null>(null)
   const [glazingDialogOpen, setGlazingDialogOpen] = useState(false)
 
+  // Цена позиции с наценками/скидками по двери и по заказу — теми же правилами,
+  // что и на сервере (order_pricing.py). Нужна, чтобы прибыль учитывала наценки.
+  const pricePreview = useMemo(() => {
+    if (!calcResult) return null
+    const basePrice = Number(calcResult.selling_price || 0)
+    const totalCost = Number(calcResult.total_cost || 0)
+    const backendProfit = Number(calcResult.profit || 0)
+    if (!queryItemId || !editingItem) {
+      return { basePrice, finalPrice: basePrice, hasMarkups: false, profit: backendProfit }
+    }
+    const itemPct = Number(editingItem.markup_pct || 0)
+    const itemRub = Number(editingItem.markup_rub || 0)
+    const orderPct = Number(editingOrder?.markup_pct || 0)
+    const orderRub = Number(editingOrder?.markup_rub || 0)
+    const hasMarkups = itemPct !== 0 || itemRub !== 0 || orderPct !== 0 || orderRub !== 0
+    if (!hasMarkups) {
+      return { basePrice, finalPrice: basePrice, hasMarkups: false, profit: backendProfit }
+    }
+    const sourceItems = editingOrderItems.length ? editingOrderItems : [editingItem]
+    const rows = sourceItems.map((it: any) => {
+      const isCurrent = String(it.id) === String(queryItemId)
+      const itemBase = isCurrent ? basePrice : Number(it.base_unit_price ?? it.unit_price ?? 0)
+      const rawQty = isCurrent ? (doorQuantity || it.quantity || 1) : (it.quantity || 1)
+      const qty = Math.max(1, Math.round(Number(rawQty) || 1))
+      const pct = isCurrent ? itemPct : Number(it.markup_pct || 0)
+      const rub = isCurrent ? itemRub : Number(it.markup_rub || 0)
+      return { id: it.id, qty, price: applyItemAdjustment(itemBase, pct, rub) }
+    })
+    const units = applyOrderAdjustment(
+      rows.map((r: any) => [r.price, r.qty] as [number, number]),
+      orderPct,
+      orderRub,
+    )
+    const idx = rows.findIndex((r: any) => String(r.id) === String(queryItemId))
+    const finalPrice = idx >= 0 ? units[idx] : applyItemAdjustment(basePrice, itemPct, itemRub)
+    return { basePrice, finalPrice, hasMarkups: true, profit: Math.round(finalPrice - totalCost) }
+  }, [calcResult, queryItemId, editingItem, editingOrder, editingOrderItems, doorQuantity])
   // Загрузка позиции заказа при редактировании/пересчёте (?order_id=...&item_id=...)
   useEffect(() => {
     if (queryOrderId && queryItemId) {
@@ -945,6 +984,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
           if (ordResp.data?.order) {
             setEditingOrder(ordResp.data.order)
           }
+          setEditingOrderItems(ordResp.data?.items || [])
         } catch (e: any) {
           message.error(`Ошибка загрузки позиции заказа: ${e?.message || e}`)
         }
@@ -5313,6 +5353,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
                   <div style={{ fontSize: 28, fontWeight: 800, lineHeight: 1.15, margin: '2px 0 4px', color: '#ffffff' }}>
                     {!schema?.can_calculate ? '—' : calcResult ? `${calcResult.selling_price.toLocaleString()} ₽` : '...'}
                   </div>
+                  {pricePreview?.hasMarkups && (
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#fde68a', marginBottom: 4 }}>
+                      С наценками двери и заказа: {pricePreview.finalPrice.toLocaleString()} ₽
+                    </div>
+                  )}
                 </div>
 
                 {calcResult?.designation && (
@@ -5349,8 +5394,8 @@ const [activeTab, setActiveTab] = useState('dimensions')
                 </div>
                 <div>
                   <div style={{ color: 'rgba(255,255,255,0.7)' }}>Прибыль / маржа:</div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: '#4ade80' }}>
-                    {calcResult ? `+${calcResult.profit.toLocaleString()} ₽` : '—'}
+                  <div style={{ fontSize: 13, fontWeight: 700, color: (pricePreview?.profit ?? 0) < 0 ? '#f87171' : '#4ade80' }}>
+                    {calcResult && pricePreview ? `${pricePreview.profit < 0 ? '−' : '+'}${Math.abs(pricePreview.profit).toLocaleString()} ₽` : '—'}
                   </div>
                 </div>
                 <div>
