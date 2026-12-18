@@ -318,6 +318,7 @@ def require_fire_route_permission(request: Request, user: dict = Depends(get_cur
         ("/api/orders/{order_id}/items/{item_id}", {"GET"}, "orders.view"),
         ("/api/orders/{order_id}/items/{item_id}", {"PUT", "DELETE"}, "orders.edit"),
         ("/api/orders/{order_id}/items-titles", {"PUT"}, "orders.edit"),
+        ("/api/orders/{order_id}/pricing", {"PUT"}, "orders.edit"),
         ("/api/orders/{order_id}/approve", {"POST"}, "orders.edit"),
         ("/api/orders/{order_id}/kp-excel", {"GET"}, "documents.export"),
         ("/api/orders/{order_id}/package-zip", {"GET", "POST"}, "documents.export"),
