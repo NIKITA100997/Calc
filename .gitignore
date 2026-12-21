@@ -60,3 +60,6 @@ Thumbs.db
 ehthumbs.db
 [Dd]esktop.ini
 $RECYCLE.BIN/
+
+# Локальные проверки и временные скрипты (не в репозитории)
+local_check/
