@@ -2144,7 +2144,11 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
       framuga_type: 'none',
 
+      framuga_width_mm: 900,
+
       framuga_height_mm: 300,
+
+      framuga_glass_price: 0,
 
       glazing_type: 'none',
 
@@ -3392,6 +3396,71 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
                   </Card>
 
+                  {!isFramuga && (
+                    <Card size="small" title="Фрамуга над дверью">
+                      <Row gutter={12}>
+                        <Col span={8}>
+                          <Form.Item label="Тип фрамуги">
+                            <Select
+                              value={params.framuga_type}
+                              onChange={(v) => updateParam('framuga_type', v)}
+                              options={filterOptionsByDoorType(schema.framugas || []).map((fr: any) => ({ value: fr.key, label: fr.label }))}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                        </Col>
+                        {params.framuga_type !== 'none' && params.framuga_type !== 'deaf_up_to_06' && (
+                          <>
+                            <Col span={8}>
+                              <Form.Item label="Ширина фрамуги (мм)">
+                                <InputNumber
+                                  min={0}
+                                  max={3000}
+                                  step={10}
+                                  value={params.framuga_width_mm}
+                                  onChange={(v) => updateParam('framuga_width_mm', v || 0)}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col span={8}>
+                              <Form.Item label="Высота фрамуги (мм)">
+                                <InputNumber
+                                  min={0}
+                                  max={1500}
+                                  step={10}
+                                  value={params.framuga_height_mm}
+                                  onChange={(v) => updateParam('framuga_height_mm', v || 0)}
+                                  style={{ width: '100%' }}
+                                />
+                              </Form.Item>
+                            </Col>
+                          </>
+                        )}
+                      </Row>
+                      {params.framuga_type !== 'none' && params.framuga_type !== 'deaf_up_to_06' && (
+                        <div style={{ fontSize: 12, color: '#475569' }}>
+                          Площадь фрамуги: <b>{(((params.framuga_width_mm || 0) / 1000) * ((params.framuga_height_mm || 0) / 1000)).toFixed(3)} м²</b>
+                        </div>
+                      )}
+                      {params.framuga_type === 'with_glass' && (
+                        <Row gutter={12} style={{ marginTop: 8 }}>
+                          <Col span={8}>
+                            <Form.Item label="Цена стекла фрамуги, ₽/м²" tooltip="0 — стекло не учитывается" style={{ marginBottom: 6 }}>
+                              <InputNumber
+                                min={0}
+                                step={100}
+                                value={params.framuga_glass_price ?? 0}
+                                onChange={(v) => updateParam('framuga_glass_price', v || 0)}
+                                style={{ width: '100%' }}
+                              />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                      )}
+                    </Card>
+                  )}
+
                   {/* Кнопка перехода к следующему шагу */}
                   <div style={{
                     display: 'flex',
@@ -3889,7 +3958,7 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-              {/* ВКЛАДКА 3: ОСТЕКЛЕНИЕ И ФРАМУГА (ТРЕБОВАНИЕ 2: вкладка полностью скрывается для глухих дверей) */}
+              {/* ВКЛАДКА 3: ОСТЕКЛЕНИЕ (вкладка скрывается для глухих дверей) */}
 
               {hasGlazing && activeTab === 'glazing' && (
 
@@ -4327,50 +4396,6 @@ const [activeTab, setActiveTab] = useState('dimensions')
 
 
 
-                  {!isFramuga && (
-                    <Card size="small" title="Фрамуга над дверью">
-                      <Row gutter={12}>
-                        <Col span={10}>
-                          <Form.Item label="Тип фрамуги">
-                            <Select
-                              value={params.framuga_type}
-                              onChange={(v) => updateParam('framuga_type', v)}
-                              options={filterOptionsByDoorType(schema.framugas || []).map((fr: any) => ({ value: fr.key, label: fr.label }))}
-                              style={{ width: '100%' }}
-                            />
-                          </Form.Item>
-                        </Col>
-                        {params.framuga_type !== 'none' && params.framuga_type !== 'deaf_up_to_06' && (
-                          <>
-                            <Col span={7}>
-                              <Form.Item label="Ширина фрамуги (мм)">
-                                <InputNumber
-                                  min={0}
-                                  max={3000}
-                                  step={10}
-                                  value={params.framuga_width_mm}
-                                  onChange={(v) => updateParam('framuga_width_mm', v || 0)}
-                                  style={{ width: '100%' }}
-                                />
-                              </Form.Item>
-                            </Col>
-                            <Col span={7}>
-                              <Form.Item label="Высота фрамуги (мм)">
-                                <InputNumber
-                                  min={0}
-                                  max={1500}
-                                  step={10}
-                                  value={params.framuga_height_mm}
-                                  onChange={(v) => updateParam('framuga_height_mm', v || 0)}
-                                  style={{ width: '100%' }}
-                                />
-                              </Form.Item>
-                            </Col>
-                          </>
-                        )}
-                      </Row>
-                    </Card>
-                  )}
 
                   {/* Навигационные кнопки внизу вкладки */}
                   <div style={{
