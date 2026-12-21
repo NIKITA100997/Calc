@@ -350,6 +350,17 @@ def get_glazing_fixed_floor(g_type):
     prices = [table[k] for k in GLAZING_FIXED_RECT_KEYS if k in table]
     return max(prices) if prices else None
 
+
+def get_framuga_glass_floor(door_type):
+    """Порог цены стекла фрамуги над дверью, ₽/шт.
+
+    Стекло фрамуги задаётся ручной ценой ₽/м², типа стекла у него нет, поэтому
+    семейство берём по типу двери: противопожарные (ei60/eis60) — ПП,
+    остальные — тех. None — фиксированных позиций в семействе нет.
+    """
+    g_type = 'pp_small_600x400' if door_type in ('ei60', 'eis60') else 'tech_small_600x400'
+    return get_glazing_fixed_floor(g_type)
+
 # Названия позиций остекления (без цен — цены в GLAZING_PP/GLAZING_TECH) и
 # формулы стеклопакетов — единый источник для наряда/заказа стекла/КП.
 # Раньше формулы дублировались: в наряде свой сокращённый список из 9 позиций
@@ -970,6 +981,24 @@ def get_max_fixed_price(door_type, panels):
     return max(fixed) if fixed else None
 
 
+def get_plain_base_price(door_type, panels, width, height):
+    """Цена обычной (не оцинкованной) двери тех же габаритов, ₽/изд.
+
+    Нужна для правила «не дешевле обычной двери тех же габаритов»: оцинковка
+    в прайсе задана только ставкой ₽/м², фиксированных позиций у неё нет,
+    поэтому порог «не дешевле фиксированной» к ней неприменим — вместо него
+    сравниваем с ценой обычной двери того же размера.
+    """
+    price, is_per_m2, _ = get_base_price(door_type, panels, width, height, False)
+    if is_per_m2:
+        total = round(price * (width / 1000) * (height / 1000))
+        floor = get_max_fixed_price(door_type, panels)
+        if floor is not None and total < floor:
+            total = round(floor)
+        return total
+    return price
+
+
 def calculate_base_price(door_type, panels, width, height, galvanized=False):
     """Возвращает (цена_полотна, has_galvanized_rate) — второй элемент False
     означает, что оцинковку запросили, но ставки для этой категории в прайсе
@@ -978,12 +1007,19 @@ def calculate_base_price(door_type, panels, width, height, galvanized=False):
     if is_per_m2:
         area = (width / 1000) * (height / 1000)
         total = round(price * area)
-        # Правило «не дешевле фиксированной»: цена по прайсу за м² не может
-        # дать изделие дешевле крайней фиксированной цены той же категории.
-        # Для оцинковки в прайсе нет фиксированных позиций — не применяем.
-        floor = None if has_galvanized else get_max_fixed_price(door_type, panels)
-        if floor is not None and total < floor:
-            total = round(floor)
+        if has_galvanized:
+            # Правило «не дешевле обычной двери тех же габаритов»: оцинковка в
+            # прайсе задана только ставкой ₽/м² (фиксированных позиций у неё
+            # нет), поэтому на узких дверях она оказывалась дешевле обычной.
+            plain_total = get_plain_base_price(door_type, panels, width, height)
+            if total < plain_total:
+                total = round(plain_total)
+        else:
+            # Правило «не дешевле фиксированной»: цена по прайсу за м² не может
+            # дать изделие дешевле крайней фиксированной цены той же категории.
+            floor = get_max_fixed_price(door_type, panels)
+            if floor is not None and total < floor:
+                total = round(floor)
         return total, has_galvanized
     return price, has_galvanized
 
@@ -1350,16 +1386,28 @@ def calculate_cost(params, custom_hardware=None):
     framuga_cost = 0
     framuga_type = params.get('framuga_type', 'none')
     if door_type != 'framuga' and framuga_type != 'none':
+        _fr_floor = round(FRAMUGI.get('deaf_up_to_06', 7100.0))
         if framuga_type == 'deaf_up_to_06':
-            framuga_cost = FRAMUGI['deaf_up_to_06']
+            framuga_cost = _fr_floor
         else:
             framuga_area = params.get('framuga_area', 0)
             base_framuga = FRAMUGI.get(framuga_type, 0)
             framuga_cost = round(base_framuga * framuga_area)
+            # Правило «не дешевле фиксированной»: фрамуга над дверью любого
+            # типа не может стоить дешевле фиксированной цены глухой (до 0,6 м²).
+            if framuga_cost < _fr_floor:
+                framuga_cost = _fr_floor
             
             if framuga_type == 'with_glass':
                 glass_price = params.get('framuga_glass_price', 0)
-                framuga_cost += round(glass_price * framuga_area)
+                glass_cost = round(glass_price * framuga_area)
+                # Правило «не дешевле фиксированной» для стекла фрамуги: порог
+                # того же семейства, что у остекления самой двери (ПП 5000 ₽ /
+                # тех 3500 ₽). Действует только если цена стекла задана.
+                _glass_floor = get_framuga_glass_floor(door_type)
+                if glass_price and glass_price > 0 and _glass_floor is not None and glass_cost < _glass_floor:
+                    glass_cost = round(_glass_floor)
+                framuga_cost += glass_cost
     
     # === 8. ОТБОЙНИКИ ===
     bumper = params.get('bumper', 'none')
@@ -1471,20 +1519,21 @@ def calculate_cost(params, custom_hardware=None):
         fr_variant = params.get('pp_variant', 'framuga_deaf')
         fr_type = params.get('framuga_type', 'none')
         area = (width / 1000) * (height / 1000)
+        _fr_floor = round(FRAMUGI.get('deaf_up_to_06', 7100.0))
         if fr_variant == 'framuga_vent' or fr_type == 'with_vent':
             base_price = round(FRAMUGI.get('with_vent', 15500.0) * area)
         elif fr_variant == 'framuga_glazed' or fr_type == 'with_glass':
             base_price = round(FRAMUGI.get('with_glass', 7100.0) * area)
         else: # глухая
             if area <= 0.6:
-                base_price = round(FRAMUGI.get('deaf_up_to_06', 7100.0))
+                base_price = _fr_floor
             else:
                 base_price = round(FRAMUGI.get('deaf_nonstand', 7100.0) * area)
-                # Правило «не дешевле фиксированной»: глухая фрамуга по м²
-                # не может стоить дешевле фиксированной цены (до 0,6 м²).
-                _fr_floor = FRAMUGI.get('deaf_up_to_06', 7100.0)
-                if base_price < _fr_floor:
-                    base_price = round(_fr_floor)
+        # Правило «не дешевле фиксированной»: фрамуга любого типа (глухая,
+        # остеклённая, с вент. решёткой) не может стоить дешевле фиксированной
+        # цены глухой фрамуги (до 0,6 м²). Стекло считается сверху, отдельно.
+        if base_price < _fr_floor:
+            base_price = _fr_floor
         has_galvanized_rate = False
     else:
         base_consumables_cost = round(BASE_CONSUMABLES)
