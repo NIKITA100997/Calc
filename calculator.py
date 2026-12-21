@@ -1391,6 +1391,16 @@ def calculate_cost(params, custom_hardware=None):
             framuga_cost = _fr_floor
         else:
             framuga_area = params.get('framuga_area', 0)
+            if not framuga_area:
+                # Площадь фрамуги над дверью: если она не передана явно,
+                # считаем её из габаритов фрамуги (мм -> м2).
+                try:
+                    _fr_w = float(params.get('framuga_width_mm', 0) or 0)
+                    _fr_h = float(params.get('framuga_height_mm', 0) or 0)
+                except (TypeError, ValueError):
+                    _fr_w = _fr_h = 0
+                if _fr_w > 0 and _fr_h > 0:
+                    framuga_area = round((_fr_w / 1000) * (_fr_h / 1000), 3)
             base_framuga = FRAMUGI.get(framuga_type, 0)
             framuga_cost = round(base_framuga * framuga_area)
             # Правило «не дешевле фиксированной»: фрамуга над дверью любого
