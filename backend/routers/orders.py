@@ -72,6 +72,97 @@ def _naryad_number_range(start: int, qty: int) -> str:
     return str(start) if end <= start else f"{start}-{end}"
 
 
+def _item_params(it: dict) -> dict:
+    """Параметры позиции заказа (из 'params' или 'params_json')."""
+    params = it.get("params")
+    if isinstance(params, dict):
+        return params
+    try:
+        params = json.loads(it.get("params_json") or "{}")
+    except Exception:
+        params = {}
+    return params if isinstance(params, dict) else {}
+
+
+def _naryad_numbering(items: list, start_shield_raw: str) -> dict:
+    """Сквозная нумерация нарядов и шильд заказа.
+
+    Номера получают только двери. Фрамуга как отдельное изделие (позиция
+    заказа) номер не занимает и в общее количество не входит — ей достаётся
+    номер её двери: ближайшей сверху позиции двери (если фрамуга стоит
+    первой — ближайшей снизу). Если дверей в заказе нет, фрамуга нумеруется
+    как раньше.
+
+    Возвращает {"total": int, "by_index": {idx: {"pos_range": str,
+    "units": [{"door_no": int, "shield": str}, ...]}}}.
+    """
+    raw = (start_shield_raw or "0001").strip()
+    try:
+        start_shield_num = int(raw)
+        numeric = True
+    except ValueError:
+        start_shield_num = 0
+        numeric = False
+
+    def shield_for(door_no: int) -> str:
+        return f"{start_shield_num + door_no - 1:04d}" if numeric else f"{raw}_{door_no}"
+
+    qty_of = []
+    is_framuga = []
+    for it in items:
+        params = _item_params(it)
+        try:
+            qty = max(int(it.get("quantity", 1) or 1), 1)
+        except (TypeError, ValueError):
+            qty = 1
+        qty_of.append(qty)
+        is_framuga.append(bool(ng._is_framuga(params)))
+
+    door_indexes = [i for i, fr in enumerate(is_framuga) if not fr]
+    by_index = {}
+    counter = 0
+    for i in door_indexes:
+        start = counter + 1
+        counter += qty_of[i]
+        by_index[i] = {
+            "pos_range": _naryad_number_range(start, qty_of[i]),
+            "units": [
+                {"door_no": start + k, "shield": shield_for(start + k)}
+                for k in range(qty_of[i])
+            ],
+        }
+
+    for i, fr in enumerate(is_framuga):
+        if not fr:
+            continue
+        before = [j for j in door_indexes if j < i]
+        after = [j for j in door_indexes if j > i]
+        if before:
+            target = before[-1]
+        elif after:
+            target = after[0]
+        else:
+            target = None
+        if target is None:
+            start = counter + 1
+            counter += qty_of[i]
+            by_index[i] = {
+                "pos_range": _naryad_number_range(start, qty_of[i]),
+                "units": [
+                    {"door_no": start + k, "shield": shield_for(start + k)}
+                    for k in range(qty_of[i])
+                ],
+            }
+            continue
+        door_units = by_index[target]["units"]
+        by_index[i] = {
+            "pos_range": by_index[target]["pos_range"],
+            "units": [door_units[min(k, len(door_units) - 1)] for k in range(qty_of[i])],
+        }
+
+    return {"total": counter, "by_index": by_index}
+
+
 class NaryadPositionsIn(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     settings_by_item_id: Optional[Dict[str, Dict[str, Any]]] = None
@@ -152,6 +243,7 @@ class ItemTitleUpdate(BaseModel):
     item_id: int
     door_description: Optional[str] = None
     client_marking: Optional[str] = ""
+    framuga_kp_qty: Optional[int] = None
 
 
 class BatchItemTitlesIn(BaseModel):
@@ -503,7 +595,9 @@ def batch_update_order_items_titles(order_id: int, data: BatchItemTitlesIn):
     """Обновляет наименования и маркировки клиента для всех позиций заказа перед формированием КП."""
     if not db.get_order(order_id):
         raise HTTPException(status_code=404, detail="Заказ не найден")
-    allowed_item_ids = {item["id"] for item in db.get_order_items(order_id)}
+    order_items = db.get_order_items(order_id)
+    allowed_item_ids = {item["id"] for item in order_items}
+    items_by_id = {item["id"]: item for item in order_items}
     if any(item.item_id not in allowed_item_ids for item in data.items):
         raise HTTPException(status_code=404, detail="Одна или несколько позиций не найдены в этом заказе")
     for it in data.items:
@@ -512,6 +606,15 @@ def batch_update_order_items_titles(order_id: int, data: BatchItemTitlesIn):
             fields["door_description"] = it.door_description.strip()
         if it.client_marking is not None:
             fields["client_marking"] = it.client_marking.strip()
+        if it.framuga_kp_qty is not None:
+            raw_params = (items_by_id.get(it.item_id) or {}).get("params_json") or "{}"
+            try:
+                item_params = json.loads(raw_params)
+            except Exception:
+                item_params = {}
+            if isinstance(item_params, dict):
+                item_params["framuga_kp_qty"] = max(int(it.framuga_kp_qty), 0)
+                fields["params"] = item_params
         if fields:
             db.update_order_item(it.item_id, fields, order_id=order_id)
     return {"ok": True}
@@ -593,6 +696,122 @@ def approve_order(order_id: int, data: ApproveOrderIn, user: dict = Depends(get_
     return {"ok": True}
 
 
+def _framuga_kp_info(item: dict, number: int):
+    """Сведения о фрамуге над дверью для сводного КП (None, если её нет).
+
+    Цена фрамуги выделяется из цены двери: берём статью «Фрамуга» из расчёта
+    и масштабируем тем же коэффициентом, что и цену позиции (наценки/скидки
+    заказа), чтобы итог при количестве фрамуг, равном количеству дверей, не
+    изменился.
+    """
+    params = item.get("params") or {}
+    if not isinstance(params, dict):
+        return None
+    fr_type = params.get("framuga_type")
+    if not fr_type or fr_type == "none":
+        return None
+    if str(params.get("door_type", "")).lower() == "framuga":
+        return None
+
+    try:
+        res = calc.calculate_cost(dict(params))
+    except Exception:
+        res = None
+    framuga_cost = 0
+    calc_selling = 0
+    if res:
+        framuga_cost = (res.get("articles") or {}).get("Фрамуга", {}).get("sum", 0) or 0
+        calc_selling = res.get("selling_price") or 0
+
+    unit_price = float(item.get("unit_price") or 0)
+    ratio = (unit_price / calc_selling) if calc_selling else 1.0
+    framuga_price = int(round(framuga_cost * ratio))
+    door_price = int(round(unit_price)) - framuga_price
+    if door_price < 0:
+        door_price = 0
+        framuga_price = int(round(unit_price))
+
+    qty_door = int(item.get("quantity") or 1)
+    override = params.get("framuga_kp_qty")
+    try:
+        qty = int(override) if override is not None else qty_door
+    except (TypeError, ValueError):
+        qty = qty_door
+    qty = max(qty, 0)
+
+    box_t = float(params.get("box_metal_thickness") or params.get("metal_thickness", 1.2))
+    leaf_t = float(params.get("leaf_metal_thickness") or params.get("metal_thickness", 1.2))
+    label = calc.FRAMUGA_LABELS.get(fr_type, fr_type)
+    note_parts = [f"в комплекте с дверью поз. {number}"]
+    glass_price = params.get("framuga_glass_price") or 0
+    if fr_type == "with_glass" and glass_price:
+        note_parts.append(f"стекло {glass_price} ₽/м²")
+
+    return {
+        "kind": "framuga",
+        "number": number,
+        "name": f"Фрамуга {label} (к поз. {number})",
+        "note": "; ".join(note_parts),
+        "qty": qty,
+        "price": framuga_price,
+        "door_price": door_price,
+        "width": int(params.get("framuga_width_mm") or 0) or None,
+        "height": int(params.get("framuga_height_mm") or 0) or None,
+        "metal": f"{box_t:.1f}/{leaf_t:.1f}".replace(".", ","),
+        "color": f"RAL {params.get('color_ral', '7035')}",
+    }
+
+
+def _build_kp_rows_plan(items: list) -> list:
+    """Строки сводного КП: дверь и, при наличии, связанная строка фрамуги."""
+    rows = []
+    for idx, it in enumerate(items):
+        number = idx + 1
+        info = _framuga_kp_info(it, number)
+        door_price = int(round(float(it.get("unit_price") or 0)))
+        if info:
+            door_price = info["door_price"]
+        rows.append({"kind": "door", "item": it, "number": number, "price": door_price})
+        if info and info["qty"] > 0:
+            rows.append(info)
+    return rows
+
+
+def _write_framuga_kp_row(ws, row: int, desc: dict, has_client_marking: bool) -> None:
+    """Строка фрамуги — связанная позиция сразу под дверью, без номера наряда."""
+    max_c = 23 if has_client_marking else 22
+    for c in range(2, max_c + 1):
+        cell = ws.cell(row=row, column=c)
+        if type(cell).__name__ != "MergedCell":
+            cell.value = None
+    if has_client_marking:
+        ws[f"C{row}"] = desc["name"]
+        ws[f"E{row}"] = desc["metal"]
+        ws[f"F{row}"] = desc["height"]
+        ws[f"G{row}"] = desc["width"]
+        ws[f"N{row}"] = "без порога"
+        ws[f"O{row}"] = desc["color"]
+        ws[f"R{row}"] = "—"
+        ws[f"S{row}"] = "нет"
+        ws[f"T{row}"] = desc["note"]
+        ws[f"U{row}"] = desc["qty"]
+        ws[f"V{row}"] = desc["price"]
+        ws[f"W{row}"] = f"=U{row}*V{row}"
+    else:
+        ws[f"C{row}"] = desc["name"]
+        ws[f"D{row}"] = desc["metal"]
+        ws[f"E{row}"] = desc["height"]
+        ws[f"F{row}"] = desc["width"]
+        ws[f"M{row}"] = "без порога"
+        ws[f"N{row}"] = desc["color"]
+        ws[f"Q{row}"] = "—"
+        ws[f"R{row}"] = "нет"
+        ws[f"S{row}"] = desc["note"]
+        ws[f"T{row}"] = desc["qty"]
+        ws[f"U{row}"] = desc["price"]
+        ws[f"V{row}"] = f"=T{row}*U{row}"
+
+
 def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
     """
     Генерирует заполненную книгу Excel КП со всеми позициями заказа.
@@ -623,7 +842,8 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
         ws["B7"] = f"Основание / Примечание: {order['notes']}"
 
     start_row = 15
-    items_count = len(items)
+    kp_rows = _build_kp_rows_plan(items)
+    items_count = len(kp_rows)
 
     # Если позиций больше 12 (встроенный лимит шаблона), добавляем строки перед ИТОГО (строка 27)
     if items_count > 12:
@@ -648,11 +868,15 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
         total_row = 27
 
     # Заполняем позиции
-    for idx, it in enumerate(items):
+    for idx, desc in enumerate(kp_rows):
         row = start_row + idx
+        if desc.get("kind") == "framuga":
+            _write_framuga_kp_row(ws, row, desc, has_client_marking)
+            continue
+        it = desc["item"]
         door_params = it.get("params") or {}
         qty = it.get("quantity", 1)
-        sp = round(it.get("unit_price", 0))
+        sp = desc["price"]
 
         panels = door_params.get("panels", it.get("panels", 1))
         cls_name = pg.get_door_designation(door_params, include_dims=False)
@@ -724,7 +948,7 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
         side_val = "правая" if door_params.get("opening_side") == "right" else "левая"
 
         if has_client_marking:
-            ws[f"B{row}"] = idx + 1
+            ws[f"B{row}"] = desc["number"]
             ws[f"C{row}"] = our_title
             ws[f"D{row}"] = client_mark
             ws[f"E{row}"] = mt_str
@@ -746,7 +970,7 @@ def _build_order_kp_workbook(order: dict, items: list) -> openpyxl.Workbook:
             ws[f"V{row}"] = sp
             ws[f"W{row}"] = f"=U{row}*V{row}"
         else:
-            ws[f"B{row}"] = idx + 1
+            ws[f"B{row}"] = desc["number"]
             ws[f"C{row}"] = our_title
             ws[f"D{row}"] = mt_str
             ws[f"E{row}"] = h_val
@@ -865,17 +1089,10 @@ def download_order_documents_package(order_id: int, payload: Optional[NaryadPosi
             raise HTTPException(status_code=422, detail=f"Позиция {it_dict.get('item_number', '?')}: {exc}")
         items.append(it_dict)
 
-    total_doors = sum(it.get("quantity", 1) for it in items)
+    numbering = _naryad_numbering(items, order.get("starting_shield_num") or "0001")
+    total_doors = numbering["total"]
     inv_num = order.get("invoice_num") or f"З-{order['id']}"
     ship_date_str = order.get("ship_date") or datetime.now().strftime("%d.%m.%Y")
-
-    # Вычисляем начальный номер шильды
-    start_shield_raw = (order.get("starting_shield_num") or "0001").strip()
-    try:
-        start_shield_num = int(start_shield_raw)
-        has_numeric_shield = True
-    except ValueError:
-        has_numeric_shield = False
 
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zip_file:
@@ -888,20 +1105,19 @@ def download_order_documents_package(order_id: int, payload: Optional[NaryadPosi
         zip_file.writestr(kp_filename, kp_buf.getvalue())
 
         # 2. Наряды и Паспорта на каждую единицу двери
-        door_counter = 0
         for pos_idx, it in enumerate(items, 1):
-            qty = it.get("quantity", 1)
             params = it.get("params") or {}
             scheme_img = _naryad_scheme_image(params, it.get("id"))
-            # Номера нарядов этой позиции (сквозные по заказу) — диапазон 1-3.
-            pos_range = _naryad_number_range(door_counter + 1, qty)
+            # Номера нарядов позиции: у дверей — сквозные по заказу (1-3),
+            # у фрамуги — номер её двери.
+            plan = numbering["by_index"][pos_idx - 1]
+            pos_range = plan["pos_range"]
+            qty = len(plan["units"])
 
             for q in range(1, qty + 1):
-                door_counter += 1
-                if has_numeric_shield:
-                    curr_shield = f"{start_shield_num + door_counter - 1:04d}"
-                else:
-                    curr_shield = f"{start_shield_raw}_{door_counter}"
+                unit = plan["units"][q - 1]
+                door_counter = unit["door_no"]
+                curr_shield = unit["shield"]
 
                 # Генерация наряда в Excel
                 naryad_payload = {
@@ -1004,28 +1220,25 @@ def download_order_naryads_zip(order_id: int, payload: Optional[NaryadPositionsI
             raise HTTPException(status_code=422, detail=f"Позиция {it_dict.get('item_number', '?')}: {exc}")
         items.append(it_dict)
 
-    total_doors = sum(it.get("quantity", 1) for it in items)
+    numbering = _naryad_numbering(items, order.get("starting_shield_num") or "0001")
+    total_doors = numbering["total"]
     inv_num = order.get("invoice_num") or f"З-{order['id']}"
     ship_date_str = order.get("ship_date") or datetime.now().strftime("%d.%m.%Y")
-    start_shield_raw = (order.get("starting_shield_num") or "0001").strip()
-    try:
-        start_shield_num = int(start_shield_raw)
-        has_num = True
-    except ValueError:
-        has_num = False
 
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        door_counter = 0
         for pos_idx, it in enumerate(items, 1):
-            qty = it.get("quantity", 1)
             params = it.get("params") or {}
             scheme_img = _naryad_scheme_image(params, it.get("id"))
-            # Номера нарядов этой позиции (сквозные по заказу) — диапазон 1-3.
-            pos_range = _naryad_number_range(door_counter + 1, qty)
+            # Номера нарядов позиции: у дверей — сквозные по заказу (1-3),
+            # у фрамуги — номер её двери.
+            plan = numbering["by_index"][pos_idx - 1]
+            pos_range = plan["pos_range"]
+            qty = len(plan["units"])
             for q in range(1, qty + 1):
-                door_counter += 1
-                curr_shield = f"{start_shield_num + door_counter - 1:04d}" if has_num else f"{start_shield_raw}_{door_counter}"
+                unit = plan["units"][q - 1]
+                door_counter = unit["door_no"]
+                curr_shield = unit["shield"]
                 naryad_payload = {
                     "params": params,
                     "scheme_image": scheme_img,
@@ -1087,22 +1300,18 @@ def download_order_pasports_zip(order_id: int):
         except Exception:
             pass
 
-    start_shield_raw = (order.get("starting_shield_num") or "0001").strip()
-    try:
-        start_shield_num = int(start_shield_raw)
-        has_num = True
-    except ValueError:
-        has_num = False
+    numbering = _naryad_numbering(items, order.get("starting_shield_num") or "0001")
 
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        door_counter = 0
         for pos_idx, it in enumerate(items, 1):
-            qty = it.get("quantity", 1)
             params = it.get("params") or {}
+            plan = numbering["by_index"][pos_idx - 1]
+            qty = len(plan["units"])
             for q in range(1, qty + 1):
-                door_counter += 1
-                curr_shield = f"{start_shield_num + door_counter - 1:04d}" if has_num else f"{start_shield_raw}_{door_counter}"
+                unit = plan["units"][q - 1]
+                door_counter = unit["door_no"]
+                curr_shield = unit["shield"]
                 try:
                     path = pg.generate_pasport_word({
                         "params": params,
@@ -1132,23 +1341,20 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
         raise HTTPException(status_code=404, detail="Заказ не найден")
 
     raw_items = db.get_order_items(order_id)
-    target_item = None
-    prev_qty = 0
-    total_doors = sum(it.get("quantity", 1) for it in raw_items)
-
+    items = []
     for it in raw_items:
-        if it["id"] == item_id:
-            target_item = dict(it)
-            break
-        prev_qty += it.get("quantity", 1)
+        it_dict = dict(it)
+        it_dict["params"] = _item_params(it_dict)
+        items.append(it_dict)
 
-    if not target_item:
+    target_idx = next((i for i, it in enumerate(items) if it["id"] == item_id), None)
+    if target_idx is None:
         raise HTTPException(status_code=404, detail="Позиция не найдена")
+    target_item = items[target_idx]
+    numbering = _naryad_numbering(items, order.get("starting_shield_num") or "0001")
+    total_doors = numbering["total"]
 
-    try:
-        params = json.loads(target_item.get("params_json") or "{}")
-    except Exception:
-        params = {}
+    params = dict(target_item["params"])
     if payload and payload.settings:
         params.update(payload.settings)
     # Зеркалирование остекления второй створки — как в naryad.py (иначе наряд
@@ -1159,18 +1365,15 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
-    qty = target_item.get("quantity", 1)
+    plan = numbering["by_index"][target_idx]
+    qty = len(plan["units"])
     d_idx = min(door_index, qty)
-    door_counter = prev_qty + d_idx
+    unit = plan["units"][d_idx - 1]
+    door_counter = unit["door_no"]
+    curr_shield = unit["shield"]
 
     inv_num = order.get("invoice_num") or f"З-{order['id']}"
     ship_date_str = order.get("ship_date") or datetime.now().strftime("%d.%m.%Y")
-    start_shield_raw = (order.get("starting_shield_num") or "0001").strip()
-    try:
-        start_shield_num = int(start_shield_raw)
-        curr_shield = f"{start_shield_num + door_counter - 1:04d}"
-    except ValueError:
-        curr_shield = f"{start_shield_raw}_{door_counter}"
 
     scheme_img = _naryad_scheme_image(params, target_item.get("id"))
 
@@ -1181,7 +1384,7 @@ def download_item_naryad_excel(order_id: int, item_id: int, door_index: int = Qu
         "ship_date": ship_date_str,
         "order_qty": f"{door_counter}/{total_doors}",
         # Вторая цифра шапки (НО наряда) — диапазон номеров нарядов этой позиции.
-        "h3_door_number": _naryad_number_range(prev_qty + 1, qty),
+        "h3_door_number": plan["pos_range"],
         "item_qty": f"{d_idx}/{qty}",
         "shilda_num": curr_shield,
         "notes": target_item.get("notes") or order.get("notes") or "",
@@ -1213,34 +1416,27 @@ def download_item_pasport_word(order_id: int, item_id: int, door_index: int = Qu
         raise HTTPException(status_code=404, detail="Заказ не найден")
 
     raw_items = db.get_order_items(order_id)
-    target_item = None
-    prev_qty = 0
-
+    items = []
     for it in raw_items:
-        if it["id"] == item_id:
-            target_item = dict(it)
-            break
-        prev_qty += it.get("quantity", 1)
+        it_dict = dict(it)
+        it_dict["params"] = _item_params(it_dict)
+        items.append(it_dict)
 
-    if not target_item:
+    target_idx = next((i for i, it in enumerate(items) if it["id"] == item_id), None)
+    if target_idx is None:
         raise HTTPException(status_code=404, detail="Позиция не найдена")
+    target_item = items[target_idx]
+    params = dict(target_item["params"])
+    numbering = _naryad_numbering(items, order.get("starting_shield_num") or "0001")
 
-    try:
-        params = json.loads(target_item.get("params_json") or "{}")
-    except Exception:
-        params = {}
-
-    qty = target_item.get("quantity", 1)
+    plan = numbering["by_index"][target_idx]
+    qty = len(plan["units"])
     d_idx = min(door_index, qty)
-    door_counter = prev_qty + d_idx
+    unit = plan["units"][d_idx - 1]
+    door_counter = unit["door_no"]
+    curr_shield = unit["shield"]
 
     ship_date_str = order.get("ship_date") or datetime.now().strftime("%d.%m.%Y")
-    start_shield_raw = (order.get("starting_shield_num") or "0001").strip()
-    try:
-        start_shield_num = int(start_shield_raw)
-        curr_shield = f"{start_shield_num + door_counter - 1:04d}"
-    except ValueError:
-        curr_shield = f"{start_shield_raw}_{door_counter}"
 
     pas_date = datetime.now()
     if ship_date_str:

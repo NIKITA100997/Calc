@@ -615,6 +615,9 @@ export default function OrdersPage() {
     if (!orderItems.length) return
     const initial = orderItems.map((it) => {
       const defTitle = getOrderItemTitle(it) || `Дверь ${it.width}х${it.height}`
+      const prm = it.params || {}
+      const hasFramuga = !!prm.framuga_type && prm.framuga_type !== 'none'
+        && String(prm.door_type || '').toLowerCase() !== 'framuga'
       return {
         id: it.id,
         item_number: it.item_number,
@@ -623,13 +626,15 @@ export default function OrdersPage() {
         width: it.width,
         height: it.height,
         quantity: it.quantity,
+        has_framuga: hasFramuga,
+        framuga_qty: hasFramuga ? (prm.framuga_kp_qty ?? it.quantity) : 0,
       }
     })
     setKpItemsData(initial)
     setIsKpModalOpen(true)
   }
 
-  const handleKpItemChange = (id: number, field: 'door_description' | 'client_marking', value: string) => {
+  const handleKpItemChange = (id: number, field: 'door_description' | 'client_marking' | 'framuga_qty', value: any) => {
     setKpItemsData((prev) =>
       prev.map((item) => (item.id === id ? { ...item, [field]: value } : item))
     )
@@ -644,6 +649,7 @@ export default function OrdersPage() {
           item_id: it.id,
           door_description: it.door_description,
           client_marking: it.client_marking,
+          ...(it.has_framuga ? { framuga_kp_qty: Math.max(0, Number(it.framuga_qty) || 0) } : {}),
         })),
       })
       await openOrderDrawer(selectedOrder.id)
@@ -2023,6 +2029,7 @@ export default function OrdersPage() {
             <div style={{ fontSize: 13, lineHeight: '1.5' }}>
               <div>• <b>Наше наименование:</b> заводское паспортное обозначение (ГОСТ). При необходимости скорректируйте.</div>
               <div>• <b>Пометка / маркировка клиента:</b> обозначение двери по проекту или ТЗ клиента (например: <i>«ДВ-1», «Поз. 4 по проекту»</i>).</div>
+              <div>• <b>Кол-во фрамуг:</b> фрамуга над дверью идёт в КП отдельной связанной позицией сразу под дверью, её цена выделена из цены двери. Количество по умолчанию равно количеству дверей — при необходимости скорректируйте.</div>
               <div style={{ marginTop: 6, color: '#d97706', fontWeight: 600 }}>
                 💡 Если пометка клиента не указана ни для одной двери, столбец автоматически исключается из файла Excel КП. Если заполнена хотя бы для одной — столбец выводится в таблице КП.
               </div>
@@ -2064,6 +2071,21 @@ export default function OrdersPage() {
                   allowClear
                 />
               ),
+            },
+            {
+              title: 'Кол-во фрамуг',
+              dataIndex: 'framuga_qty',
+              width: 130,
+              render: (val: any, r: any) => (r.has_framuga ? (
+                <InputNumber
+                  min={0}
+                  value={val}
+                  onChange={(v) => handleKpItemChange(r.id, 'framuga_qty', v ?? 0)}
+                  style={{ width: '100%' }}
+                />
+              ) : (
+                <span style={{ color: '#94a3b8' }}>—</span>
+              )),
             },
             {
               title: 'Параметры',
