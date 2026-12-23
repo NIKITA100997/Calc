@@ -454,6 +454,18 @@ export default function OrdersPage() {
     }
   }
 
+  // Полное удаление заказа: позиции, документы и история стадий удаляются безвозвратно.
+  const handleDeleteOrder = async (orderId: number) => {
+    try {
+      await api.delete(`/api/orders/${orderId}`)
+      message.success('Заказ удалён безвозвратно')
+      if (selectedOrder?.id === orderId) closeOrderWorkspace()
+      await loadOrders()
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || `Не удалось удалить заказ: ${e?.message || e}`)
+    }
+  }
+
   // Удаление позиции
   const handleDeleteItem = async (itemId: number) => {
     if (!selectedOrder) return
@@ -978,7 +990,7 @@ export default function OrdersPage() {
     {
       title: 'Действия',
       key: 'actions',
-      width: 170,
+      width: 210,
       responsive: ['md'],
       render: (_: any, r: any) => (
         <Space size={6}>
@@ -1006,6 +1018,18 @@ export default function OrdersPage() {
                 </Popconfirm>
               )}
             </>
+          )}
+          {canManageAssignments && (
+            <Popconfirm
+              title="Удалить заказ безвозвратно?"
+              description="Позиции, документы и история стадий будут удалены. Выданные номера шильд останутся в реестре."
+              onConfirm={() => handleDeleteOrder(r.id)}
+              okText="Удалить"
+              cancelText="Назад"
+              okButtonProps={{ danger: true }}
+            >
+              <Tooltip title="Удалить заказ"><Button size="small" danger icon={<DeleteOutlined />} /></Tooltip>
+            </Popconfirm>
           )}
         </Space>
       ),
@@ -1234,6 +1258,20 @@ export default function OrdersPage() {
               )}
             </div>
           ) : 'Заказ'
+        }
+        extra={
+          selectedOrder && canManageAssignments ? (
+            <Popconfirm
+              title="Удалить заказ безвозвратно?"
+              description="Позиции, документы и история стадий будут удалены. Выданные номера шильд останутся в реестре."
+              onConfirm={() => handleDeleteOrder(selectedOrder.id)}
+              okText="Удалить"
+              cancelText="Назад"
+              okButtonProps={{ danger: true }}
+            >
+              <Tooltip title="Удалить заказ безвозвратно"><Button danger icon={<DeleteOutlined />}>Удалить заказ</Button></Tooltip>
+            </Popconfirm>
+          ) : null
         }
         width="100vw"
         open={!!selectedOrder}
