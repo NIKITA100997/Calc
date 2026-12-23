@@ -3438,12 +3438,29 @@ def advance_order_stage(order_id, user_id=None):
 def delete_order(order_id):
     """Безвозвратно удаляет заказ. Привязанные КП (commercial_proposals.order_id) не
     удаляются — только отвязываются (order_id -> NULL), сами КП и документы по ним
-    остаются в истории клиента."""
+    остаются в истории клиента.
+
+    История стадий заказа удаляется вместе с заказом: у order_stage_history нет
+    каскадного удаления, и без этого удаление падало на внешнем ключе (запись
+    'new' появляется уже при создании заказа, то есть она есть у любого заказа).
+    Выданные по заказу номера шильд остаются в реестре и только отвязываются
+    (order_id -> NULL), чтобы номер нельзя было выдать повторно.
+
+    Возвращает True, если заказ удалён, и False, если его нет в текущей компании.
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        if not cursor.execute(
+            'SELECT 1 FROM orders WHERE id = ? AND company_code = ?',
+            (order_id, FIRE_COMPANY_CODE),
+        ).fetchone():
+            return False
         cursor.execute('UPDATE commercial_proposals SET order_id = NULL WHERE order_id = ? AND company_code = ?', (order_id, FIRE_COMPANY_CODE))
+        cursor.execute('UPDATE shield_numbers SET order_id = NULL WHERE order_id = ?', (order_id,))
+        cursor.execute('DELETE FROM order_stage_history WHERE order_id = ?', (order_id,))
         cursor.execute('DELETE FROM orders WHERE id = ? AND company_code = ?', (order_id, FIRE_COMPANY_CODE))
         conn.commit()
+    return True
 
 
 def set_order_archived(order_id, archived, user_id=None):
