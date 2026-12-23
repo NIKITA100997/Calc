@@ -966,11 +966,18 @@ def get_max_fixed_price(door_type, panels):
     цены самого большого фиксированного размера той же категории.
     Возвращает None, если в категории нет фиксированных позиций —
     тогда правило не применяется.
+
+    Для ОДНОПОЛЬНЫХ дверей правило отключено (решение пользователя
+    2026-12-23): однопольная дверь считается только по прайсу, без
+    приведения к максимальной фиксированной цене категории. Двупольные
+    работают по-прежнему.
     """
     if door_type == 'framuga':
         return None
-    if door_type == 'tech_single':
-        return PRICE_TABLES['tech_single']['any']
+    if panels == 1 or door_type == 'tech_single':
+        # Однопольные (в т.ч. «Однолистовые однопольные») — без приведения
+        # к максимальной фиксированной цене категории.
+        return None
     if door_type == 'tech_double':
         return PRICE_TABLES['tech_double']['any']
     key_prefix = {'tech_insulated': 'tech'}.get(door_type, door_type)
@@ -992,6 +999,7 @@ def get_plain_base_price(door_type, panels, width, height):
     price, is_per_m2, _ = get_base_price(door_type, panels, width, height, False)
     if is_per_m2:
         total = round(price * (width / 1000) * (height / 1000))
+        # Порог «не дешевле фиксированной» к однопольным не применяется.
         floor = get_max_fixed_price(door_type, panels)
         if floor is not None and total < floor:
             total = round(floor)
@@ -1017,6 +1025,7 @@ def calculate_base_price(door_type, panels, width, height, galvanized=False):
         else:
             # Правило «не дешевле фиксированной»: цена по прайсу за м² не может
             # дать изделие дешевле крайней фиксированной цены той же категории.
+            # Для однопольных дверей правило отключено — см. get_max_fixed_price.
             floor = get_max_fixed_price(door_type, panels)
             if floor is not None and total < floor:
                 total = round(floor)
@@ -1574,7 +1583,8 @@ def calculate_cost(params, custom_hardware=None):
                     # Правило «не дешевле фиксированной»: нестандарт по м²
                     # не может стоить дешевле фиксированной цены категории.
                     _eiws_floor = EIWS60_PRICE_OVERRIDES.get(f"eiws60_{panels}p_std")
-                    if _eiws_floor is not None and base_price < _eiws_floor:
+                    # Для однопольных порог «не дешевле фиксированной» отключён.
+                    if _eiws_floor is not None and panels != 1 and base_price < _eiws_floor:
                         base_price = round(_eiws_floor)
     use_pricelist_base = params.get('use_pricelist_base', False)
     overhead = params.get('overhead', get_overhead())
