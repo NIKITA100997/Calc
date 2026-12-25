@@ -1522,6 +1522,52 @@ PP_VARIANT_LABELS = {
 # Общие для основной и доп. створки списки/подписи остекления и рамок — чтобы не
 # дублировать большой format-словарь. Старая форма (calculator_page_legacy) держит
 # свою инлайн-копию, её не трогаем.
+def _pp_framuga_glass_options(door_type):
+    """
+    Варианты стекла фрамуги по семейству двери: [(ключ, подпись, ₽/м²)].
+
+    Ставки — из прайс-листа НГ-ГРУПП (разделы «ОСТЕКЛЕНИЕ ДЛЯ
+    ПРОТИВОПОЖАРНЫХ/ТЕХНИЧЕСКИХ ДВЕРЕЙ»): у противопожарных дверей —
+    пожарный стеклопакет, у технических — технический. Раньше цену стекла
+    фрамуги вносили вручную, и в разных расчётах она отличалась.
+    """
+    return calc.get_framuga_glass_types(door_type)
+
+
+def _render_framuga_glass_price(params, key_prefix='calc'):
+    """
+    Выбор стекла фрамуги: ставка из прайса или своя цена (₽/м²).
+
+    Фрамуга — отдельный проём над дверью, её остекление большое и считается
+    по м², поэтому берутся м²-ставки прайс-листа, а не фиксированные цены
+    маленьких остеклений «за изделие».
+    """
+    door_type = params.get('door_type', 'ei60')
+    opts = _pp_framuga_glass_options(door_type)
+    family = 'pp' if door_type in ('ei60', 'eis60', 'framuga') else 'tech'
+    cur = int(params.get('framuga_glass_price', 0) or 0)
+    labels = {k: (f"{lbl} — {price:,} ₽/м²".replace(',', ' ')) for k, lbl, price in opts}
+    labels['custom'] = f"Своя цена ({cur:,} ₽/м²)".replace(',', ' ')
+    keys = [k for k, _l, _p in opts] + ['custom']
+    matched = next((k for k, _l, price in opts if price == cur), None)
+    selected = st.selectbox(
+        "Стекло фрамуги (ставка из прайса)", keys,
+        index=keys.index(matched if matched else opts[0][0]),
+        format_func=lambda k: labels[k],
+        key=f"{key_prefix}_framuga_glass_type_{family}",
+        help="Ставка за м² из прайс-листа НГ-ГРУПП: у противопожарных дверей — "
+             "пожарный стеклопакет, у технических — технический. «Своя цена» — "
+             "если стекло посчитано отдельно.",
+    )
+    if selected == 'custom':
+        params['framuga_glass_price'] = st.number_input(
+            "Цена стекла фрамуги, ₽/м²", 0, 50000, cur, step=100,
+            key=f"{key_prefix}_framuga_glass_price")
+    else:
+        params['framuga_glass_price'] = next(p for k, _l, p in opts if k == selected)
+        st.caption(f"Цена стекла фрамуги: **{params['framuga_glass_price']:,} ₽/м²**".replace(',', ' '))
+
+
 def _pp_glazing_options():
     return ['none'] + list(calc.GLAZING_PP.keys())[1:] + list(calc.GLAZING_TECH.keys())[1:]
 
@@ -2220,9 +2266,7 @@ def _ppw_screen_glazing(params, second_leaf=False):
             if params['framuga_width_mm'] > 0 and params['framuga_height_mm'] > 0:
                 st.caption(f"📐 Площадь фрамуги: **{params['framuga_area']} м²**")
             if params['framuga_type'] == 'with_glass':
-                params['framuga_glass_price'] = st.number_input(
-                    "Цена стекла фрамуги, ₽/м²", 0, 50000, params['framuga_glass_price'], step=100,
-                    key="calc_framuga_glass_price")
+                _render_framuga_glass_price(params)
 
 
 # Базовая комплектация (лист X-4 «БАЗА»): (ключ, подпись). На цену не влияет —
@@ -2879,10 +2923,7 @@ def calculator_page_legacy():
                     if params['framuga_width_mm'] > 0 and params['framuga_height_mm'] > 0:
                         st.caption(f"📐 Площадь фрамуги: **{params['framuga_area']} м²**")
                     if params['framuga_type'] == 'with_glass':
-                        params['framuga_glass_price'] = st.number_input(
-                            "Цена стекла фрамуги, ₽/м²", 0, 50000, params['framuga_glass_price'], step=100,
-                            key="calc_framuga_glass_price"
-                        )
+                        _render_framuga_glass_price(params, key_prefix='calc_alt')
 
         row2_c1, row2_c2 = st.columns(2)
 
@@ -6804,6 +6845,105 @@ def _parse_order_ts(ts):
         return None
 
 
+
+
+def _order_flash(text):
+    """Результат ручного действия над заказом (снятие с производства, отвязка от
+    Bitrix, отмена, замена, правка шильды).
+
+    st.success() + st.rerun() гасит сообщение: rerun перерисовывает страницу с
+    нуля, и текст, выведенный до него, до пользователя не доходит. Поэтому
+    результат кладём в session_state и показываем на следующем прогоне — так же,
+    как сделано с kp_flash_message.
+    """
+    st.session_state['order_flash_message'] = text
+
+
+def _render_order_flash():
+    """Показывает результат последнего ручного действия (см. _order_flash)."""
+    if st.session_state.get('order_flash_message'):
+        st.success(st.session_state.pop('order_flash_message'))
+
+
+def _render_order_lifecycle_actions(o):
+    """Действия с «внешним» следом заказа: снять с производства, отвязать (или
+    удалить) в Bitrix, заменить заказ копией.
+
+    Нужны для ситуации, когда заказ уже ушёл в производство, а исходные данные
+    изменились — например, клиент выдал другой счёт. Номер наряда и шильды уже
+    выданы и не переигрываются, поэтому старый заказ отменяется и снимается с
+    производства, а вместо него создаётся новый (с новым счётом)."""
+    user_id = st.session_state.user['id']
+    oid = o['id']
+    prod_rows = db.get_order_production_schedule(oid)
+    in_production = bool(prod_rows) or o.get('stage') in ('in_production', 'ready')
+    deal_id = o.get('bitrix_deal_id')
+
+    with st.expander("🏭 Производство / Bitrix / замена", expanded=False):
+        if o.get('replaced_by_order_id'):
+            st.caption(f"♻️ Этот заказ заменён заказом #{o['replaced_by_order_id']}")
+        if o.get('replaces_order_id'):
+            st.caption(f"♻️ Заказ-замена для #{o['replaces_order_id']}")
+
+        if in_production:
+            st.caption(f"🏭 В производстве: строк в плане — {len(prod_rows)}")
+            if st.button("🏭 Снять с производства", key=f"order_unprod_{oid}",
+                         use_container_width=True):
+                db.remove_order_from_production(oid, user_id)
+                _order_flash("✅ Заказ снят с производства, стадия — «согласован»")
+                st.rerun()
+        if deal_id:
+            st.caption(f"🔗 Сделка Bitrix24 #{deal_id}")
+            bc1, bc2 = st.columns(2)
+            with bc1:
+                if st.button("🔗 Отвязать от Bitrix", key=f"order_unbitrix_{oid}",
+                             use_container_width=True):
+                    db.unlink_order_from_bitrix(oid, user_id)
+                    _order_flash("✅ Заказ отвязан от сделки Bitrix")
+                    st.rerun()
+            with bc2:
+                del_key = f"order_bitrix_delete_confirm_{oid}"
+                if st.session_state.get(del_key):
+                    st.warning("Сделка будет удалена в Bitrix24 — действие необратимо.")
+                    if st.button("✅ Да, удалить сделку", key=f"order_bitrix_delete_yes_{oid}",
+                                 use_container_width=True):
+                        try:
+                            bitrix_sync.delete_deal(deal_id)
+                            db.unlink_order_from_bitrix(oid, user_id)
+                            st.session_state.pop(del_key, None)
+                            _order_flash(f"✅ Сделка Bitrix #{deal_id} удалена")
+                            st.rerun()
+                        except bitrix_sync.BitrixSyncError as e:
+                            st.error(f"❌ {e}")
+                elif st.button("🗑 Удалить сделку в Bitrix", key=f"order_bitrix_delete_{oid}",
+                               use_container_width=True):
+                    st.session_state[del_key] = True
+                    st.rerun()
+
+        with st.form(f"order_replace_{oid}"):
+            st.markdown("**🔁 Заменить заказ** (старый отменяется, новый — копия)")
+            new_inv = st.text_input("Номер счёта нового заказа", value=o.get('invoice_num') or '',
+                                    key=f"order_replace_inv_{oid}")
+            new_title = st.text_input("Название нового заказа", value=o.get('title') or '',
+                                      key=f"order_replace_title_{oid}")
+            rc1, rc2 = st.columns(2)
+            with rc1:
+                drop_prod = st.checkbox("Снять старый с производства", value=True,
+                                        key=f"order_replace_prod_{oid}")
+            with rc2:
+                drop_bx = st.checkbox("Отвязать старый от Bitrix", value=True,
+                                      key=f"order_replace_bx_{oid}")
+            if st.form_submit_button("🔁 Создать замену", key=f"order_replace_submit_{oid}"):
+                new_id = db.replace_order(oid, new_invoice_num=new_inv, new_title=new_title,
+                                          user_id=user_id, remove_from_production=drop_prod,
+                                          unlink_bitrix=drop_bx)
+                if new_id:
+                    _order_flash(f"✅ Создан заказ-замена #{new_id}")
+                    st.rerun()
+                else:
+                    st.error("❌ Заказ не найден")
+
+
 def _render_order_stage_controls(o):
     """Кнопки смены стадии / отмены / удаления заказа — общие для карточки на доске и
     страницы заказа, чтобы логика не расходилась в двух местах."""
@@ -6846,9 +6986,12 @@ def _render_order_stage_controls(o):
             st.session_state[delete_confirm_key] = True
             st.rerun()
 
+    _render_order_lifecycle_actions(o)
+
 
 def orders_page():
     st.title("🏠 Доска заказов")
+    _render_order_flash()
     st.caption("Заказ = клиент + ТЗ + комментарий. КП/наряды/паспорта, сформированные для него, "
                "тянутся сюда автоматически.")
 
@@ -7050,6 +7193,8 @@ def order_detail_page():
             st.session_state._force_menu = "🏠 Доска заказов"
             st.rerun()
         return
+
+    _render_order_flash()
 
     top_l, top_r = st.columns([5, 1])
     with top_l:
@@ -8959,6 +9104,7 @@ SHIELD_CERT_TYPES = ['El', 'ElS', 'EIWS', 'Люк']
 
 def shield_registry_page():
     st.title("🏷 Реестр шильд")
+    _render_order_flash()
     st.caption("Нумерация шильд — своя независимая последовательность на каждый тип "
                "сертификата (El/ElS/EIWS/Люк), по порядку заключения договоров внутри типа. У "
                "технических дверей нумерации шильд нет вообще. Номер из формы паспорта попадает "
@@ -9015,6 +9161,40 @@ def shield_registry_page():
             'Дверь / комментарий': r.get('item_description') or r.get('notes') or '—',
         } for r in rows]
         st.dataframe(pd.DataFrame(table), use_container_width=True, hide_index=True)
+
+    with st.expander("✏️ Исправить счёт / привязку шильды", expanded=False):
+        _shield_rows = db.get_shield_numbers()
+        if not _shield_rows:
+            st.caption("Реестр пуст.")
+        else:
+            _by_id = {r['id']: r for r in _shield_rows}
+            _sel = st.selectbox(
+                "Шильда", list(_by_id.keys()),
+                format_func=lambda i: "№ %s (%s) — счёт %s" % (
+                    _by_id[i]['number'], _by_id[i]['cert_type'],
+                    _by_id[i].get('invoice_number') or '—'),
+                key="shield_edit_select")
+            _sr = _by_id[_sel]
+            st.caption(f"Заказ: {_sr.get('order_title') or '—'} · выдана: {(_sr.get('assigned_at') or '')[:16]}")
+            with st.form(f"shield_edit_form_{_sel}"):
+                _inv = st.text_input("Счёт", value=_sr.get('invoice_number') or '')
+                _cli = st.text_input("Контрагент", value=_sr.get('client_name') or '')
+                _desc = st.text_input("Дверь / описание", value=_sr.get('item_description') or '')
+                _unlink = st.checkbox("Отвязать от заказа", value=False)
+                if st.form_submit_button("💾 Сохранить правку"):
+                    db.update_shield_number(_sel, invoice_number=_inv, client_name=_cli,
+                                            item_description=_desc, unlink_order=_unlink,
+                                            user_id=st.session_state.user['id'])
+                    _order_flash("✅ Правка сохранена")
+                    st.rerun()
+            _hist = db.get_shield_number_changes(_sel)
+            if _hist:
+                st.caption("История правок:")
+                for _h in _hist:
+                    st.caption(f"· {(_h['changed_at'] or '')[:16]} — {_h['field']}: "
+                               f"{_h['old_value'] or '—'} → {_h['new_value'] or '—'} "
+                               f"({_h.get('changed_by_name') or '—'})")
+
 
 
 # ============================================================================
@@ -9966,6 +10146,7 @@ def _steklo_sales_duplicate_cb(order_row):
 
 def steklo_sales_order_page():
     st.title("📋 Заказ стеклопакетов")
+    _render_order_flash()
     st.caption("Соберите стеклопакет (или отдельный триплекс), задайте габариты и "
                "количество, добавьте позиции — и отправьте заказ на производство. "
                "Себестоимость и цену здесь не считаем — этим займётся производство "
@@ -10001,6 +10182,52 @@ def steklo_sales_order_page():
         if st.session_state.pop("_steklo_sales_dup_done", False):
             st.success("✅ Состав скопирован в позиции ниже — впишите новый № заказа "
                        "и нажмите «Отправить заказ на производство».")
+
+    with st.expander("🛠 Управление заказами стеклопакетов (отмена / замена / производство / Bitrix)",
+                     expanded=False):
+        _so_rows = db.get_recent_steklo_sales_orders(limit=50)
+        if not _so_rows:
+            st.caption("Заказов пока нет.")
+        else:
+            _so_by_id = {r['id']: r for r in _so_rows}
+            _so_sel = st.selectbox(
+                "Заказ", list(_so_by_id.keys()),
+                format_func=lambda i: "№ %s · %s · %s" % (
+                    _so_by_id[i].get('order_no') or '—',
+                    '✅ у производства' if _so_by_id[i].get('status') == 'imported' else '🟢 в очереди',
+                    '❌ отменён' if _so_by_id[i].get('cancelled_at') else 'активен'),
+                key="steklo_manage_select")
+            _so = _so_by_id[_so_sel]
+            st.caption(f"Создан {(_so.get('created_at') or '')[:16]} · "
+                       f"{_so.get('note') or '—'} · Bitrix-элемент: "
+                       f"{_so.get('bitrix_spa_item_id') or '—'}")
+            mc1, mc2, mc3 = st.columns(3)
+            with mc1:
+                if st.button("❌ Отменить", key=f"steklo_cancel_{_so_sel}", use_container_width=True):
+                    db.cancel_steklo_sales_order(_so_sel, st.session_state.user['id'])
+                    _order_flash("✅ Заказ отменён")
+                    st.rerun()
+            with mc2:
+                if st.button("🏭 В очередь", key=f"steklo_unprod_{_so_sel}", use_container_width=True,
+                             help="Убрать из производства: заказ снова ждёт импорта"):
+                    db.reset_steklo_sales_order_production(_so_sel, st.session_state.user['id'])
+                    _order_flash("✅ Заказ вернулся в очередь на производство")
+                    st.rerun()
+            with mc3:
+                if st.button("🔗 Отвязать от Bitrix", key=f"steklo_unbx_{_so_sel}", use_container_width=True):
+                    db.clear_steklo_sales_order_bitrix(_so_sel)
+                    _order_flash("✅ Привязка к элементу Bitrix снята")
+                    st.rerun()
+            with st.form(f"steklo_replace_{_so_sel}"):
+                _new_no = st.text_input("Новый № заказа", value=_so.get('order_no') or '')
+                if st.form_submit_button("🔁 Заменить заказом-копией", key=f"steklo_replace_submit_{_so_sel}"):
+                    _new_id = db.replace_steklo_sales_order(_so_sel, _new_no, st.session_state.user['id'])
+                    if _new_id:
+                        _order_flash(f"✅ Создан заказ-замена #{_new_id}")
+                        st.rerun()
+                    else:
+                        st.error("❌ Заказ не найден")
+
 
     # ---------------- Конструктор стеклопакета (без цен) ----------------
     with st.container(border=True):

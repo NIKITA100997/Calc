@@ -1163,6 +1163,30 @@ const [activeTab, setActiveTab] = useState('dimensions')
     return filterOptionsByDoorType(raw)
   }, [schema, params.pp_class, filterOptionsByDoorType])
 
+  // Варианты стекла фрамуги — ставки ₽/м² из прайс-листа НГ-ГРУПП, по семейству
+  // двери: противопожарные и отдельная фрамуга — пожарный стеклопакет (ПП),
+  // технические — технический. Раньше цену стекла фрамуги вводили вручную,
+  // и в разных расчётах она отличалась (часто брали цену маленького
+  // остекления «за изделие» и применяли её к м²).
+  const framugaGlassOptions = useMemo(() => {
+    const pp = schema?.framuga_glass_options?.pp || []
+    const tech = schema?.framuga_glass_options?.tech || []
+    const cls = params.pp_class
+    const isTech = cls === 'dtm' || cls === 'dtm_single' || cls === 'ltm'
+    const base: any[] = isTech ? tech : pp
+    const cur = Number(params.framuga_glass_price || 0)
+    if (cur > 0 && !base.some((o: any) => o.price === cur)) {
+      return [...base, { key: '__custom__', label: 'Своя цена', price: cur }]
+    }
+    return base
+  }, [schema, params.pp_class, params.framuga_glass_price])
+
+  const framugaGlassKey = useMemo(() => {
+    const cur = Number(params.framuga_glass_price || 0)
+    const found = framugaGlassOptions.find((o: any) => o.price === cur)
+    return found?.key || framugaGlassOptions[0]?.key
+  }, [framugaGlassOptions, params.framuga_glass_price])
+
   // Автоматическая очистка несовместимых доп. решений при смене типа двери или польности
   useEffect(() => {
     if (!schema?.extra_solutions) return
@@ -3445,8 +3469,28 @@ const [activeTab, setActiveTab] = useState('dimensions')
                       )}
                       {params.framuga_type === 'with_glass' && (
                         <Row gutter={12} style={{ marginTop: 8 }}>
-                          <Col span={8}>
-                            <Form.Item label="Цена стекла фрамуги, ₽/м²" tooltip="0 — стекло не учитывается" style={{ marginBottom: 6 }}>
+                          <Col span={14}>
+                            <Form.Item
+                              label="Стекло фрамуги (ставка из прайса)"
+                              tooltip="Ставка за м² из прайс-листа НГ-ГРУПП: у противопожарных дверей — пожарный стеклопакет, у технических — технический"
+                              style={{ marginBottom: 6 }}
+                            >
+                              <Select
+                                value={framugaGlassKey}
+                                onChange={(v) => {
+                                  const opt = framugaGlassOptions.find((o: any) => o.key === v)
+                                  if (opt) updateParam('framuga_glass_price', opt.price)
+                                }}
+                                options={framugaGlassOptions.map((o: any) => ({
+                                  value: o.key,
+                                  label: o.key === '__custom__' ? o.label : (o.label + ' — ' + o.price + ' ₽/м²'),
+                                }))}
+                                style={{ width: '100%' }}
+                              />
+                            </Form.Item>
+                          </Col>
+                          <Col span={10}>
+                            <Form.Item label="Цена стекла фрамуги, ₽/м²" tooltip="Ставка выбранного стекла из прайса — при необходимости измените вручную" style={{ marginBottom: 6 }}>
                               <InputNumber
                                 min={0}
                                 step={100}

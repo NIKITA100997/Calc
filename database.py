@@ -638,6 +638,24 @@ def init_db():
             )
         ''')
 
+        # Журнал ручных действий над заказом (снятие с производства, отвязка от
+        # Bitrix, отмена, замена) — чтобы по истории заказа было видно, что и
+        # когда с ним делали вручную. При удалении заказа записи не мешают:
+        # order_id обнуляется (ON DELETE SET NULL).
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS order_actions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER,
+                action TEXT NOT NULL,
+                detail TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_by INTEGER,
+                company_code TEXT NOT NULL DEFAULT 'fire_doors',
+                FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL,
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+        ''')
+
         # Мост синхронизации с Bitrix24 (2026-08-05, решение пользователя — лёгкий
         # однонаправленный мост вместо полного переезда, см. память
         # project_bitrix_sync_bridge_2026_08_05): заказ/клиент опционально привязаны к
@@ -656,6 +674,13 @@ def init_db():
         if 'assigned_to' not in order_columns:
             cursor.execute('ALTER TABLE orders ADD COLUMN assigned_to INTEGER')
             cursor.execute('UPDATE orders SET assigned_to = created_by WHERE assigned_to IS NULL')
+        # Связь «заказ заменён другим»: нужна, когда заказ уже ушёл в производство,
+        # а исходные данные изменились (например, клиент выдал другой счёт) —
+        # старый заказ отменяется, новый создаётся копией, оба связаны между собой.
+        if 'replaces_order_id' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN replaces_order_id INTEGER')
+        if 'replaced_by_order_id' not in order_columns:
+            cursor.execute('ALTER TABLE orders ADD COLUMN replaced_by_order_id INTEGER')
         # Наценка/скидка по заказу в целом: процент и рубли на весь заказ.
         # Хранится в заказе, поэтому применяется и к дверям, добавленным позже.
         if 'markup_pct' not in order_columns:
@@ -754,6 +779,23 @@ def init_db():
             )
         ''')
 
+        # История правок реестра шильд: номер шильды не перевыдаётся (он уже
+        # напечатан/на изделии), но счёт клиента может измениться — тогда
+        # правится счёт, а прежнее значение остаётся здесь.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS shield_number_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                shield_id INTEGER NOT NULL,
+                field TEXT NOT NULL,
+                old_value TEXT,
+                new_value TEXT,
+                changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                changed_by INTEGER,
+                FOREIGN KEY (shield_id) REFERENCES shield_numbers(id) ON DELETE CASCADE,
+                FOREIGN KEY (changed_by) REFERENCES users(id)
+            )
+        ''')
+
         # Заказы стеклопакетов от продажников — очередь на производство. Продажник
         # собирает позиции в упрощённом конструкторе (без себестоимости, см.
         # steklo_sales_order_page в app.py) и отправляет; позиции хранятся одним
@@ -790,6 +832,15 @@ def init_db():
             cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN prod_status_updated_by INTEGER")
         if 'bitrix_spa_item_id' not in steklo_cols:
             cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN bitrix_spa_item_id TEXT")
+        # Отмена и замена заказа стеклопакетов: статус ограничен CHECK ('new',
+        # 'imported'), поэтому отмена хранится отдельной отметкой, а замена —
+        # ссылкой на новый заказ.
+        if 'cancelled_at' not in steklo_cols:
+            cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN cancelled_at TIMESTAMP")
+        if 'cancelled_by' not in steklo_cols:
+            cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN cancelled_by INTEGER")
+        if 'replaced_by_order_id' not in steklo_cols:
+            cursor.execute("ALTER TABLE steklo_sales_orders ADD COLUMN replaced_by_order_id INTEGER")
 
         # Сборочные партии этикеток (для поштучной печати на Godex G500 и QR-листов А4)
         cursor.execute('''
@@ -3463,6 +3514,263 @@ def delete_order(order_id):
     return True
 
 
+def log_order_action(order_id, action, detail='', user_id=None):
+    """Журнал ручных действий над заказом (отмена, снятие с производства,
+    отвязка от Bitrix, замена) — по истории заказа видно, что с ним делали."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            'INSERT INTO order_actions (order_id, action, detail, created_by, company_code) VALUES (?, ?, ?, ?, ?)',
+            (order_id, action, detail, user_id, FIRE_COMPANY_CODE))
+        conn.commit()
+
+
+def get_order_actions(order_id, limit=100):
+    """Ручные действия по заказу, новые сверху."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT oa.*, u.full_name as created_by_name
+            FROM order_actions oa
+            LEFT JOIN users u ON oa.created_by = u.id
+            WHERE oa.order_id = ? AND oa.company_code = ?
+            ORDER BY oa.id DESC LIMIT ?
+        """, (order_id, FIRE_COMPANY_CODE, limit))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def remove_order_from_production(order_id, user_id=None):
+    """Снимает заказ с производства: удаляет его строки из производственного
+    плана и возвращает стадию в «согласован» (в производстве/готовности она
+    больше не нужна). Номера шильд, уже выданные по заказу, остаются в реестре —
+    их нельзя выдать повторно."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        row = cursor.execute('SELECT stage FROM orders WHERE id = ? AND company_code = ?',
+                             (order_id, FIRE_COMPANY_CODE)).fetchone()
+        if not row:
+            return False
+        cursor.execute('DELETE FROM production_schedule WHERE order_id = ? AND company_code = ?',
+                       (order_id, FIRE_COMPANY_CODE))
+        removed = cursor.rowcount
+        if row['stage'] in ('in_production', 'ready'):
+            cursor.execute('UPDATE orders SET stage = ? WHERE id = ? AND company_code = ?',
+                           ('approved', order_id, FIRE_COMPANY_CODE))
+            cursor.execute('INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, ?, ?)',
+                           (order_id, 'approved', user_id))
+        conn.commit()
+    log_order_action(order_id, 'removed_from_production',
+                     'снят с производства (строк плана удалено: %s)' % removed, user_id)
+    return True
+
+
+def unlink_order_from_bitrix(order_id, user_id=None):
+    """Отвязывает заказ от сделки Bitrix24 (bitrix_deal_id -> NULL). Номер сделки
+    остаётся в журнале действий. После отвязки сделка снова может прийти в
+    список при синхронизации — уже как новый заказ."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        row = cursor.execute('SELECT bitrix_deal_id FROM orders WHERE id = ? AND company_code = ?',
+                             (order_id, FIRE_COMPANY_CODE)).fetchone()
+        if not row:
+            return False
+        deal_id = row['bitrix_deal_id']
+        cursor.execute('UPDATE orders SET bitrix_deal_id = NULL WHERE id = ? AND company_code = ?',
+                       (order_id, FIRE_COMPANY_CODE))
+        conn.commit()
+    log_order_action(order_id, 'unlinked_from_bitrix',
+                     'отвязан от сделки Bitrix #%s' % (deal_id or '—'), user_id)
+    return True
+
+
+def replace_order(order_id, new_invoice_num='', new_title='', user_id=None,
+                  remove_from_production=True, unlink_bitrix=True):
+    """Заменяет заказ копией: создаёт новый заказ с теми же позициями и связывает
+    оба (replaces_order_id / replaced_by_order_id), старый — отменяет.
+
+    Нужен, когда заказ уже ушёл в производство, а исходные данные изменились
+    (например, клиент выдал другой счёт): номер наряда и шильды уже выданы и
+    не переигрываются, поэтому старый заказ отменяется, а новый создаётся заново.
+    Возвращает id нового заказа или None, если заказ не найден."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        old_row = cursor.execute('SELECT * FROM orders WHERE id = ? AND company_code = ?',
+                                 (order_id, FIRE_COMPANY_CODE)).fetchone()
+        if not old_row:
+            return None
+        old = dict(old_row)
+        title = (new_title or '').strip() or old['title']
+        cursor.execute("""
+            INSERT INTO orders (client_id, title, ts_file_path, notes, stage, created_by,
+                                assigned_to, invoice_num, contract_num, client_name,
+                                markup_pct, markup_rub, replaces_order_id)
+            VALUES (?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (old['client_id'], title, old['ts_file_path'], old['notes'], user_id,
+              old['assigned_to'], (new_invoice_num or '').strip() or old['invoice_num'],
+              old['contract_num'], old['client_name'], old['markup_pct'], old['markup_rub'],
+              order_id))
+        new_id = cursor.lastrowid
+        # Позиции копируем как есть (размеры, цены, params_json) — новый заказ
+        # должен считаться ровно так же, как старый.
+        cursor.execute('SELECT * FROM order_items WHERE order_id = ? AND company_code = ? ORDER BY item_number, id',
+                       (order_id, FIRE_COMPANY_CODE))
+        for r in cursor.fetchall():
+            item = dict(r)
+            item.pop('id', None)
+            item['order_id'] = new_id
+            cols = ', '.join(item.keys())
+            placeholders = ', '.join('?' for _ in item)
+            cursor.execute('INSERT INTO order_items (%s) VALUES (%s)' % (cols, placeholders),
+                           list(item.values()))
+        cursor.execute('UPDATE orders SET stage = ?, replaced_by_order_id = ? WHERE id = ? AND company_code = ?',
+                       ('cancelled', new_id, order_id, FIRE_COMPANY_CODE))
+        cursor.execute('INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, ?, ?)',
+                       (order_id, 'cancelled', user_id))
+        cursor.execute('INSERT INTO order_stage_history (order_id, stage, changed_by) VALUES (?, ?, ?)',
+                       (new_id, 'new', user_id))
+        conn.commit()
+    detail = 'заменён заказом #%s' % new_id
+    if (new_invoice_num or '').strip():
+        detail += ' (новый счёт %s)' % new_invoice_num.strip()
+    log_order_action(order_id, 'replaced', detail, user_id)
+    log_order_action(new_id, 'replacement_of', 'замена заказа #%s' % order_id, user_id)
+    if remove_from_production:
+        remove_order_from_production(order_id, user_id)
+    if unlink_bitrix:
+        unlink_order_from_bitrix(order_id, user_id)
+    return new_id
+
+
+def update_shield_number(shield_id, invoice_number=None, client_name=None,
+                         item_description=None, notes=None, order_id=None,
+                         unlink_order=False, user_id=None):
+    """Правка записи реестра шильд: счёт, контрагент, описание, привязка к заказу.
+
+    Номер шильды не перевыдаётся — он уже напечатан и стоит на изделии, поэтому
+    правится только «обвязка» (счёт/контрагент/заказ). Прежние значения
+    пишутся в shield_number_changes, чтобы правка оставалась в истории."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        row = cursor.execute('SELECT * FROM shield_numbers WHERE id = ? AND company_code = ?',
+                             (shield_id, FIRE_COMPANY_CODE)).fetchone()
+        if not row:
+            return False
+        row = dict(row)
+        changes = []
+        values = {}
+        if invoice_number is not None and invoice_number != (row['invoice_number'] or ''):
+            values['invoice_number'] = invoice_number
+            changes.append(('invoice_number', row['invoice_number'], invoice_number))
+        if client_name is not None and client_name != (row['client_name'] or ''):
+            values['client_name'] = client_name
+            changes.append(('client_name', row['client_name'], client_name))
+        if item_description is not None and item_description != (row['item_description'] or ''):
+            values['item_description'] = item_description
+            changes.append(('item_description', row['item_description'], item_description))
+        if notes is not None and notes != (row['notes'] or ''):
+            values['notes'] = notes
+            changes.append(('notes', row['notes'], notes))
+        if unlink_order and row['order_id']:
+            values['order_id'] = None
+            changes.append(('order_id', row['order_id'], None))
+        elif order_id is not None and order_id != row['order_id']:
+            values['order_id'] = order_id
+            changes.append(('order_id', row['order_id'], order_id))
+        if not changes:
+            return True
+        sets = ', '.join('%s = ?' % k for k in values)
+        cursor.execute('UPDATE shield_numbers SET %s WHERE id = ? AND company_code = ?' % sets,
+                       list(values.values()) + [shield_id, FIRE_COMPANY_CODE])
+        for field, old_value, new_value in changes:
+            cursor.execute("""INSERT INTO shield_number_changes (shield_id, field, old_value, new_value, changed_by)
+                              VALUES (?, ?, ?, ?, ?)""", (shield_id, field, old_value, new_value, user_id))
+        conn.commit()
+    return True
+
+
+def get_shield_number_changes(shield_id, limit=50):
+    """История правок шильды (счёт, контрагент, привязка) — новые сверху."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT c.*, u.full_name as changed_by_name
+            FROM shield_number_changes c
+            LEFT JOIN users u ON c.changed_by = u.id
+            WHERE c.shield_id = ?
+            ORDER BY c.id DESC LIMIT ?
+        """, (shield_id, limit))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def cancel_steklo_sales_order(order_id, user_id=None):
+    """Отменяет заказ стеклопакетов: ставит отметку об отмене, сам заказ остаётся
+    в базе (его видно в истории)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        row = cursor.execute('SELECT id FROM steklo_sales_orders WHERE id = ? AND company_code = ?',
+                             (order_id, FIRE_COMPANY_CODE)).fetchone()
+        if not row:
+            return False
+        cursor.execute("""UPDATE steklo_sales_orders SET cancelled_at = ?, cancelled_by = ?
+                          WHERE id = ? AND company_code = ?""",
+                       (datetime.now().isoformat(timespec='seconds'), user_id, order_id, FIRE_COMPANY_CODE))
+        conn.commit()
+    return True
+
+
+def reset_steklo_sales_order_production(order_id, user_id=None):
+    """Возвращает заказ стеклопакетов в очередь на производство: imported -> new,
+    производственный статус — в queued (заказ снова можно импортировать)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        row = cursor.execute('SELECT id FROM steklo_sales_orders WHERE id = ? AND company_code = ?',
+                             (order_id, FIRE_COMPANY_CODE)).fetchone()
+        if not row:
+            return False
+        cursor.execute("""UPDATE steklo_sales_orders
+                          SET status = 'new', imported_by = NULL, imported_at = NULL,
+                              prod_status = 'queued', prod_status_updated_at = ?, prod_status_updated_by = ?
+                          WHERE id = ? AND company_code = ?""",
+                       (datetime.now().isoformat(timespec='seconds'), user_id, order_id, FIRE_COMPANY_CODE))
+        conn.commit()
+    return True
+
+
+def clear_steklo_sales_order_bitrix(order_id):
+    """Убирает привязку заказа стеклопакетов к элементу смарт-процесса Bitrix24.
+    Сам элемент в Bitrix удаляется отдельно (bitrix_sync.delete_spa_item)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE steklo_sales_orders SET bitrix_spa_item_id = NULL WHERE id = ? AND company_code = ?',
+                       (order_id, FIRE_COMPANY_CODE))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def replace_steklo_sales_order(order_id, new_order_no, user_id=None):
+    """Заменяет заказ стеклопакетов копией под новым номером: старый отменяется,
+    новый создаётся с тем же составом позиций и ждёт импорта в производство."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        row = cursor.execute('SELECT * FROM steklo_sales_orders WHERE id = ? AND company_code = ?',
+                             (order_id, FIRE_COMPANY_CODE)).fetchone()
+        if not row:
+            return None
+        row = dict(row)
+        cursor.execute("""INSERT INTO steklo_sales_orders (order_no, items_json, note, status, prod_status, created_by, company_code)
+                          VALUES (?, ?, ?, 'new', 'queued', ?, ?)""",
+                       ((new_order_no or '').strip() or row['order_no'], row['items_json'],
+                        row['note'], user_id, FIRE_COMPANY_CODE))
+        new_id = cursor.lastrowid
+        cursor.execute("""UPDATE steklo_sales_orders
+                          SET cancelled_at = ?, cancelled_by = ?, replaced_by_order_id = ?
+                          WHERE id = ? AND company_code = ?""",
+                       (datetime.now().isoformat(timespec='seconds'), user_id, new_id,
+                        order_id, FIRE_COMPANY_CODE))
+        conn.commit()
+    return new_id
+
+
 def set_order_archived(order_id, archived, user_id=None):
     """Архивирует заказ без удаления позиций и истории или возвращает его в работу."""
     with get_db_connection() as conn:
@@ -3867,6 +4175,22 @@ def set_daily_capacity(date_str: str, capacity: int, notes: str = ''):
         ''', (date_str, capacity, notes))
         conn.commit()
         return True
+
+
+
+
+def get_order_production_schedule(order_id):
+    """Строки производственного плана по заказу (для показа и снятия с производства)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT ps.*, oi.door_description
+            FROM production_schedule ps
+            LEFT JOIN order_items oi ON oi.id = ps.order_item_id
+            WHERE ps.order_id = ? AND ps.company_code = ?
+            ORDER BY ps.schedule_date, ps.id
+        """, (order_id, FIRE_COMPANY_CODE))
+        return [dict(row) for row in cursor.fetchall()]
 
 
 def add_production_schedule_batch(order_id: int, order_item_id: int, schedule_date: str, quantity: int, notes: str = '', user_id: int = None):

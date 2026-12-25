@@ -257,6 +257,33 @@ def push_order_to_bitrix(order_id, user_id=None):
     return {'sum_pushed': total_sum, 'files_count': len(files)}
 
 
+def delete_deal(deal_id):
+    """Удаляет сделку в Bitrix24 (crm.deal.delete).
+
+    Действие необратимо — вызывается только по явному подтверждению пользователя
+    (в карточке заказа: «🗑 Удалить сделку в Bitrix» → «✅ Да, удалить сделку»)."""
+    if not deal_id:
+        raise BitrixSyncError("Не указан номер сделки Bitrix24.")
+    _call('crm.deal.delete', {'id': deal_id})
+    return True
+
+
+def delete_spa_item(item_id, entity_type_id=None):
+    """Удаляет элемент смарт-процесса Bitrix24 (crm.item.delete) — например,
+    карточку заказа стеклопакетов. entity_type_id — id типа смарт-процесса; если
+    не передан, берётся из настройки bitrix_steklo_spa_entity_type_id."""
+    if not item_id:
+        raise BitrixSyncError("Не указан элемент смарт-процесса Bitrix24.")
+    params = {'id': item_id}
+    if not entity_type_id:
+        entity_type_id = db.get_integration_setting('bitrix_steklo_spa_entity_type_id')
+    if entity_type_id:
+        params['entityTypeId'] = entity_type_id
+    _call('crm.item.delete', params)
+    return True
+
+
+
 def notify_new_steklo_sales_order(order_no, items_count, area_total_m2, author_name=None):
     """Сообщение в Bitrix24 о новом заказе стеклопакетов от продажника (страница
     «Заказ стеклопакетов» -> очередь на импорт в производство, см.

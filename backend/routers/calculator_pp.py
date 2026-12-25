@@ -559,6 +559,12 @@ def get_pp_schema(user: dict = Depends(get_fire_company_user)):
         "glazing_tech": glazing_tech_opts,
         "frames": frames_opts,
         "framugas": framugas_opts,
+        # Варианты стекла фрамуги по семейству (ставки ₽/м² из прайс-листа) —
+        # см. calculator.FRAMUGA_GLASS_PP_TYPES / FRAMUGA_GLASS_TECH_TYPES.
+        "framuga_glass_options": {
+            "pp": [{"key": k, "label": lbl, "price": p} for k, lbl, p in calc.FRAMUGA_GLASS_PP_TYPES],
+            "tech": [{"key": k, "label": lbl, "price": p} for k, lbl, p in calc.FRAMUGA_GLASS_TECH_TYPES],
+        },
         "bumpers": bumpers_opts,
         "extra_solutions": extra_solutions_opts,
         "anchors": [
